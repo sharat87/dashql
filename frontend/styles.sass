@@ -1,0 +1,78 @@
+@import "bootstrap/scss/functions"
+
+$color-mode-type: media-query
+$enable-gradients: false
+$enable-shadows: true
+
+// Deep enough that Bootstrap's color-contrast() picks WHITE button text.
+$primary: #077c9b
+
+$border-radius-sm: .2rem
+$border-radius: .25rem
+$border-radius-lg: .3rem
+
+@import "bootstrap/scss/variables"
+@import "bootstrap/scss/variables-dark"
+@import "bootstrap/scss/bootstrap"
+@import "bootstrap-icons/font/bootstrap-icons"
+
+*
+  scrollbar-width: thin
+  scrollbar-color: var(--bs-secondary) transparent
+
+// The app shell is exactly one viewport tall and never scrolls as a whole;
+// only inner panes scroll. 100dvh, not 100vh: on a phone browser 100vh is the
+// viewport measured with the browser chrome *retracted*, so a 100vh shell is
+// taller than what you can actually see. dvh tracks the currently visible area.
+html, body
+  height: 100vh
+  height: 100dvh
+  overflow: hidden
+  overscroll-behavior: none
+  background-color: var(--bs-body-bg)
+
+// Inset for the notch and the home indicator. index.html opts into
+// viewport-fit=cover so the background paints edge to edge; these keep the
+// actual content out from under the hardware. env() resolves to 0 on
+// everything without a cutout, so this is a no-op on a normal screen.
+#app
+  @extend .vstack
+  height: 100%
+  padding-top: env(safe-area-inset-top)
+  padding-bottom: env(safe-area-inset-bottom)
+  padding-left: env(safe-area-inset-left)
+  padding-right: env(safe-area-inset-right)
+
+// Touch devices have no pointer, but they fake :hover: the browser applies it
+// to whatever you tapped and leaves it there until you tap somewhere else.
+// Bootstrap ships :hover unconditionally, so switch it off where hovering is
+// not a real thing. :focus-visible (keyboard) and :active (the press itself)
+// are left alone on purpose — those are the states that should still paint.
+@media (hover: none)
+  .btn:hover
+    color: var(--bs-btn-color)
+    background-color: var(--bs-btn-bg)
+    border-color: var(--bs-btn-border-color)
+
+  .btn-close:hover
+    opacity: var(--bs-btn-close-opacity)
+
+  .nav-link:hover
+    color: var(--bs-nav-link-color)
+
+  .list-group-item-action:not(.active):hover
+    color: var(--bs-list-group-action-color)
+    background-color: var(--bs-list-group-bg)
+
+// Tap ergonomics, everywhere: kill the grey flash overlay the mobile browser
+// paints over a tapped control, and opt out of double-tap-to-zoom on controls
+// so a tap is acted on at once instead of after the browser waits to see if a
+// second one is coming.
+a, button, .btn, [role="button"], label, summary
+  -webkit-tap-highlight-color: transparent
+  touch-action: manipulation
+
+// Brand identity: font styling that Bootstrap utilities cannot express.
+.brand-name
+  font-size: 1.5rem
+  font-weight: 700

@@ -1,0 +1,28 @@
+{
+  "name": "dashql",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "echo 'No frontend tests configured'"
+  },
+  "dependencies": {
+    "bootstrap": "^5.3.8",
+    "bootstrap-icons": "^1.13.1",
+    "preact": "^10.29.2"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.4.15",
+    "esbuild": "^0.28.0",
+    "sass": "^1.99.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@biomejs/biome",
+      "esbuild"
+    ],
+    "ignoredBuiltDependencies": [
+      "@parcel/watcher"
+    ]
+  }
+}

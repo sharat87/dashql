@@ -1,0 +1,10 @@
+{
+	"files": {
+		"includes": ["**", "!frontend/dist/**", "!frontend/assets/**"]
+	},
+	"javascript": {
+		"formatter": {
+			"semicolons": "asNeeded"
+		}
+	}
+}

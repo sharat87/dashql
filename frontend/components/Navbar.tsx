@@ -1,0 +1,52 @@
+import { useState } from "preact/hooks"
+import type { User } from "../types"
+import { logout } from "./lib/api"
+
+interface NavbarProps {
+	user: User
+	onLoggedOut: () => void
+}
+
+export function Navbar({ user, onLoggedOut }: NavbarProps) {
+	const [loggingOut, setLoggingOut] = useState(false)
+
+	async function handleLogout() {
+		setLoggingOut(true)
+		try {
+			await logout()
+		} finally {
+			// Log the user out client-side even if the request failed — an
+			// already-dead session shouldn't strand the user on the page.
+			onLoggedOut()
+		}
+	}
+
+	return (
+		<div class="navbar border-bottom px-2 px-sm-3 gap-1 gap-sm-2 bg-body-secondary">
+			<a class="d-inline-flex align-items-center text-decoration-none" href="/">
+				<img
+					src="/static/brand/logo.svg"
+					alt=""
+					width="30"
+					height="30"
+					class="me-1"
+				/>
+				{/* The logo alone carries the brand on a phone; the wordmark is what
+				    made the row overflow in the first place. */}
+				<span class="brand-name d-none d-sm-inline">DashQL</span>
+			</a>
+			<span class="flex-fill" />
+			<span class="small text-body-secondary align-self-center">
+				{user.email}
+			</span>
+			<button
+				type="button"
+				class="btn btn-sm btn-outline-secondary"
+				onClick={handleLogout}
+				disabled={loggingOut}
+			>
+				Logout
+			</button>
+		</div>
+	)
+}

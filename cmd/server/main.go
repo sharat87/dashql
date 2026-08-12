@@ -1,0 +1,41 @@
+package main
+
+import (
+	"log"
+	"net/http"
+	"os"
+
+	"dashql/internal/db"
+	"dashql/internal/server"
+	"dashql/migrations"
+)
+
+func main() {
+	dbURL := os.Getenv("DB_URL")
+	if dbURL == "" {
+		log.Fatal("DB_URL environment variable is required")
+	}
+
+	database, err := db.Connect(dbURL)
+	if err != nil {
+		log.Fatalf("Failed to connect to database: %v", err)
+	}
+	defer database.Close()
+
+	if err := migrations.Run(database); err != nil {
+		log.Fatalf("Failed to run migrations: %v", err)
+	}
+
+	srv := server.New(database)
+
+	// Bind to $PORT when set, defaulting to :7030 for local dev via `make dev`.
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "7030"
+	}
+	addr := ":" + port
+	log.Printf("Server listening on http://localhost%s", addr)
+	if err := http.ListenAndServe(addr, srv); err != nil {
+		log.Fatalf("Server failed: %v", err)
+	}
+}

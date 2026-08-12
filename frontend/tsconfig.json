@@ -1,0 +1,28 @@
+{
+	"compilerOptions": {
+		"target": "ES2022",
+		"module": "ESNext",
+		"moduleResolution": "bundler",
+		"lib": ["ES2022", "DOM", "DOM.Iterable"],
+
+		// Mirror build.mjs esbuild: jsx 'automatic' + jsxImportSource 'preact'.
+		"jsx": "react-jsx",
+		"jsxImportSource": "preact",
+
+		// esbuild bundles and never type-checks; this config exists only to
+		// drive the editor language server.
+		"noEmit": true,
+		"isolatedModules": true,
+		"verbatimModuleSyntax": false,
+		"allowImportingTsExtensions": true,
+		"resolveJsonModule": true,
+		"esModuleInterop": true,
+		"skipLibCheck": true,
+
+		"strict": true,
+		"noUnusedLocals": false,
+		"noUnusedParameters": false
+	},
+	"include": ["**/*.ts", "**/*.tsx"],
+	"exclude": ["dist"]
+}

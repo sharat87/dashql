@@ -1,0 +1,289 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/crypto/bcrypt"
+)
+
+const (
+	sessionCookieName = "dashql_session"
+	sessionTTL        = 30 * 24 * time.Hour
+)
+
+// emailPattern is a deliberately basic format check (mirrors the DB CHECK in
+// the users migration) — no MX lookup, no RFC 5322 edge cases. It exists to
+// catch typos, not to fully validate deliverability.
+var emailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+
+// User is the public user shape returned by auth endpoints.
+type User struct {
+	ID    int64  `json:"id"`
+	Email string `json:"email"`
+}
+
+type authCtxKey struct{}
+
+func currentUser(r *http.Request) *User {
+	if u, ok := r.Context().Value(authCtxKey{}).(*User); ok {
+		return u
+	}
+	return nil
+}
+
+func withUser(r *http.Request, u *User) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), authCtxKey{}, u))
+}
+
+// loadSession resolves the session cookie to a user, renewing the session's
+// expiry on every request. A missing/invalid/expired cookie is not an error —
+// it just means no user (nil, nil).
+func (s *Server) loadSession(r *http.Request) (*User, error) {
+	c, err := r.Cookie(sessionCookieName)
+	if err != nil || c.Value == "" {
+		return nil, nil
+	}
+	var u User
+	var expiresAt time.Time
+	err = s.db.QueryRow(r.Context(), `
+		SELECT u.id, u.email, s.expires_at
+		FROM sessions s
+		JOIN users u ON u.id = s.user_id
+		WHERE s.token = $1
+	`, c.Value).Scan(&u.ID, &u.Email, &expiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if time.Now().After(expiresAt) {
+		if _, err := s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token = $1`, c.Value); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	if _, err := s.db.Exec(r.Context(),
+		`UPDATE sessions SET expires_at = $1 WHERE token = $2`,
+		time.Now().Add(sessionTTL), c.Value,
+	); err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   isHTTPS(r),
+		MaxAge:   int(sessionTTL.Seconds()),
+	})
+}
+
+func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   isHTTPS(r),
+		MaxAge:   -1,
+	})
+}
+
+func isHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return r.Header.Get("X-Forwarded-Proto") == "https"
+}
+
+func newSessionToken() (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b[:]), nil
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+func jsonError(err error) string {
+	b, _ := json.Marshal(err.Error())
+	return `{"error":` + string(b) + `}`
+}
+
+func (s *Server) routeAuth(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/api/auth/signup":
+		if r.Method == http.MethodPost {
+			s.signup(w, r)
+			return
+		}
+	case "/api/auth/login":
+		if r.Method == http.MethodPost {
+			s.login(w, r)
+			return
+		}
+	case "/api/auth/logout":
+		if r.Method == http.MethodPost {
+			s.logout(w, r)
+			return
+		}
+	case "/api/auth/me":
+		if r.Method == http.MethodGet {
+			s.me(w, r)
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+
+func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	var req struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if !emailPattern.MatchString(email) {
+		http.Error(w, `{"error":"invalid email address"}`, http.StatusBadRequest)
+		return
+	}
+	// The signup allowlist: only the hardcoded email may create an account.
+	// See allowlist.go — removing that restriction is a one-line change.
+	if !isAllowedEmail(email) {
+		http.Error(w, `{"error":"signup is not open — this email is not allowed"}`, http.StatusForbidden)
+		return
+	}
+	if req.Password == "" {
+		http.Error(w, `{"error":"password is required"}`, http.StatusBadRequest)
+		return
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+			http.Error(w, `{"error":"password is too long (max 72 bytes)"}`, http.StatusBadRequest)
+			return
+		}
+		http.Error(w, jsonError(err), http.StatusInternalServerError)
+		return
+	}
+
+	var userID int64
+	err = s.db.QueryRow(r.Context(),
+		`INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id`,
+		email, string(hash),
+	).Scan(&userID)
+	if err != nil {
+		if isUniqueViolation(err) {
+			http.Error(w, `{"error":"an account with this email already exists"}`, http.StatusConflict)
+			return
+		}
+		http.Error(w, jsonError(err), http.StatusInternalServerError)
+		return
+	}
+
+	if err := s.createSession(w, r, userID); err != nil {
+		http.Error(w, jsonError(err), http.StatusInternalServerError)
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]any{"user": User{ID: userID, Email: email}})
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	var req struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+
+	var userID int64
+	var hash string
+	err := s.db.QueryRow(r.Context(),
+		`SELECT id, password_hash FROM users WHERE email = $1`, email,
+	).Scan(&userID, &hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Error(w, `{"error":"invalid email or password"}`, http.StatusUnauthorized)
+		return
+	}
+	if err != nil {
+		http.Error(w, jsonError(err), http.StatusInternalServerError)
+		return
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
+		http.Error(w, `{"error":"invalid email or password"}`, http.StatusUnauthorized)
+		return
+	}
+
+	if err := s.createSession(w, r, userID); err != nil {
+		http.Error(w, jsonError(err), http.StatusInternalServerError)
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]any{"user": User{ID: userID, Email: email}})
+}
+
+func (s *Server) createSession(w http.ResponseWriter, r *http.Request, userID int64) error {
+	token, err := newSessionToken()
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(r.Context(),
+		`INSERT INTO sessions (token, user_id, expires_at) VALUES ($1, $2, $3)`,
+		token, userID, time.Now().Add(sessionTTL),
+	); err != nil {
+		return err
+	}
+	setSessionCookie(w, r, token)
+	return nil
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
+		if _, err := s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token = $1`, c.Value); err != nil {
+			http.Error(w, jsonError(err), http.StatusInternalServerError)
+			return
+		}
+	}
+	clearSessionCookie(w, r)
+	w.Write([]byte(`{"ok":true}`))
+}
+
+func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	u := currentUser(r)
+	if u == nil {
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]any{"user": u})
+}

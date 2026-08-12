@@ -1,0 +1,90 @@
+package server
+
+import (
+	"log"
+	"net/http"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"dashql"
+)
+
+type Server struct {
+	db *pgxpool.Pool
+}
+
+func New(db *pgxpool.Pool) *Server {
+	return &Server{db: db}
+}
+
+// isPublicPath reports whether r may proceed without a valid session:
+// health, signup, login, and anything outside /api/ (static assets + the
+// SPA shell, which handle their own auth client-side).
+func isPublicPath(r *http.Request) bool {
+	switch {
+	case r.URL.Path == "/api/health":
+		return true
+	case r.URL.Path == "/api/auth/signup" && r.Method == http.MethodPost:
+		return true
+	case r.URL.Path == "/api/auth/login" && r.Method == http.MethodPost:
+		return true
+	case !strings.HasPrefix(r.URL.Path, "/api/"):
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	u, err := s.loadSession(r)
+	if err != nil {
+		// A DB hiccup during session lookup must not be silently treated as
+		// "not logged in" — fail loudly instead of guessing.
+		log.Printf("session lookup: %v", err)
+		w.Header().Set("Content-Type", "application/json")
+		http.Error(w, `{"error":"internal error"}`, http.StatusInternalServerError)
+		return
+	}
+	if u != nil {
+		r = withUser(r, u)
+	}
+
+	if !isPublicPath(r) && currentUser(r) == nil {
+		w.Header().Set("Content-Type", "application/json")
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		return
+	}
+
+	switch {
+	case r.URL.Path == "/api/health":
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"status":"ok"}`))
+
+	case strings.HasPrefix(r.URL.Path, "/api/auth/"):
+		s.routeAuth(w, r)
+
+	case strings.HasPrefix(r.URL.Path, "/static/"):
+		http.StripPrefix("/static/", http.FileServer(dashql.StaticFS())).ServeHTTP(w, r)
+
+	default:
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Content-Type", "application/json")
+			http.NotFound(w, r)
+			return
+		}
+		f, err := dashql.StaticFS().Open("index.html")
+		if err != nil {
+			http.Error(w, "index.html not found", http.StatusInternalServerError)
+			return
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		http.ServeContent(w, r, "index.html", fi.ModTime(), f)
+	}
+}

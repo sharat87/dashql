@@ -1,0 +1,86 @@
+# AGENTS.md
+
+Operating principles for working in this repo. Read this every session. The
+owner has built software this way for 20+ years; follow it, don't fight it.
+
+## Build & run
+
+- Backend: Go standard `net/http` + `pgx/v5`. No framework, no ORM.
+- Frontend: Preact + TS/TSX, Bootstrap 5 via SCSS, esbuild. Hand-rolled routing.
+- Run: `make dev` (installs frontend deps, builds dist, sources `.env`, starts
+  server via `scripts/serve.sh` in a tmux window on port `7030`).
+- Frontend isn't rebuilt in a watch loop by `make dev` (build.mjs is invoked
+  once). Edit `frontend/`, rerun `node build.mjs`, then reload.
+- `go build ./...`, `go vet ./...`, `gofmt -w .`, `biome format` all must pass.
+
+## Databases & migrations
+
+- All schema + seed changes go through numbered, embedded SQL migrations
+  (`migrations/*.sql`) run automatically at startup, tracked in
+  `migration_log`. Never `CREATE TABLE` from Go; never hand-`INSERT`/`UPDATE`
+  a running instance.
+- `migration_log` and the `update_updated_at()` trigger are created in
+  `001_init.sql`. Each table that needs it gets its own `updated_at` trigger.
+- The DB owns `updated_at` via trigger. Go code never sets it.
+- `filename.sql` (not a numbered prefix) is the convention.
+
+## Auth
+
+- In-house: email + password (bcrypt), session cookie stored in a DB row,
+  renewed per request.
+- Signup allowlist: only `shrikantsharat.k@gmail.com` can sign up, enforced in
+  `internal/server/allowlist.go` — the ONE obvious place to relax it. Removing
+  that restriction is a one-line change.
+- No forgot-password, no email verification (deliberate, later).
+
+## API contract
+
+- `/api/*` returns JSON. Auth'd endpoints return `401` when signed out; the
+  client bounces to `/login`.
+- `GET /api/auth/me` is safe signed-out (returns 401 → client treats as null).
+- Endpoints:
+  - `POST /api/auth/signup` `{email, password}`
+  - `POST /api/auth/login` `{email, password}`
+  - `POST /api/auth/logout`
+  - `GET /api/auth/me` → `{user: {id, email}}`
+  - `GET /api/health`
+
+## Environment
+
+- Minimal env vars. `.env` currently holds `DB_URL`. `PORT` overrides listen
+  port (default `7030`). Every new env var needs explicit approval.
+- No dotenv library — shell sources `.env` before startup.
+
+## UI / engineering principles (the part that matters)
+
+- **The phone is the primary target, and it is not a small desktop.**
+- Never size anything with `vh` — use `dvh` for the app shell and `h-100`
+  inside it. `100vh` on a phone is the viewport with chrome retracted.
+- Things that share a screen shrink for each other (`flex: 0 1 auto` +
+  `max-height: 100%`) instead of each claiming a slice of the viewport.
+- Assume `:hover` is a lie on touch — any custom hover needs a reset in a
+  `@media (hover: none)` block (see `frontend/styles.sass`).
+- Check the 375px width before shipping a bar/row of controls.
+- Prefer Bootstrap utility classes inline; avoid custom CSS classes unless
+  utilities can't express the layout.
+- No hardcoded light-theme classes (`bg-white`, `text-dark`) — use adaptive
+  ones (`bg-body`, `bg-body-secondary`).
+- Don't use Bootstrap grid rows/columns (`.row`, `.col-*`, `g-*`) to lay out a
+  page — they force fixed width fractions at hard breakpoints. Use
+  `d-flex flex-wrap gap-*`. Reach for `.row`/`.col` only when flex genuinely
+  can't.
+- Any element that navigates to another page must be an `<a href>`, never a
+  `<button onClick={navigate(...)}>`. A `<button>` is only for in-page actions.
+- No switch/toggle widgets. For binary settings use radio buttons with concise
+  help text, or plain checkboxes.
+- No Bootstrap cards (`.card`, `card-body`). Use document-style section
+  headers with content beneath.
+- The primary interaction surface must never scroll where the controls are.
+
+## General
+
+- Single, obvious, light. If it isn't providing value today, it shouldn't exist.
+- Fail early and loudly. Validate prerequisites. No hidden fallbacks, no
+  silently swallowed errors — propagate or fail.
+- The path for the `<a href>` approach is wired globally in `App.tsx`
+  (global same-origin click interceptor + pushState routing).
