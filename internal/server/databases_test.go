@@ -30,7 +30,7 @@ func TestDatabaseDSNDefaults(t *testing.T) {
 
 func TestValidateDatabaseSpec(t *testing.T) {
 	valid := &databaseSpec{
-		Name: "mydb", Title: "My DB", Host: "localhost", Port: 5432,
+		Title: "My DB", Host: "localhost", Port: 5432,
 		Database: "app", User: "u",
 	}
 	if err := validateDatabaseSpec(valid); err != nil {
@@ -38,12 +38,11 @@ func TestValidateDatabaseSpec(t *testing.T) {
 	}
 
 	cases := map[string]*databaseSpec{
-		"bad name":      {Name: "Bad Name", Title: "x", Database: "d", User: "u", Port: 5432},
-		"empty title":   {Name: "db", Title: "", Database: "d", User: "u", Port: 5432},
-		"empty db":      {Name: "db", Title: "x", Database: "", User: "u", Port: 5432},
-		"empty user":    {Name: "db", Title: "x", Database: "d", User: "", Port: 5432},
-		"bad port high": {Name: "db", Title: "x", Database: "d", User: "u", Port: 65536},
-		"bad port low":  {Name: "db", Title: "x", Database: "d", User: "u", Port: 0},
+		"empty title":   {Title: "", Database: "d", User: "u", Port: 5432},
+		"empty db":      {Title: "x", Database: "", User: "u", Port: 5432},
+		"empty user":    {Title: "x", Database: "d", User: "", Port: 5432},
+		"bad port high": {Title: "x", Database: "d", User: "u", Port: 65536},
+		"bad port low":  {Title: "x", Database: "d", User: "u", Port: 0},
 	}
 	for name, spec := range cases {
 		if err := validateDatabaseSpec(spec); err == nil {

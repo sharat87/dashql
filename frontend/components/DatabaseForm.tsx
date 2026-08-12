@@ -1,22 +1,71 @@
-import { useEffect, useState } from "preact/hooks"
+import { useEffect, useRef, useState } from "preact/hooks"
 import type { Database } from "../types"
-import { createDatabase, getDatabase, updateDatabase } from "./lib/api"
-
-const namePattern = /^[a-z0-9][a-z0-9_-]*$/
+import {
+	createDatabase,
+	type DatabaseSpec,
+	getDatabase,
+	updateDatabase,
+} from "./lib/api"
 
 interface DatabaseFormProps {
 	mode: "create" | "edit"
 	editId?: string
 }
 
+// Parses a `postgres://` or `postgresql://` connection URL into the fields
+// this form collects. Query params are ignored. Percent-encoding in the
+// username/password/database/host is decoded so `p%40ss` becomes `p@ss`.
+//
+// Returns a partial spec, or throws with a user-facing message if the string
+// doesn't look like a Postgres URL.
+function parseUrlSpec(raw: string): Omit<DatabaseSpec, "title"> {
+	const trimmed = raw.trim()
+	if (!trimmed)
+		throw new Error("Paste a Postgres URL to fill the fields from it.")
+	let url: URL
+	try {
+		url = new URL(trimmed)
+	} catch {
+		throw new Error(
+			"That doesn't parse as a URL. Try postgres://user:pass@host/db",
+		)
+	}
+	if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") {
+		throw new Error(
+			"That's not a Postgres URL — it must start with postgres:// or postgresql://",
+		)
+	}
+
+	const decode = (s: string) => {
+		try {
+			return decodeURIComponent(s)
+		} catch {
+			return s // malformed percent-encoding; keep as-is and let the user fix it
+		}
+	}
+
+	let db = url.pathname
+	if (db.startsWith("/")) db = db.slice(1)
+	// Split off a search string that occasionally lands in the path.
+	const q = db.indexOf("?")
+	if (q !== -1) db = db.slice(0, q)
+
+	const port = url.port ? Number(url.port) : 5432
+	return {
+		host: decode(url.hostname) || "localhost",
+		port,
+		database: decode(db),
+		user: decode(url.username),
+		password: decode(url.password),
+	}
+}
+
 // Handles /databases/new (create) and /databases/:id/edit (edit).
 //
-// On create, `name` is editable; the server stores it. On edit it is
-// read-only (the server treats it as immovable — it's the URL slug). The
-// password is required on create; blank on edit means "keep the stored one"
-// (the server never returns the stored password).
+// The single visible name is `title`. On create the server also live-verifies
+// the connection before saving. The password is required on create; blank on
+// edit means "keep the stored one" (the server never returns it).
 export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
-	const [name, setName] = useState("")
 	const [title, setTitle] = useState("")
 	const [host, setHost] = useState("localhost")
 	const [port, setPort] = useState("5432")
@@ -28,7 +77,27 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 	const [saving, setSaving] = useState(false)
 	const [error, setError] = useState("")
 
-	const nameValid = namePattern.test(name)
+	// "Fill from DB URL" modal state.
+	const [urlOpen, setUrlOpen] = useState(false)
+	const [urlInput, setUrlInput] = useState("")
+	const [urlError, setUrlError] = useState("")
+
+	// Focus targets.
+	const titleRef = useRef<HTMLInputElement | null>(null)
+	const urlInputRef = useRef<HTMLInputElement | null>(null)
+	// The element that had focus before the dialog opened, so we can return it
+	// after the dialog closes.
+	const focusReturnRef = useRef<HTMLElement | null>(null)
+
+	// Focus the name field once the form is ready (not while loading).
+	useEffect(() => {
+		if (!loading) titleRef.current?.focus()
+	}, [loading])
+
+	// Focus the URL input whenever the dialog opens.
+	useEffect(() => {
+		if (urlOpen) urlInputRef.current?.focus()
+	}, [urlOpen])
 
 	// Load the existing database when editing.
 	useEffect(() => {
@@ -37,7 +106,6 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 		getDatabase(editId)
 			.then((d: Database) => {
 				if (cancelled) return
-				setName(d.name)
 				setTitle(d.title)
 				setHost(d.host)
 				setPort(String(d.port))
@@ -56,14 +124,35 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 		}
 	}, [mode, editId])
 
+	function openUrlModal() {
+		// Remember what was focused so we can give focus back on close.
+		focusReturnRef.current = document.activeElement as HTMLElement | null
+		setUrlInput("")
+		setUrlError("")
+		setUrlOpen(true)
+	}
+
+	function closeUrlModal() {
+		setUrlOpen(false)
+		// Restore focus to the element that opened the dialog.
+		focusReturnRef.current?.focus?.()
+	}
+
+	function applyUrl() {
+		const parsed = parseUrlSpec(urlInput)
+		setHost(parsed.host)
+		setPort(String(parsed.port))
+		setDatabase(parsed.database)
+		setUser(parsed.user)
+		setPassword(parsed.password)
+		setUrlError("")
+		closeUrlModal()
+	}
+
 	async function handleSubmit(e: Event) {
 		e.preventDefault()
 		setError("")
 
-		if (mode === "create" && !nameValid) {
-			setError("Name must match ^[a-z0-9][a-z0-9_-]*$ (lowercase, no spaces)")
-			return
-		}
 		const parsedPort = Number(port)
 		if (
 			!Number.isInteger(parsedPort) ||
@@ -85,7 +174,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 		setSaving(true)
 		try {
 			if (mode === "create") {
-				await createDatabase({ name, ...spec })
+				await createDatabase(spec)
 				window.location.assign("/databases")
 			} else if (editId) {
 				await updateDatabase(editId, spec)
@@ -114,49 +203,30 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 
 			<form onSubmit={handleSubmit} class="vstack gap-4">
 				{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
-				{mode === "create" && (
-					<div class="alert alert-info py-2 mb-0 small">
-						DashQL verifies the connection before saving, so a typo fails here,
-						not on your first query.
-					</div>
-				)}
 
-				<div>
-					<label class="form-label" for="db-name">
-						Name
-					</label>
-					<input
-						id="db-name"
-						type="text"
-						class={`form-control${!nameValid && name ? " is-invalid" : ""}`}
-						value={name}
-						readonly={mode === "edit"}
-						disabled={mode === "edit"}
-						placeholder={mode === "edit" ? undefined : "e.g. errors_main"}
-						onInput={(e) =>
-							setName((e.target as HTMLInputElement).value.toLowerCase())
-						}
-					/>
-					<div class="form-text">
-						{mode === "create"
-							? "Lowercase letters, digits, - and _ . Must match ^[a-z0-9][a-z0-9_-]*$"
-							: "The reference slug. Not editable."}
+				<div class="d-flex flex-wrap align-items-end gap-2">
+					<div class="flex-grow-1" style={{ minWidth: "14rem" }}>
+						<label class="form-label" for="db-title">
+							Name
+						</label>
+						<input
+							id="db-title"
+							type="text"
+							class="form-control"
+							value={title}
+							required
+							placeholder="e.g. Errors database"
+							ref={titleRef}
+							onInput={(e) => setTitle((e.target as HTMLInputElement).value)}
+						/>
 					</div>
-				</div>
-
-				<div>
-					<label class="form-label" for="db-title">
-						Title
-					</label>
-					<input
-						id="db-title"
-						type="text"
-						class="form-control"
-						value={title}
-						required
-						placeholder="e.g. Errors database"
-						onInput={(e) => setTitle((e.target as HTMLInputElement).value)}
-					/>
+					<button
+						type="button"
+						class="btn btn-outline-secondary"
+						onClick={openUrlModal}
+					>
+						Fill from DB URL
+					</button>
 				</div>
 
 				<div class="d-flex flex-wrap gap-3">
@@ -238,19 +308,93 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 					)}
 				</div>
 
-				<div class="d-flex gap-2">
+				<div>
 					<button type="submit" class="btn btn-primary" disabled={saving}>
 						{saving
 							? "Saving…"
 							: mode === "create"
-								? "Create database"
+								? "Verify and create database"
 								: "Save changes"}
 					</button>
-					<a class="btn btn-outline-secondary" href="/databases">
-						Cancel
-					</a>
 				</div>
 			</form>
+
+			{/* "Fill from DB URL" modal */}
+			{urlOpen && (
+				<div
+					class="modal d-block"
+					tabindex="-1"
+					role="dialog"
+					style={{ backgroundColor: "rgba(0,0,0,0.5)" }}
+				>
+					<div class="modal-dialog modal-dialog-centered">
+						<div class="modal-content">
+							<div class="modal-header">
+								<h5 class="modal-title">Fill from DB URL</h5>
+								<button
+									type="button"
+									class="btn-close"
+									aria-label="Close"
+									onClick={closeUrlModal}
+								/>
+							</div>
+							<div class="modal-body vstack gap-3">
+								<p class="small text-body-secondary mb-0">
+									Paste a Postgres connection URL and we'll fill in the fields.
+									Query parameters are ignored.
+								</p>
+								<input
+									type="text"
+									class={`form-control${urlError ? " is-invalid" : ""}`}
+									placeholder="postgresql://user:pass@host:5432/dbname"
+									value={urlInput}
+									ref={urlInputRef}
+									onInput={(e) =>
+										setUrlInput((e.target as HTMLInputElement).value)
+									}
+									onKeyDown={(e) => {
+										if (e.key === "Enter") {
+											e.preventDefault()
+											try {
+												applyUrl()
+											} catch (err) {
+												setUrlError(
+													err instanceof Error ? err.message : "Invalid URL",
+												)
+											}
+										}
+									}}
+								/>
+								{urlError && <div class="text-danger small">{urlError}</div>}
+							</div>
+							<div class="modal-footer">
+								<button
+									type="button"
+									class="btn btn-outline-secondary"
+									onClick={closeUrlModal}
+								>
+									Cancel
+								</button>
+								<button
+									type="button"
+									class="btn btn-primary"
+									onClick={() => {
+										try {
+											applyUrl()
+										} catch (err) {
+											setUrlError(
+												err instanceof Error ? err.message : "Invalid URL",
+											)
+										}
+									}}
+								>
+									Fill fields
+								</button>
+							</div>
+						</div>
+					</div>
+				</div>
+			)}
 		</div>
 	)
 }

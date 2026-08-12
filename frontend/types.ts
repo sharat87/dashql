@@ -20,7 +20,6 @@ export interface QueryParam {
 // A configured Postgres connection that queries run against.
 export interface Database {
 	id: number
-	name: string
 	title: string
 	host: string
 	port: number

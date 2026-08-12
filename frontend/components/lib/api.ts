@@ -10,8 +10,8 @@
 import type {
 	Database,
 	Query,
-	QueryParam,
 	QueryKind,
+	QueryParam,
 	RunResult,
 	User,
 } from "../../types"
@@ -167,7 +167,6 @@ export async function regenerateKey(id: number | string): Promise<string> {
 // accepted from the client but never returned; a blank password on update
 // means "keep the stored one".
 export interface DatabaseSpec {
-	name?: string
 	title: string
 	host: string
 	port: number

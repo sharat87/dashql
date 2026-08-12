@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +20,6 @@ import (
 // *target* databases the admin manages and wants to query through DashQL.
 type Database struct {
 	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
 	Title       string    `json:"title"`
 	Host        string    `json:"host"`
 	Port        int       `json:"port"`
@@ -41,7 +39,6 @@ type databaseRow struct {
 // databaseSpec is the request shape for create/update: password is accepted
 // from the client but never returned.
 type databaseSpec struct {
-	Name     string `json:"name"`
 	Title    string `json:"title"`
 	Host     string `json:"host"`
 	Port     int    `json:"port"`
@@ -72,15 +69,11 @@ func (d *databaseSpec) dsn() string {
 
 // validateDatabaseSpec validates the request shape before touching the DB.
 func validateDatabaseSpec(d *databaseSpec) error {
-	d.Name = strings.TrimSpace(d.Name)
 	d.Title = strings.TrimSpace(d.Title)
 	d.Database = strings.TrimSpace(d.Database)
 	d.User = strings.TrimSpace(d.User)
 	d.Host = strings.TrimSpace(d.Host)
 
-	if !regexp.MustCompile(queryNamePattern).MatchString(d.Name) {
-		return fmt.Errorf("name must match ^[a-z0-9][a-z0-9_-]*$")
-	}
 	if d.Title == "" {
 		return fmt.Errorf("title is required")
 	}
@@ -122,7 +115,7 @@ func (s *Server) pingDatabase(ctx context.Context, d *databaseSpec) (string, err
 func scanDatabase(sc pgx.Row) (*databaseRow, error) {
 	var r databaseRow
 	err := sc.Scan(
-		&r.ID, &r.Name, &r.Title, &r.Host, &r.Port, &r.Database.Database, &r.User,
+		&r.ID, &r.Title, &r.Host, &r.Port, &r.Database.Database, &r.User,
 		&r.Password, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -137,18 +130,10 @@ func scanDatabase(sc pgx.Row) (*databaseRow, error) {
 
 func (s *Server) fetchDatabase(ctx context.Context, id int64) (*databaseRow, error) {
 	return scanDatabase(s.db.QueryRow(ctx, `
-		SELECT id, name, title, host, port, database, "user", password,
+		SELECT id, title, host, port, database, "user", password,
 		       created_at, updated_at
 		FROM databases WHERE id = $1
 	`, id))
-}
-
-func (s *Server) fetchDatabaseByName(ctx context.Context, name string) (*databaseRow, error) {
-	return scanDatabase(s.db.QueryRow(ctx, `
-		SELECT id, name, title, host, port, database, "user", password,
-		       created_at, updated_at
-		FROM databases WHERE name = $1
-	`, name))
 }
 
 // --- handlers --------------------------------------------------------------
@@ -182,7 +167,7 @@ func (s *Server) routeDatabaseDetail(w http.ResponseWriter, r *http.Request) {
 // listDatabases handles GET /api/databases.
 func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
-		SELECT id, name, title, host, port, database, "user", password,
+		SELECT id, title, host, port, database, "user", password,
 		       created_at, updated_at
 		FROM databases ORDER BY title
 	`)
@@ -196,7 +181,7 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var r databaseRow
 		if err := rows.Scan(
-			&r.ID, &r.Name, &r.Title, &r.Host, &r.Port, &r.Database.Database,
+			&r.ID, &r.Title, &r.Host, &r.Port, &r.Database.Database,
 			&r.User, &r.Password, &r.CreatedAt, &r.UpdatedAt,
 		); err != nil {
 			writeErr(w, err)
@@ -231,21 +216,21 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 
 	var d Database
 	err := s.db.QueryRow(r.Context(), `
-		INSERT INTO databases (name, title, host, port, database, "user", password)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO databases (title, host, port, database, "user", password)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, created_at, updated_at
-	`, spec.Name, spec.Title, normHost(spec.Host), normPort(spec.Port),
+	`, spec.Title, normHost(spec.Host), normPort(spec.Port),
 		spec.Database, spec.User, spec.Password,
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
-			http.Error(w, `{"error":"a database with this name already exists"}`, http.StatusConflict)
+			http.Error(w, `{"error":"a database with this title already exists"}`, http.StatusConflict)
 			return
 		}
 		writeErr(w, err)
 		return
 	}
-	d.Name, d.Title = spec.Name, spec.Title
+	d.Title = spec.Title
 	d.Host, d.Port = normHost(spec.Host), normPort(spec.Port)
 	d.Database, d.User = spec.Database, spec.User
 	d.HasPassword = spec.Password != ""
@@ -288,9 +273,6 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	// `name` is the immovable reference slug; it is not an editable field on
-	// update, so reuse the stored one rather than require it in the request.
-	spec.Name = existing.Name
 	if err := validateDatabaseSpec(&spec); err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
@@ -308,10 +290,10 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		UPDATE databases
 		SET title = $1, host = $2, port = $3, database = $4, "user" = $5, password = $6
 		WHERE id = $7
-		RETURNING id, name, created_at, updated_at
+		RETURNING id, created_at, updated_at
 	`, spec.Title, normHost(spec.Host), normPort(spec.Port), spec.Database,
 		spec.User, spec.Password, id,
-	).Scan(&d.ID, &d.Name, &d.CreatedAt, &d.UpdatedAt)
+	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		writeErr(w, err)
 		return

@@ -308,7 +308,7 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 							</option>
 							{databases.map((d) => (
 								<option key={d.id} value={d.id}>
-									{d.title} ({d.name})
+									{d.title}
 								</option>
 							))}
 						</select>

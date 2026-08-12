@@ -79,9 +79,6 @@ export function DatabasesPage() {
 								>
 									<i class="bi bi-database text-body-tertiary" />
 									<span class="fw-semibold text-truncate">{d.title}</span>
-									<span class="small text-body-secondary text-truncate">
-										{d.name}
-									</span>
 								</a>
 								<span class="small text-body-secondary text-nowrap">
 									{d.user}@{d.host}:{d.port}/{d.database}
