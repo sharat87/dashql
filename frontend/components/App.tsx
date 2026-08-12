@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks"
 import type { User } from "../types"
 import { Home } from "./Home"
 import { Login } from "./Login"
+import { QueryDetail } from "./QueryDetail"
+import { QueryForm } from "./QueryForm"
 import { fetchMe } from "./lib/api"
 import { Navbar } from "./Navbar"
 
@@ -113,8 +115,45 @@ export function App() {
 		<div class="h-100 vstack bg-body">
 			<Navbar user={user} onLoggedOut={() => setUser(null)} />
 			<div class="flex-fill overflow-auto">
-				<Home user={user} />
+				<ProtectedContent user={user} path={path} />
 			</div>
+		</div>
+	)
+}
+
+// Route matching for the signed-in area. The App shell holds the navbar; this
+// decides which page renders beneath it from the bare pathname. There is no
+// router library — just a handful of patterns.
+function ProtectedContent({ user, path }: { user: User; path: string }) {
+	// `/queries` is an alias for the home list.
+	if (path === "/" || path === "/queries") {
+		return <Home user={user} />
+	}
+
+	// /queries/new → create form
+	if (path === "/queries/new") {
+		return <QueryForm mode="create" />
+	}
+
+	// /queries/:id/edit → edit form (optional nicety)
+	let m = path.match(/^\/queries\/([^/]+)\/edit$/)
+	if (m) {
+		return <QueryForm mode="edit" editId={m[1]} />
+	}
+
+	// /queries/:id → detail (dashboard or API page)
+	m = path.match(/^\/queries\/([^/]+)$/)
+	if (m) {
+		return <QueryDetail id={m[1]} />
+	}
+
+	// Unknown path — a plain not-found within the app shell.
+	return (
+		<div class="h-100 d-flex flex-column align-items-center justify-content-center gap-3">
+			<p class="text-body-secondary mb-0">That page doesn't exist.</p>
+			<a class="btn btn-outline-secondary" href="/">
+				Back home
+			</a>
 		</div>
 	)
 }

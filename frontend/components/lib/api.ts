@@ -7,7 +7,7 @@
 // for those, a 401 (or 400/403/409) is an expected, in-page result ("wrong
 // password", "not logged in yet") to show inline, not a reason to redirect.
 
-import type { User } from "../../types"
+import type { Query, QueryParam, QueryKind, RunResult, User } from "../../types"
 
 // --- auth (raw fetch, no auto-redirect) ------------------------------------
 
@@ -54,4 +54,100 @@ export function login(email: string, password: string): Promise<User> {
 
 export async function logout(): Promise<void> {
 	await authRequest("/api/auth/logout")
+}
+
+// --- admin query API (session-required) ------------------------------------
+//
+// These all require an existing session; App gates them behind /login. A 401
+// here means the session died mid-use, so we bounce the whole page to /login
+// rather than leave the caller rendering a half-authed view (see the `request`
+// convention described at the top of this file). Everything else surfaces as a
+// thrown Error with the server's {error} message, which callers show inline.
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+	const res = await fetch(url, {
+		...init,
+		headers:
+			init?.body === undefined
+				? undefined
+				: { "Content-Type": "application/json" },
+		body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+	})
+	if (res.status === 401) {
+		window.location.assign("/login")
+		throw new Error("Session expired")
+	}
+	const data = await res.json().catch(() => null)
+	if (!res.ok) {
+		throw new Error(data?.error || `request failed (${res.status})`)
+	}
+	return data as T
+}
+
+// The write/spec payload shared by create and update. `name` and `kind` are
+// create-only; the server ignores them on update.
+export interface QuerySpec {
+	name?: string
+	title: string
+	description: string
+	kind: QueryKind
+	sql: string
+	params: QueryParam[]
+}
+
+export async function listQueries(): Promise<Query[]> {
+	const d = await request<{ queries: Query[] }>("/api/queries")
+	return d.queries
+}
+
+export interface CreateQueryResult {
+	query: Query
+	created: true
+	apiKey?: string
+}
+
+export function createQuery(spec: QuerySpec): Promise<CreateQueryResult> {
+	return request<CreateQueryResult>("/api/queries", {
+		method: "POST",
+		body: spec,
+	})
+}
+
+export async function getQuery(id: number | string): Promise<Query> {
+	const d = await request<{ query: Query }>(`/api/queries/${id}`)
+	return d.query
+}
+
+export async function updateQuery(
+	id: number | string,
+	spec: QuerySpec,
+): Promise<Query> {
+	const d = await request<{ query: Query }>(`/api/queries/${id}`, {
+		method: "PUT",
+		body: spec,
+	})
+	return d.query
+}
+
+export async function deleteQuery(id: number | string): Promise<void> {
+	await request<{ ok: true }>(`/api/queries/${id}`, { method: "DELETE" })
+}
+
+// runQuery executes a select (dashboard) query with a flat params object.
+export function runQuery(
+	id: number | string,
+	params: Record<string, unknown>,
+): Promise<RunResult> {
+	return request<RunResult>(`/api/queries/${id}/run`, {
+		method: "POST",
+		body: params,
+	})
+}
+
+export async function regenerateKey(id: number | string): Promise<string> {
+	const d = await request<{ apiKey: string }>(
+		`/api/queries/${id}/regenerate-key`,
+		{ method: "POST" },
+	)
+	return d.apiKey
 }

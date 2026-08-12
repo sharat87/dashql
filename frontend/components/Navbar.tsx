@@ -35,8 +35,14 @@ export function Navbar({ user, onLoggedOut }: NavbarProps) {
 				    made the row overflow in the first place. */}
 				<span class="brand-name d-none d-sm-inline">DashQL</span>
 			</a>
+			<a class="nav-link py-0" href="/queries">
+				Queries
+			</a>
 			<span class="flex-fill" />
-			<span class="small text-body-secondary align-self-center">
+			<span
+				class="small text-body-secondary align-self-center text-truncate flex-shrink-1"
+				style={{ minWidth: 0 }}
+			>
 				{user.email}
 			</span>
 			<button
