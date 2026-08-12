@@ -28,10 +28,10 @@ func main() {
 
 	srv := server.New(database)
 
-	// Bind to $PORT when set, defaulting to :7030 for local dev via `make dev`.
+	// Bind to $PORT when set, defaulting to :7050 for local dev via `make dev`.
 	port := os.Getenv("PORT")
 	if port == "" {
-		port = "7030"
+		port = "7050"
 	}
 	addr := ":" + port
 	log.Printf("Server listening on http://localhost%s", addr)

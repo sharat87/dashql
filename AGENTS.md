@@ -8,7 +8,7 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 - Backend: Go standard `net/http` + `pgx/v5`. No framework, no ORM.
 - Frontend: Preact + TS/TSX, Bootstrap 5 via SCSS, esbuild. Hand-rolled routing.
 - Run: `make dev` (installs frontend deps, builds dist, sources `.env`, starts
-  server via `scripts/serve.sh` in a tmux window on port `7030`).
+  server via `scripts/serve.sh` in a tmux window on port `7050`).
 - Frontend isn't rebuilt in a watch loop by `make dev` (build.mjs is invoked
   once). Edit `frontend/`, rerun `node build.mjs`, then reload.
 - `go build ./...`, `go vet ./...`, `gofmt -w .`, `biome format` all must pass.
@@ -48,7 +48,7 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 ## Environment
 
 - Minimal env vars. `.env` currently holds `DB_URL`. `PORT` overrides listen
-  port (default `7030`). Every new env var needs explicit approval.
+  port (default `7050`). Every new env var needs explicit approval.
 - No dotenv library — shell sources `.env` before startup.
 
 ## UI / engineering principles (the part that matters)
