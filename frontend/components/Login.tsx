@@ -91,22 +91,22 @@ export function Login({ mode, onAuthenticated }: LoginProps) {
 						<div class="alert alert-danger py-2 mb-0 small">{error}</div>
 					)}
 
+					<div class="text-center">
+						{mode === "login" ? (
+							<a class="small text-decoration-none" href="/signup">
+								Need an account? Sign up
+							</a>
+						) : (
+							<a class="small text-decoration-none" href="/login">
+								Already have an account? Log in
+							</a>
+						)}
+					</div>
+
 					<button type="submit" class="btn btn-primary" disabled={loading}>
 						{loading ? "Please wait…" : mode === "login" ? "Log in" : "Sign up"}
 					</button>
 				</form>
-
-				<div class="text-center">
-					{mode === "login" ? (
-						<a class="small text-decoration-none" href="/signup">
-							Need an account? Sign up
-						</a>
-					) : (
-						<a class="small text-decoration-none" href="/login">
-							Already have an account? Log in
-						</a>
-					)}
-				</div>
 
 				<SiteFooter />
 			</div>
