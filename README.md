@@ -3,9 +3,11 @@
 A superlightweight webapp that turns configured SQL queries into things you
 can use every day:
 
+- **Configure Postgres databases** you manage, and run queries against any of
+  them — not just one hard-wired connection.
 - **SELECT queries become browsable dashboards** — declare a query and its
-  parameters, and DashQL runs it and renders the result as an inspectable,
-  paged table you can read from your phone.
+  parameters, and DashQL runs it against the chosen database and renders the
+  result as an inspectable, paged table you can read from your phone.
 - **INSERT / UPDATE queries become tiny APIs.** Give a query an API key and it
   becomes a POST endpoint your other apps can call to write rows.
 
@@ -17,14 +19,17 @@ per thing you want to capture, and one more to see it.
 
 ## One idea, two kinds of query
 
-A *query* is a SQL template plus a schema of named parameters. The same
-parameter mechanism powers both faces of the app:
+A *query* is a SQL template plus a schema of named parameters that runs
+against one of your configured databases. The same parameter mechanism powers
+both faces of the app:
 
 - A `select` query is a **dashboard**. It binds its declared parameters, runs
-  the `SELECT`, and renders the rows as a table (paged when there are many).
-  Responses are also filterable by re-running with different parameter values.
+  the `SELECT` against its database, and renders the rows as a table (paged
+  when there are many). Responses are also filterable by re-running with
+  different parameter values.
 - A `write` query is an **API**. It binds its declared parameters, runs the
-  `INSERT`/`UPDATE`, and is callable over HTTP by anyone holding the API key.
+  `INSERT`/`UPDATE` against its database, and is callable over HTTP by anyone
+  holding the API key.
 
 Parameters use `$name` placeholders in the template, declared as JSON:
 
@@ -53,10 +58,15 @@ no hidden fallbacks.
 ### Admin (browser, session auth)
 
 The admin signs in with email + password (an in-house session cookie) and
-manages queries from the web UI:
+manages everything from a single-page app with a persistent sidebar (a drawer
+on phones). The sidebar groups three things — **Databases**, **APIs**, and the
+**dashboards** listed inline, each clickable to view:
 
-- **Create / edit / delete** queries: name, title, kind, the SQL template,
-  and the parameter schema.
+- **Databases**: configure the Postgres connections your queries run against
+  (host, port, database, user, password). DashQL verifies the connection
+  before saving, so a typo fails at setup, not on first query.
+- **Create / edit / delete** dashboards and APIs: name, title, the SQL
+  template, the parameter schema, and which database it runs against.
 - **Run a dashboard** live: enter parameter values, hit run, browse the
   resulting table.
 - **Wire up an API**: copy the POST endpoint and the API key (shown once at
@@ -105,7 +115,7 @@ see AGENTS.md). `.env` holds `DB_URL`; `PORT` overrides the listen port.
 ```
 cmd/server/          entrypoint (env checks, DB connect, migrations, listen)
 internal/db/         pgx pool connect
-internal/server/     handlers, auth, queries (CRUD, run, public API)
+internal/server/     handlers, auth, databases (CRUD), queries (CRUD, run, public API)
 migrations/          numbered embedded SQL migrations + runner
 frontend/            Preact app, compiled to frontend/dist
 scripts/serve.sh     the local launcher

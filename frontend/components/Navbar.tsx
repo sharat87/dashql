@@ -5,9 +5,10 @@ import { logout } from "./lib/api"
 interface NavbarProps {
 	user: User
 	onLoggedOut: () => void
+	onMenuClick: () => void
 }
 
-export function Navbar({ user, onLoggedOut }: NavbarProps) {
+export function Navbar({ user, onLoggedOut, onMenuClick }: NavbarProps) {
 	const [loggingOut, setLoggingOut] = useState(false)
 
 	async function handleLogout() {
@@ -23,6 +24,15 @@ export function Navbar({ user, onLoggedOut }: NavbarProps) {
 
 	return (
 		<div class="navbar border-bottom px-2 px-sm-3 gap-1 gap-sm-2 bg-body-secondary">
+			{/* Mobile-only hamburger opens the drawer sidebar. */}
+			<button
+				type="button"
+				class="btn btn-sm btn-outline-secondary d-lg-none"
+				aria-label="Open navigation"
+				onClick={onMenuClick}
+			>
+				<i class="bi bi-list" />
+			</button>
 			<a class="d-inline-flex align-items-center text-decoration-none" href="/">
 				<img
 					src="/static/brand/logo.svg"
@@ -34,9 +44,6 @@ export function Navbar({ user, onLoggedOut }: NavbarProps) {
 				{/* The logo alone carries the brand on a phone; the wordmark is what
 				    made the row overflow in the first place. */}
 				<span class="brand-name d-none d-sm-inline">DashQL</span>
-			</a>
-			<a class="nav-link py-0" href="/queries">
-				Queries
 			</a>
 			<span class="flex-fill" />
 			<span

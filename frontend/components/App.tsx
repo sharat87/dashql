@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks"
 import type { User } from "../types"
-import { Home } from "./Home"
+import { DatabasesPage } from "./DatabasesPage"
+import { DatabaseForm } from "./DatabaseForm"
 import { Login } from "./Login"
+import { ApisPage } from "./ApisPage"
 import { QueryDetail } from "./QueryDetail"
 import { QueryForm } from "./QueryForm"
 import { fetchMe } from "./lib/api"
 import { Navbar } from "./Navbar"
+import { Sidebar } from "./Sidebar"
 
 export function App() {
 	const [path, setPath] = useState(window.location.pathname)
 	// "loading" until the initial GET /api/auth/me resolves.
 	const [user, setUser] = useState<User | null | "loading">("loading")
+	// Mobile drawer state.
+	const [navOpen, setNavOpen] = useState(false)
 
 	const navigate = useCallback((to: string) => {
 		window.history.pushState({}, "", to)
@@ -79,6 +84,11 @@ export function App() {
 		return () => window.removeEventListener("popstate", handler)
 	}, [])
 
+	// Close the mobile drawer whenever the route changes (a nav link was hit).
+	useEffect(() => {
+		setNavOpen(false)
+	}, [path])
+
 	// Keep the URL and auth state in sync: bounce signed-out visitors to
 	// /login, and signed-in visitors away from the auth pages.
 	const authPage = path === "/login" || path === "/signup"
@@ -113,36 +123,108 @@ export function App() {
 
 	return (
 		<div class="h-100 vstack bg-body">
-			<Navbar user={user} onLoggedOut={() => setUser(null)} />
-			<div class="flex-fill overflow-auto">
-				<ProtectedContent user={user} path={path} />
+			<Navbar
+				user={user}
+				onLoggedOut={() => setUser(null)}
+				onMenuClick={() => setNavOpen(true)}
+			/>
+			<div class="flex-fill d-flex overflow-hidden" style={{ minHeight: 0 }}>
+				{/* Desktop: static sidebar column */}
+				<div
+					class="d-none d-lg-block border-end bg-body-secondary overflow-auto"
+					style={{ width: "16rem", flexShrink: 0 }}
+				>
+					<Sidebar />
+				</div>
+				{/* Mobile: sliding drawer with backdrop */}
+				<MobileDrawer open={navOpen} onClose={() => setNavOpen(false)} />
+				{/* Content pane — the only thing that scrolls on its own */}
+				<div class="flex-fill overflow-auto">
+					<ProtectedContent path={path} />
+				</div>
 			</div>
 		</div>
 	)
 }
 
-// Route matching for the signed-in area. The App shell holds the navbar; this
-// decides which page renders beneath it from the bare pathname. There is no
-// router library — just a handful of patterns.
-function ProtectedContent({ user, path }: { user: User; path: string }) {
-	// `/queries` is an alias for the home list.
-	if (path === "/" || path === "/queries") {
-		return <Home user={user} />
+// A lightweight off-canvas drawer for phones/tablets where a persistent
+// sidebar would steal horizontal room. Backdrop closes on tap; the panel
+// slides in from the left and the body is pinned so it can't scroll under.
+function MobileDrawer({
+	open,
+	onClose,
+}: {
+	open: boolean
+	onClose: () => void
+}) {
+	if (!open) return null
+	return (
+		<div
+			class="position-fixed top-0 start-0 h-100 w-100 d-lg-none"
+			style={{ zIndex: 1050 }}
+		>
+			<div
+				class="position-absolute top-0 start-0 w-100 h-100 bg-black"
+				style={{ opacity: 0.4 }}
+				onClick={onClose}
+				aria-hidden
+			/>
+			<aside
+				class="position-absolute top-0 start-0 h-100 bg-body shadow-lg overflow-auto"
+				style={{ width: "min(80vw, 18rem)", zIndex: 1 }}
+			>
+				<Sidebar />
+			</aside>
+		</div>
+	)
+}
+
+// Route matching for the signed-in area. The App shell holds the navbar and
+// sidebar; this decides which page renders in the content pane from the bare
+// pathname. There is no router library — just a handful of patterns.
+function ProtectedContent({ path }: { path: string }) {
+	// `/` lands on the Databases page (the workspace's primary index).
+	if (path === "/") {
+		return <DatabasesPage />
 	}
 
-	// /queries/new → create form
-	if (path === "/queries/new") {
-		return <QueryForm mode="create" />
+	// Databases
+	if (path === "/databases") {
+		return <DatabasesPage />
+	}
+	if (path === "/databases/new") {
+		return <DatabaseForm mode="create" />
+	}
+	let m = path.match(/^\/databases\/([^/]+)\/edit$/)
+	if (m) {
+		return <DatabaseForm mode="edit" editId={m[1]} />
 	}
 
-	// /queries/:id/edit → edit form (optional nicety)
-	let m = path.match(/^\/queries\/([^/]+)\/edit$/)
+	// APIs (write queries)
+	if (path === "/apis") {
+		return <ApisPage />
+	}
+	if (path === "/apis/new") {
+		return <QueryForm mode="create" presetKind="write" />
+	}
+	m = path.match(/^\/apis\/([^/]+)\/edit$/)
 	if (m) {
 		return <QueryForm mode="edit" editId={m[1]} />
 	}
+	m = path.match(/^\/apis\/([^/]+)$/)
+	if (m) {
+		return <QueryDetail id={m[1]} />
+	}
 
-	// /queries/:id → detail (dashboard or API page)
-	m = path.match(/^\/queries\/([^/]+)$/)
+	// Dashboards (select queries)
+	if (path === "/dashboards/new") {
+		return <QueryForm mode="create" presetKind="select" />
+	}
+	m = path.match(/^\/dashboards\/([^/]+)\/edit$/)
+	if (m) {
+		return <QueryForm mode="edit" editId={m[1]} />
+	}
+	m = path.match(/^\/dashboards\/([^/]+)$/)
 	if (m) {
 		return <QueryDetail id={m[1]} />
 	}

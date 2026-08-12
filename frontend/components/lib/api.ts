@@ -7,7 +7,14 @@
 // for those, a 401 (or 400/403/409) is an expected, in-page result ("wrong
 // password", "not logged in yet") to show inline, not a reason to redirect.
 
-import type { Query, QueryParam, QueryKind, RunResult, User } from "../../types"
+import type {
+	Database,
+	Query,
+	QueryParam,
+	QueryKind,
+	RunResult,
+	User,
+} from "../../types"
 
 // --- auth (raw fetch, no auto-redirect) ------------------------------------
 
@@ -91,12 +98,14 @@ export interface QuerySpec {
 	title: string
 	description: string
 	kind: QueryKind
+	databaseId: number
 	sql: string
 	params: QueryParam[]
 }
 
-export async function listQueries(): Promise<Query[]> {
-	const d = await request<{ queries: Query[] }>("/api/queries")
+export async function listQueries(kind?: QueryKind): Promise<Query[]> {
+	const qs = kind ? `?kind=${kind}` : ""
+	const d = await request<{ queries: Query[] }>(`/api/queries${qs}`)
 	return d.queries
 }
 
@@ -150,4 +159,57 @@ export async function regenerateKey(id: number | string): Promise<string> {
 		{ method: "POST" },
 	)
 	return d.apiKey
+}
+
+// --- databases -------------------------------------------------------------
+
+// The payload for creating/updating a configured database. `password` is
+// accepted from the client but never returned; a blank password on update
+// means "keep the stored one".
+export interface DatabaseSpec {
+	name?: string
+	title: string
+	host: string
+	port: number
+	database: string
+	user: string
+	password: string
+}
+
+export async function listDatabases(): Promise<Database[]> {
+	const d = await request<{ databases: Database[] }>("/api/databases")
+	return d.databases
+}
+
+export interface CreateDatabaseResult {
+	database: Database
+}
+
+export function createDatabase(
+	spec: DatabaseSpec,
+): Promise<CreateDatabaseResult> {
+	return request<CreateDatabaseResult>("/api/databases", {
+		method: "POST",
+		body: spec,
+	})
+}
+
+export async function getDatabase(id: number | string): Promise<Database> {
+	const d = await request<{ database: Database }>(`/api/databases/${id}`)
+	return d.database
+}
+
+export async function updateDatabase(
+	id: number | string,
+	spec: DatabaseSpec,
+): Promise<Database> {
+	const d = await request<{ database: Database }>(`/api/databases/${id}`, {
+		method: "PUT",
+		body: spec,
+	})
+	return d.database
+}
+
+export async function deleteDatabase(id: number | string): Promise<void> {
+	await request<{ ok: true }>(`/api/databases/${id}`, { method: "DELETE" })
 }

@@ -17,6 +17,20 @@ export interface QueryParam {
 	label?: string
 }
 
+// A configured Postgres connection that queries run against.
+export interface Database {
+	id: number
+	name: string
+	title: string
+	host: string
+	port: number
+	database: string
+	user: string
+	hasPassword: boolean
+	createdAt: string
+	updatedAt: string
+}
+
 // `sql` and `params` are present only in single-fetch (GET /api/queries/:id)
 // responses; list items omit them.
 export interface Query {
@@ -25,6 +39,7 @@ export interface Query {
 	title: string
 	description: string
 	kind: QueryKind
+	databaseId?: number
 	sql?: string
 	params?: QueryParam[]
 	hasApiKey?: boolean

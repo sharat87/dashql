@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks"
-import type { Query, QueryParam, RunResult } from "../types"
+import type { Query, QueryKind, QueryParam, RunResult } from "../types"
 import { deleteQuery, getQuery, regenerateKey, runQuery } from "./lib/api"
 import { KindBadge } from "./QueriesList"
 
@@ -50,7 +50,7 @@ export function QueryDetail({ id }: QueryDetailProps) {
 				<div class="container py-5 vstack gap-3">
 					<div class="alert alert-danger py-2 mb-0">{error}</div>
 					<a class="btn btn-outline-secondary align-self-start" href="/">
-						Back to queries
+						Back to databases
 					</a>
 				</div>
 			</div>
@@ -87,11 +87,15 @@ function Header({ query }: { query: Query }) {
 				<span class="flex-grow-1" />
 				<a
 					class="btn btn-outline-secondary btn-sm"
-					href={`/queries/${query.id}/edit`}
+					href={
+						query.kind === "write"
+							? `/apis/${query.id}/edit`
+							: `/dashboards/${query.id}/edit`
+					}
 				>
 					Edit
 				</a>
-				<DeleteButton id={query.id} />
+				<DeleteButton id={query.id} kind={query.kind} />
 			</div>
 			{query.description && (
 				<p class="text-body-secondary mb-0 text-break">{query.description}</p>
@@ -100,7 +104,7 @@ function Header({ query }: { query: Query }) {
 	)
 }
 
-function DeleteButton({ id }: { id: number }) {
+function DeleteButton({ id, kind }: { id: number; kind: QueryKind }) {
 	const [confirming, setConfirming] = useState(false)
 	const [busy, setBusy] = useState(false)
 
@@ -115,7 +119,9 @@ function DeleteButton({ id }: { id: number }) {
 						setBusy(true)
 						try {
 							await deleteQuery(id)
-							window.location.assign("/")
+							// After deleting, land on the owning list (if it has
+							// one); dashboards live in the sidebar, so go home.
+							window.location.assign(kind === "write" ? "/apis" : "/databases")
 						} catch (err) {
 							// Surface the failure loudly rather than silently swallow it.
 							window.alert(err instanceof Error ? err.message : "Delete failed")

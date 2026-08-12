@@ -81,6 +81,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/api/queries/"):
 		s.routeQueryDetail(w, r)
 
+	case r.URL.Path == "/api/databases":
+		s.routeDatabases(w, r)
+
+	case strings.HasPrefix(r.URL.Path, "/api/databases/"):
+		s.routeDatabaseDetail(w, r)
+
 	case strings.HasPrefix(r.URL.Path, "/static/"):
 		http.StripPrefix("/static/", http.FileServer(dashql.StaticFS())).ServeHTTP(w, r)
 

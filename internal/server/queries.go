@@ -36,6 +36,7 @@ type Query struct {
 	Title       string       `json:"title"`
 	Description string       `json:"description"`
 	Kind        string       `json:"kind"`
+	DatabaseID  *int64       `json:"databaseId,omitempty"`
 	SQL         string       `json:"sql,omitempty"` // only in single-query responses
 	Params      []QueryParam `json:"params,omitempty"`
 	HasApiKey   bool         `json:"hasApiKey,omitempty"`
@@ -50,6 +51,8 @@ type queryListRow struct {
 	Title       string    `json:"title"`
 	Description string    `json:"description"`
 	Kind        string    `json:"kind"`
+	DatabaseID  *int64    `json:"databaseId,omitempty"`
+	HasApiKey   bool      `json:"hasApiKey,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
@@ -109,6 +112,9 @@ func validateQuerySpec(q *Query) error {
 	if q.Kind == "write" && !isWriteStatement(q.SQL) {
 		return fmt.Errorf("write queries must be an INSERT, UPDATE, or DELETE")
 	}
+	if q.DatabaseID == nil || *q.DatabaseID <= 0 {
+		return fmt.Errorf("a database is required")
+	}
 
 	seen := map[string]bool{}
 	for i := range q.Params {
@@ -149,13 +155,13 @@ func (s *Server) fetchQuery(ctx context.Context, id int64) (*Query, error) {
 	var q Query
 	var params qParamsJSON
 	err := s.db.QueryRow(ctx, `
-		SELECT id, name, title, description, kind, sql, params,
+		SELECT id, name, title, description, kind, sql, params, database_id,
 		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
 		       created_at, updated_at
 		FROM queries WHERE id = $1
 	`, id).Scan(
 		&q.ID, &q.Name, &q.Title, &q.Description, &q.Kind, &q.SQL,
-		&params, &q.HasApiKey, &q.CreatedAt, &q.UpdatedAt,
+		&params, &q.DatabaseID, &q.HasApiKey, &q.CreatedAt, &q.UpdatedAt,
 	)
 	q.Params = []QueryParam(params)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -171,13 +177,13 @@ func (s *Server) fetchQueryByName(ctx context.Context, name string) (*Query, err
 	var q Query
 	var params qParamsJSON
 	err := s.db.QueryRow(ctx, `
-		SELECT id, name, title, description, kind, sql, params,
+		SELECT id, name, title, description, kind, sql, params, database_id,
 		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
 		       created_at, updated_at
 		FROM queries WHERE name = $1
 	`, name).Scan(
 		&q.ID, &q.Name, &q.Title, &q.Description, &q.Kind, &q.SQL,
-		&params, &q.HasApiKey, &q.CreatedAt, &q.UpdatedAt,
+		&params, &q.DatabaseID, &q.HasApiKey, &q.CreatedAt, &q.UpdatedAt,
 	)
 	q.Params = []QueryParam(params)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -243,12 +249,27 @@ func (s *Server) routeQueryDetail(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// listQueries handles GET /api/queries.
+// listQueries handles GET /api/queries. An optional ?kind=select|write filter
+// narrows the result (used by the APIs page and the dashboard sidebar).
 func (s *Server) listQueries(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(r.Context(), `
-		SELECT id, name, title, description, kind, created_at, updated_at
-		FROM queries ORDER BY title
-	`)
+	kind := r.URL.Query().Get("kind")
+	if kind != "" && kind != "select" && kind != "write" {
+		http.Error(w, `{"error":"kind must be 'select' or 'write'"}`, http.StatusBadRequest)
+		return
+	}
+	base := `SELECT id, name, title, description, kind, database_id,
+		(api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
+		created_at, updated_at
+		FROM queries`
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if kind == "" {
+		rows, err = s.db.Query(r.Context(), base+` ORDER BY title`)
+	} else {
+		rows, err = s.db.Query(r.Context(), base+` WHERE kind = $1 ORDER BY title`, kind)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -258,7 +279,7 @@ func (s *Server) listQueries(w http.ResponseWriter, r *http.Request) {
 	list := []queryListRow{}
 	for rows.Next() {
 		var q queryListRow
-		if err := rows.Scan(&q.ID, &q.Name, &q.Title, &q.Description, &q.Kind, &q.CreatedAt, &q.UpdatedAt); err != nil {
+		if err := rows.Scan(&q.ID, &q.Name, &q.Title, &q.Description, &q.Kind, &q.DatabaseID, &q.HasApiKey, &q.CreatedAt, &q.UpdatedAt); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -298,10 +319,11 @@ func (s *Server) createQuery(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err := s.db.QueryRow(r.Context(), `
-		INSERT INTO queries (name, title, description, kind, sql, params, api_key_hash)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO queries (name, title, description, kind, sql, params, database_id, api_key_hash)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING id, created_at, updated_at
-	`, q.Name, q.Title, q.Description, q.Kind, q.SQL, qParamsJSON(q.Params), keyHash,
+	`, q.Name, q.Title, q.Description, q.Kind, q.SQL, qParamsJSON(q.Params),
+		q.DatabaseID, keyHash,
 	).Scan(&q.ID, &q.CreatedAt, &q.UpdatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -363,13 +385,14 @@ func (s *Server) updateQuery(w http.ResponseWriter, r *http.Request) {
 	q.Description = in.Description
 	q.SQL = in.SQL
 	q.Params = in.Params
+	q.DatabaseID = in.DatabaseID
 
 	err = s.db.QueryRow(r.Context(), `
 		UPDATE queries
-		SET title = $1, description = $2, sql = $3, params = $4
-		WHERE id = $5
+		SET title = $1, description = $2, sql = $3, params = $4, database_id = $5
+		WHERE id = $6
 		RETURNING created_at, updated_at
-	`, q.Title, q.Description, q.SQL, qParamsJSON(q.Params), q.ID,
+	`, q.Title, q.Description, q.SQL, qParamsJSON(q.Params), q.DatabaseID, q.ID,
 	).Scan(&q.CreatedAt, &q.UpdatedAt)
 	if err != nil {
 		writeErr(w, err)
@@ -460,8 +483,19 @@ func (s *Server) runQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if q.DatabaseID == nil {
+		http.Error(w, `{"error":"this query has no database; edit it to choose one"}`, http.StatusBadRequest)
+		return
+	}
+	conn, err := s.connectDatabase(r.Context(), *q.DatabaseID)
+	if err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	defer conn.Close(r.Context())
+
 	sql, args := buildBindQuery(q.SQL, binds, orderOf(q.Params))
-	rows, err := s.db.Query(r.Context(), sql, args...)
+	rows, err := conn.Query(r.Context(), sql, args...)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -551,8 +585,18 @@ func (s *Server) servePublicQuery(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
+	if q.DatabaseID == nil {
+		http.Error(w, `{"error":"this query has no database"}`, http.StatusBadRequest)
+		return
+	}
+	conn, err := s.connectDatabase(r.Context(), *q.DatabaseID)
+	if err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	defer conn.Close(r.Context())
 	sql, args := buildBindQuery(q.SQL, binds, orderOf(q.Params))
-	tag, err := s.db.Exec(r.Context(), sql, args...)
+	tag, err := conn.Exec(r.Context(), sql, args...)
 	if err != nil {
 		writeErr(w, err)
 		return
