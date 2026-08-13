@@ -76,7 +76,15 @@ export function QueryDetail({ id }: QueryDetailProps) {
 	)
 }
 
-function Header({ query }: { query: Query }) {
+function Header({
+	query,
+	onRefresh,
+	running,
+}: {
+	query: Query
+	onRefresh?: () => void
+	running?: boolean
+}) {
 	return (
 		<header class="vstack gap-1">
 			<div class="d-flex flex-wrap align-items-center gap-2">
@@ -95,6 +103,17 @@ function Header({ query }: { query: Query }) {
 				>
 					Edit
 				</a>
+				{onRefresh && (
+					<button
+						type="button"
+						class="btn btn-outline-primary btn-sm"
+						disabled={running}
+						onClick={onRefresh}
+					>
+						<i class="bi bi-arrow-clockwise me-1" />
+						{running ? "Refreshing…" : "Refresh"}
+					</button>
+				)}
 				<DeleteButton id={query.id} kind={query.kind} />
 			</div>
 			{query.description && (
@@ -168,26 +187,25 @@ function SelectDashboard({ query }: { query: Query }) {
 	const [running, setRunning] = useState(false)
 	const [error, setError] = useState("")
 
-	async function handleRun() {
+	async function run() {
 		setRunning(true)
 		setError("")
-		setResult(null)
-		try {
-			const body: Record<string, unknown> = {}
-			for (const p of params) {
-				if (p.type === "bool") {
-					body[p.name] = values[p.name] === "true"
-					continue
-				}
-				const v = values[p.name] ?? ""
-				// Omit empty optional scalars so the server can apply its
-				// declared default; a missing required param surfaces as a 400.
-				if (p.type === "number") {
-					if (v !== "") body[p.name] = Number(v)
-					continue
-				}
-				if (v !== "" || p.required) body[p.name] = v
+		const body: Record<string, unknown> = {}
+		for (const p of params) {
+			if (p.type === "bool") {
+				body[p.name] = values[p.name] === "true"
+				continue
 			}
+			const v = values[p.name] ?? ""
+			// Omit empty optional scalars so the server can apply its
+			// declared default; a missing required param surfaces as a 400.
+			if (p.type === "number") {
+				if (v !== "") body[p.name] = Number(v)
+				continue
+			}
+			if (v !== "" || p.required) body[p.name] = v
+		}
+		try {
 			const r = await runQuery(query.id, body)
 			setResult(r)
 		} catch (err) {
@@ -197,36 +215,35 @@ function SelectDashboard({ query }: { query: Query }) {
 		}
 	}
 
+	// Autorun on open: a dashboard runs as soon as it loads, with its declared
+	// defaults. Refresh re-runs with the current parameter values.
+	useEffect(() => {
+		void run()
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [query.id])
+
 	return (
 		<div class="h-100 vstack">
 			{/* Header + controls stay visible; only the results scroll beneath. */}
 			<div class="flex-shrink-1 overflow-auto">
 				<div class="container py-4 vstack gap-3" style={{ maxWidth: "48rem" }}>
-					<Header query={query} />
-					<form
-						onSubmit={(e) => {
-							e.preventDefault()
-							void handleRun()
-						}}
-					>
-						<div class="vstack gap-3 align-items-start">
-							{params.length > 0 && (
-								<div class="d-flex flex-wrap gap-3">
-									{params.map((p) => (
-										<ParamInput
-											key={p.name}
-											param={p}
-											values={values}
-											setValues={setValues}
-										/>
-									))}
-								</div>
-							)}
-							<button type="submit" class="btn btn-primary" disabled={running}>
-								{running ? "Running…" : "Run"}
-							</button>
+					<Header
+						query={query}
+						onRefresh={() => void run()}
+						running={running}
+					/>
+					{params.length > 0 && (
+						<div class="d-flex flex-wrap gap-3">
+							{params.map((p) => (
+								<ParamInput
+									key={p.name}
+									param={p}
+									values={values}
+									setValues={setValues}
+								/>
+							))}
 						</div>
-					</form>
+					)}
 				</div>
 			</div>
 
@@ -311,7 +328,7 @@ function Results({ result }: { result: RunResult | null }) {
 	if (!result) {
 		return (
 			<p class="text-body-secondary small mb-0">
-				Set your parameters and Run to see results.
+				This dashboard runs automatically; results appear here.
 			</p>
 		)
 	}
