@@ -17,6 +17,42 @@ import { titleSlug } from "./lib/slug"
 
 const paramTypes: ParamType[] = ["text", "number", "bool", "date"]
 
+// parseParamNames extracts the bind-param names in a SQL template, in
+// first-seen order and deduped. It mirrors internal/server/queryparams.go: a
+// bind placeholder is `$` immediately followed by a valid identifier
+// ([A-Za-z_][A-Za-z0-9_]*). Anything else ($1, $, $foo-bar) is not a declared
+// param and is left as literal text by the backend, so it is not declared here
+// either. Keeping this in lockstep with buildBoundSQL is what makes it safe to
+// trust the placeholder set as the "declare params" step.
+function parseParamNames(sql: string): string[] {
+	const names: string[] = []
+	const seen = new Set<string>()
+	const re = /\$([A-Za-z_][A-Za-z0-9_]*)/g
+	let m: RegExpExecArray | null
+	while ((m = re.exec(sql)) !== null) {
+		const name = m[1]
+		if (!seen.has(name)) {
+			seen.add(name)
+			names.push(name)
+		}
+	}
+	return names
+}
+
+// mergeParams recomputes the declared params from a SQL body, preserving the
+// per-param metadata (type / required / default) of params that survive across
+// edits by name. New placeholders start as optional text params; placeholders
+// that disappear from the SQL are dropped. The returned list is always exactly
+// the placeholder set — there is no way to add or delete a param by hand.
+function mergeParams(sql: string, existing: Param[]): Param[] {
+	const byName = new Map(existing.map((p) => [p.name, p]))
+	return parseParamNames(sql).map((name) => {
+		const prev = byName.get(name)
+		if (prev) return prev
+		return { name, type: "text", required: false, default: "" }
+	})
+}
+
 // Dashboard detail route: /dashboards/{id}/{title-slug} (id is the key; the
 // slug is presentational).
 function detailRoute(id: number, title: string): string {
@@ -148,15 +184,6 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		setParams((prev) =>
 			prev.map((p, i) => (i === index ? { ...p, ...patch } : p)),
 		)
-	}
-	function addParam() {
-		setParams((prev) => [
-			...prev,
-			{ name: "", type: "text", required: false, default: "" },
-		])
-	}
-	function removeParam(index: number) {
-		setParams((prev) => prev.filter((_, i) => i !== index))
 	}
 
 	async function handleSubmit(e: Event) {
@@ -303,9 +330,11 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 									required
 									spellcheck={false}
 									placeholder="SELECT level, count(*) FROM logs GROUP BY level"
-									onInput={(e) =>
-										setSql((e.target as HTMLTextAreaElement).value)
-									}
+									onInput={(e) => {
+										const sql = (e.target as HTMLTextAreaElement).value
+										setSql(sql)
+										setParams((prev) => mergeParams(sql, prev))
+									}}
 								/>
 								<div class="form-text">
 									SELECT … — write your query with $param placeholders.
@@ -313,37 +342,28 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 							</div>
 
 							<section class="vstack gap-2">
-								<header class="d-flex flex-wrap align-items-center gap-2">
-									<span class="col-form-label pt-0">Parameters</span>
-									<span class="flex-grow-1" />
-									<button
-										type="button"
-										class="btn btn-outline-secondary btn-sm"
-										onClick={addParam}
-									>
-										Add param
-									</button>
+								<header class="d-flex align-items-center">
+									<span class="col-form-label pt-0 mb-0">Parameters</span>
 								</header>
 
-								{params.length === 0 && (
+								{params.length === 0 ? (
 									<p class="text-body-secondary small mb-0">
-										No parameters. Add one for each $placeholder in your SQL.
+										No parameters yet. Write a <code>$placeholder</code> in your
+										SQL to declare one.
+									</p>
+								) : (
+									<p class="text-body-secondary small mb-0">
+										Derived automatically from the <code>$placeholders</code> in
+										your SQL. Type, required, and default are yours to set.
 									</p>
 								)}
 
 								{params.map((p, i) => (
-									<div key={i} class="border rounded p-2 vstack gap-2">
-										<div class="d-flex gap-2">
-											<input
-												class="form-control form-control-sm"
-												placeholder="name"
-												value={p.name}
-												onInput={(e) =>
-													updateParam(i, {
-														name: (e.target as HTMLInputElement).value,
-													})
-												}
-											/>
+									<div key={p.name} class="border rounded p-2 vstack gap-2">
+										<div class="font-monospace small fw-semibold">
+											${p.name}
+										</div>
+										<div class="d-flex flex-wrap gap-2 align-items-center">
 											<select
 												class="form-select form-select-sm"
 												value={p.type}
@@ -358,16 +378,6 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 													<option value={t}>{t}</option>
 												))}
 											</select>
-											<button
-												type="button"
-												class="btn btn-outline-danger btn-sm"
-												aria-label={`Remove param ${p.name}`}
-												onClick={() => removeParam(i)}
-											>
-												<i class="bi bi-trash" />
-											</button>
-										</div>
-										<div class="d-flex gap-2 align-items-center">
 											<label class="form-check mb-0 text-nowrap">
 												<input
 													class="form-check-input"
