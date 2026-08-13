@@ -82,6 +82,24 @@ a, button, .btn, [role="button"], label, summary
 body
   font-variant-numeric: tabular-nums
 
+// Resize handle for the desktop sidebar. The hit area is a few pixels wider
+// than the visible line so it's easy to grab with a mouse.
+.resize-handle
+  width: 6px
+  cursor: col-resize
+  border-right: 1px solid var(--bs-border-color)
+  opacity: 0.5
+  transition: opacity 0.15s ease, border-color 0.15s ease
+
+  &:hover
+    opacity: 1
+    border-right-color: var(--bs-secondary-color)
+
+@media (hover: none)
+  .resize-handle:hover
+    opacity: 0.5
+    border-right-color: var(--bs-border-color)
+
 // Query/dashboard form: split into two halves. On lg+ the form (left) and the
 // schema reference (right) sit side by side, each scrolling independently,
 // with a vertical divider between them. Below lg the halves stack and the

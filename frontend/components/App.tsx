@@ -12,12 +12,108 @@ import { Login } from "./Login"
 import { fetchMe } from "./lib/api"
 import { Sidebar } from "./Sidebar"
 
+const DEFAULT_SIDEBAR_WIDTH = 256 // 16rem
+const MIN_SIDEBAR_WIDTH = 180
+const MAX_SIDEBAR_WIDTH = 480
+const SIDEBAR_WIDTH_KEY = "dashql:sidebar-width"
+
+function clamp(n: number, min: number, max: number) {
+	return Math.max(min, Math.min(max, n))
+}
+
+function ResizeHandle({ onStart }: { onStart: () => void }) {
+	return (
+		<div
+			class="resize-handle position-absolute top-0 end-0 h-100"
+			onMouseDown={(e: MouseEvent) => {
+				e.preventDefault()
+				onStart()
+			}}
+			onTouchStart={(e: TouchEvent) => {
+				e.preventDefault()
+				onStart()
+			}}
+			role="separator"
+			aria-label="Resize sidebar"
+		/>
+	)
+}
+
 export function App() {
 	const [path, setPath] = useState(window.location.pathname)
 	// "loading" until the initial GET /api/auth/me resolves.
 	const [user, setUser] = useState<User | null | "loading">("loading")
 	// Mobile drawer state.
 	const [navOpen, setNavOpen] = useState(false)
+	// Desktop sidebar width, persisted in localStorage.
+	const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH)
+	const [resizing, setResizing] = useState(false)
+	const sidebarRef = useRef<HTMLDivElement>(null)
+	const sidebarWidthRef = useRef(sidebarWidth)
+
+	useEffect(() => {
+		const saved = localStorage.getItem(SIDEBAR_WIDTH_KEY)
+		if (saved) {
+			const n = parseInt(saved, 10)
+			if (!isNaN(n)) {
+				setSidebarWidth(clamp(n, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH))
+			}
+		}
+	}, [])
+
+	useEffect(() => {
+		sidebarWidthRef.current = sidebarWidth
+	}, [sidebarWidth])
+
+	useEffect(() => {
+		if (!resizing) return
+		document.body.style.cursor = "col-resize"
+		document.body.style.userSelect = "none"
+
+		const handleMove = (e: MouseEvent) => {
+			if (!sidebarRef.current) return
+			const rect = sidebarRef.current.getBoundingClientRect()
+			setSidebarWidth(
+				clamp(e.clientX - rect.left, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH),
+			)
+		}
+
+		const handleUp = () => {
+			setResizing(false)
+			localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidthRef.current))
+		}
+
+		const handleTouchMove = (e: TouchEvent) => {
+			if (!sidebarRef.current) return
+			const rect = sidebarRef.current.getBoundingClientRect()
+			setSidebarWidth(
+				clamp(
+					e.touches[0].clientX - rect.left,
+					MIN_SIDEBAR_WIDTH,
+					MAX_SIDEBAR_WIDTH,
+				),
+			)
+		}
+
+		const handleTouchEnd = () => {
+			setResizing(false)
+			localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidthRef.current))
+		}
+
+		document.addEventListener("mousemove", handleMove)
+		document.addEventListener("mouseup", handleUp)
+		document.addEventListener("touchmove", handleTouchMove)
+		document.addEventListener("touchend", handleTouchEnd)
+
+		return () => {
+			document.body.style.cursor = ""
+			document.body.style.userSelect = ""
+			document.removeEventListener("mousemove", handleMove)
+			document.removeEventListener("mouseup", handleUp)
+			document.removeEventListener("touchmove", handleTouchMove)
+			document.removeEventListener("touchend", handleTouchEnd)
+		}
+	}, [resizing])
 
 	const navigate = useCallback((to: string) => {
 		window.history.pushState({}, "", to)
@@ -126,12 +222,14 @@ export function App() {
 	return (
 		<div class="h-100 vstack bg-body">
 			<div class="flex-fill d-flex overflow-hidden" style={{ minHeight: 0 }}>
-				{/* Desktop: static sidebar column */}
+				{/* Desktop: resizable sidebar column */}
 				<div
-					class="d-none d-lg-block border-end bg-body-tertiary overflow-hidden"
-					style={{ width: "16rem", flexShrink: 0 }}
+					ref={sidebarRef}
+					class="d-none d-lg-block position-relative border-end bg-body-tertiary overflow-hidden"
+					style={{ width: `${sidebarWidth}px`, flexShrink: 0 }}
 				>
 					<Sidebar path={path} user={user} onLoggedOut={() => setUser(null)} />
+					<ResizeHandle onStart={() => setResizing(true)} />
 				</div>
 				{/* Mobile: sliding drawer with backdrop */}
 				<MobileDrawer
