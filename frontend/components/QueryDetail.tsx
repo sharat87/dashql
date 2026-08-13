@@ -132,7 +132,11 @@ function DeleteButton({ id, kind }: { id: number; kind: QueryKind }) {
 				// Confirm via the native dialog (same as the Databases page),
 				// rather than inline buttons — see AGENTS.md (no unsettling
 				// inline confirm/cancel swaps).
-				if (!window.confirm(`Delete this ${kind === "select" ? "dashboard" : "API"}?`)) {
+				if (
+					!window.confirm(
+						`Delete this ${kind === "select" ? "dashboard" : "API"}?`,
+					)
+				) {
 					return
 				}
 				setBusy(true)

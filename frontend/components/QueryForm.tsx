@@ -5,8 +5,15 @@ import type {
 	QueryKind,
 	QueryParam,
 	QueryParamType,
+	SchemaTable,
 } from "../types"
-import { createQuery, getQuery, listDatabases, updateQuery } from "./lib/api"
+import {
+	createQuery,
+	getQuery,
+	getSchema,
+	listDatabases,
+	updateQuery,
+} from "./lib/api"
 import { titleSlug } from "./lib/slug"
 
 const namePattern = /^[a-z0-9][a-z0-9_-]*$/
@@ -52,6 +59,11 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 	const [loading, setLoading] = useState(mode === "edit")
 	const [saving, setSaving] = useState(false)
 	const [error, setError] = useState("")
+
+	// Schema of the database currently selected in the Database dropdown.
+	const [schema, setSchema] = useState<SchemaTable[] | null>(null)
+	const [schemaLoading, setSchemaLoading] = useState(false)
+	const [schemaError, setSchemaError] = useState("")
 
 	const nameValid = namePattern.test(name)
 	const queryKind: QueryKind = presetKind ?? kind
@@ -111,6 +123,42 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 			cancelled = true
 		}
 	}, [mode, editId])
+
+	// Fetch the schema for the database selected in the dropdown, and show it
+	// in the right-hand pane so the query author can reference the tables /
+	// columns while writing SQL. Only fires when a concrete database is chosen
+	// (from the dropdown on create, or loaded for edit).
+	useEffect(() => {
+		if (!databaseId) {
+			setSchema(null)
+			setSchemaError("")
+			setSchemaLoading(false)
+			return
+		}
+
+		let cancelled = false
+		setSchemaLoading(true)
+		setSchemaError("")
+
+		getSchema({ databaseId })
+			.then((tables) => {
+				if (cancelled) return
+				setSchema(tables)
+				setSchemaLoading(false)
+			})
+			.catch((err) => {
+				if (cancelled) return
+				setSchema(null)
+				setSchemaError(
+					err instanceof Error ? err.message : "Couldn't load schema",
+				)
+				setSchemaLoading(false)
+			})
+
+		return () => {
+			cancelled = true
+		}
+	}, [databaseId])
 
 	function updateParam(index: number, patch: Partial<QueryParam>) {
 		setParams((prev) =>
@@ -229,7 +277,7 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 
 	return (
 		<div class="h-100 overflow-auto">
-			<div class="container py-5" style={{ maxWidth: "40rem" }}>
+			<div class="container py-5">
 				<h1 class="h3 mb-4">
 					{mode === "create"
 						? presetKind === "write"
@@ -240,275 +288,346 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 						: "Edit query"}
 				</h1>
 
-				<form onSubmit={handleSubmit} class="vstack gap-4">
-					{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
+				<div class="d-flex flex-wrap gap-4 align-items-start">
+					{/* Left: the query form. */}
+					<div
+						class="flex-grow-1"
+						style={{ minWidth: "18rem", maxWidth: "40rem" }}
+					>
+						<form onSubmit={handleSubmit} class="vstack gap-4">
+							{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
 
-					{mode === "create" && databases.length === 0 && databasesLoaded && (
-						<div class="alert alert-warning py-2 mb-0 small">
-							No databases configured yet.{" "}
-							<a href="/databases/new" class="alert-link">
-								Add a database
-							</a>{" "}
-							first — every query runs against one.
-						</div>
-					)}
+							{mode === "create" &&
+								databases.length === 0 &&
+								databasesLoaded && (
+									<div class="alert alert-warning py-2 mb-0 small">
+										No databases configured yet.{" "}
+										<a href="/databases/new" class="alert-link">
+											Add a database
+										</a>{" "}
+										first — every query runs against one.
+									</div>
+								)}
 
-					{queryKind === "write" && (
-						<div>
-							<label class="form-label" for="query-name">
-								Name
-							</label>
-							<input
-								id="query-name"
-								type="text"
-								ref={firstFieldRef}
-								class={`form-control${!nameValid && name ? " is-invalid" : ""}`}
-								value={name}
-								readonly={mode === "edit"}
-								disabled={mode === "edit"}
-								placeholder={mode === "edit" ? undefined : "e.g. daily_errors"}
-								onInput={(e) =>
-									setName((e.target as HTMLInputElement).value.toLowerCase())
-								}
-							/>
-							<div class="form-text">
-								{mode === "create"
-									? "Lowercase letters, digits, - and _ . Becomes the public API endpoint. Must match ^[a-z0-9][a-z0-9_-]*$"
-									: "The public API endpoint slug. Not editable."}
-							</div>
-						</div>
-					)}
-
-					<div>
-						<label class="form-label" for="query-title">
-							Title
-						</label>
-						<input
-							id="query-title"
-							type="text"
-							ref={firstFieldRef}
-							class="form-control"
-							value={title}
-							required
-							placeholder="e.g. Errors by level"
-							onInput={(e) => setTitle((e.target as HTMLInputElement).value)}
-						/>
-					</div>
-
-					<div>
-						<label class="form-label" for="query-description">
-							Description
-						</label>
-						<textarea
-							id="query-description"
-							class="form-control"
-							rows={2}
-							value={description}
-							placeholder="What does this query show? (optional)"
-							onInput={(e) =>
-								setDescription((e.target as HTMLTextAreaElement).value)
-							}
-						/>
-					</div>
-
-					<div>
-						<label class="form-label" for="query-database">
-							Database
-						</label>
-						<select
-							id="query-database"
-							class={`form-select${databaseId === "" ? " is-invalid" : ""}`}
-							value={databaseId}
-							required
-							onChange={(e) =>
-								setDatabaseId(Number((e.target as HTMLSelectElement).value))
-							}
-						>
-							<option value="" disabled>
-								{databases.length === 0 && !databasesLoaded
-									? "Loading databases…"
-									: "Choose a database…"}
-							</option>
-							{databases.map((d) => (
-								<option key={d.id} value={d.id}>
-									{d.title}
-								</option>
-							))}
-						</select>
-						<div class="form-text">
-							The Postgres connection this query runs against.
-						</div>
-					</div>
-
-					{!presetKind && (
-						<fieldset class="vstack gap-2">
-							<legend class="col-form-label pt-0 mb-0">Kind</legend>
-							<div class="d-flex flex-wrap gap-4">
-								<label class="form-check">
-									<input
-										class="form-check-input"
-										type="radio"
-										name="kind"
-										value="select"
-										checked={kind === "select"}
-										disabled={mode === "edit"}
-										onChange={() => setKind("select")}
-									/>
-									<span class="form-check-label">
-										select
-										<span class="text-body-secondary"> — a dashboard</span>
-									</span>
-								</label>
-								<label class="form-check">
-									<input
-										class="form-check-input"
-										type="radio"
-										name="kind"
-										value="write"
-										checked={kind === "write"}
-										disabled={mode === "edit"}
-										onChange={() => setKind("write")}
-									/>
-									<span class="form-check-label">
-										write
-										<span class="text-body-secondary"> — an API</span>
-									</span>
-								</label>
-							</div>
-							{mode === "edit" && (
-								<div class="form-text">
-									Kind is not editable after creation.
-								</div>
-							)}
-						</fieldset>
-					)}
-
-					<div>
-						<label class="form-label" for="query-sql">
-							SQL
-						</label>
-						<textarea
-							id="query-sql"
-							class="form-control font-monospace"
-							rows={6}
-							value={sql}
-							required
-							spellcheck={false}
-							placeholder={
-								queryKind === "select"
-									? "SELECT level, count(*) FROM logs GROUP BY level"
-									: "INSERT INTO logs (level, message) VALUES ($level, $message)"
-							}
-							onInput={(e) => setSql((e.target as HTMLTextAreaElement).value)}
-						/>
-						<div class="form-text">
-							{queryKind === "select"
-								? "SELECT … — write your query with $param placeholders."
-								: "INSERT/UPDATE/DELETE — each $param becomes an API field."}
-						</div>
-					</div>
-
-					<section class="vstack gap-2">
-						<header class="d-flex flex-wrap align-items-center gap-2">
-							<span class="col-form-label pt-0">Parameters</span>
-							<span class="flex-grow-1" />
-							<button
-								type="button"
-								class="btn btn-outline-secondary btn-sm"
-								onClick={addParam}
-							>
-								Add param
-							</button>
-						</header>
-
-						{params.length === 0 && (
-							<p class="text-body-secondary small mb-0">
-								No parameters. Add one for each $placeholder in your SQL.
-							</p>
-						)}
-
-						{params.map((p, i) => (
-							<div key={i} class="border rounded p-2 vstack gap-2">
-								<div class="d-flex gap-2">
-									<input
-										class="form-control form-control-sm"
-										placeholder="name"
-										value={p.name}
-										onInput={(e) =>
-											updateParam(i, {
-												name: (e.target as HTMLInputElement).value,
-											})
-										}
-									/>
-									<select
-										class="form-select form-select-sm"
-										value={p.type}
-										onChange={(e) =>
-											updateParam(i, {
-												type: (e.target as HTMLSelectElement)
-													.value as QueryParamType,
-											})
-										}
-									>
-										{paramTypes.map((t) => (
-											<option value={t}>{t}</option>
-										))}
-									</select>
-									<button
-										type="button"
-										class="btn btn-outline-danger btn-sm"
-										aria-label={`Remove param ${p.name}`}
-										onClick={() => removeParam(i)}
-									>
-										<i class="bi bi-trash" />
-									</button>
-								</div>
-								<div class="d-flex gap-2 align-items-center">
-									<label class="form-check mb-0 text-nowrap">
-										<input
-											class="form-check-input"
-											type="checkbox"
-											checked={p.required}
-											onChange={(e) =>
-												updateParam(i, {
-													required: (e.target as HTMLInputElement).checked,
-												})
-											}
-										/>
-										<span class="form-check-label small">required</span>
+							{queryKind === "write" && (
+								<div>
+									<label class="form-label" for="query-name">
+										Name
 									</label>
 									<input
-										class="form-control form-control-sm"
-										placeholder="default"
-										value={p.default ?? ""}
+										id="query-name"
+										type="text"
+										ref={firstFieldRef}
+										class={`form-control${!nameValid && name ? " is-invalid" : ""}`}
+										value={name}
+										readonly={mode === "edit"}
+										disabled={mode === "edit"}
+										placeholder={
+											mode === "edit" ? undefined : "e.g. daily_errors"
+										}
 										onInput={(e) =>
-											updateParam(i, {
-												default: (e.target as HTMLInputElement).value,
-											})
+											setName(
+												(e.target as HTMLInputElement).value.toLowerCase(),
+											)
 										}
 									/>
+									<div class="form-text">
+										{mode === "create"
+											? "Lowercase letters, digits, - and _ . Becomes the public API endpoint. Must match ^[a-z0-9][a-z0-9_-]*$"
+											: "The public API endpoint slug. Not editable."}
+									</div>
+								</div>
+							)}
+
+							<div>
+								<label class="form-label" for="query-title">
+									Title
+								</label>
+								<input
+									id="query-title"
+									type="text"
+									ref={firstFieldRef}
+									class="form-control"
+									value={title}
+									required
+									placeholder="e.g. Errors by level"
+									onInput={(e) =>
+										setTitle((e.target as HTMLInputElement).value)
+									}
+								/>
+							</div>
+
+							<div>
+								<label class="form-label" for="query-description">
+									Description
+								</label>
+								<textarea
+									id="query-description"
+									class="form-control"
+									rows={2}
+									value={description}
+									placeholder="What does this query show? (optional)"
+									onInput={(e) =>
+										setDescription((e.target as HTMLTextAreaElement).value)
+									}
+								/>
+							</div>
+
+							<div>
+								<label class="form-label" for="query-database">
+									Database
+								</label>
+								<select
+									id="query-database"
+									class={`form-select${databaseId === "" ? " is-invalid" : ""}`}
+									value={databaseId}
+									required
+									onChange={(e) =>
+										setDatabaseId(Number((e.target as HTMLSelectElement).value))
+									}
+								>
+									<option value="" disabled>
+										{databases.length === 0 && !databasesLoaded
+											? "Loading databases…"
+											: "Choose a database…"}
+									</option>
+									{databases.map((d) => (
+										<option key={d.id} value={d.id}>
+											{d.title}
+										</option>
+									))}
+								</select>
+								<div class="form-text">
+									The Postgres connection this query runs against.
 								</div>
 							</div>
-						))}
-					</section>
 
-					<div class="d-flex gap-2">
-						<button type="submit" class="btn btn-primary" disabled={saving}>
-							{saving
-								? "Saving…"
-								: mode === "create"
-									? "Create query"
-									: "Save changes"}
-						</button>
-						{/* No Cancel on the New API form — nothing sensibly to back out
+							{!presetKind && (
+								<fieldset class="vstack gap-2">
+									<legend class="col-form-label pt-0 mb-0">Kind</legend>
+									<div class="d-flex flex-wrap gap-4">
+										<label class="form-check">
+											<input
+												class="form-check-input"
+												type="radio"
+												name="kind"
+												value="select"
+												checked={kind === "select"}
+												disabled={mode === "edit"}
+												onChange={() => setKind("select")}
+											/>
+											<span class="form-check-label">
+												select
+												<span class="text-body-secondary"> — a dashboard</span>
+											</span>
+										</label>
+										<label class="form-check">
+											<input
+												class="form-check-input"
+												type="radio"
+												name="kind"
+												value="write"
+												checked={kind === "write"}
+												disabled={mode === "edit"}
+												onChange={() => setKind("write")}
+											/>
+											<span class="form-check-label">
+												write
+												<span class="text-body-secondary"> — an API</span>
+											</span>
+										</label>
+									</div>
+									{mode === "edit" && (
+										<div class="form-text">
+											Kind is not editable after creation.
+										</div>
+									)}
+								</fieldset>
+							)}
+
+							<div>
+								<label class="form-label" for="query-sql">
+									SQL
+								</label>
+								<textarea
+									id="query-sql"
+									class="form-control font-monospace"
+									rows={6}
+									value={sql}
+									required
+									spellcheck={false}
+									placeholder={
+										queryKind === "select"
+											? "SELECT level, count(*) FROM logs GROUP BY level"
+											: "INSERT INTO logs (level, message) VALUES ($level, $message)"
+									}
+									onInput={(e) =>
+										setSql((e.target as HTMLTextAreaElement).value)
+									}
+								/>
+								<div class="form-text">
+									{queryKind === "select"
+										? "SELECT … — write your query with $param placeholders."
+										: "INSERT/UPDATE/DELETE — each $param becomes an API field."}
+								</div>
+							</div>
+
+							<section class="vstack gap-2">
+								<header class="d-flex flex-wrap align-items-center gap-2">
+									<span class="col-form-label pt-0">Parameters</span>
+									<span class="flex-grow-1" />
+									<button
+										type="button"
+										class="btn btn-outline-secondary btn-sm"
+										onClick={addParam}
+									>
+										Add param
+									</button>
+								</header>
+
+								{params.length === 0 && (
+									<p class="text-body-secondary small mb-0">
+										No parameters. Add one for each $placeholder in your SQL.
+									</p>
+								)}
+
+								{params.map((p, i) => (
+									<div key={i} class="border rounded p-2 vstack gap-2">
+										<div class="d-flex gap-2">
+											<input
+												class="form-control form-control-sm"
+												placeholder="name"
+												value={p.name}
+												onInput={(e) =>
+													updateParam(i, {
+														name: (e.target as HTMLInputElement).value,
+													})
+												}
+											/>
+											<select
+												class="form-select form-select-sm"
+												value={p.type}
+												onChange={(e) =>
+													updateParam(i, {
+														type: (e.target as HTMLSelectElement)
+															.value as QueryParamType,
+													})
+												}
+											>
+												{paramTypes.map((t) => (
+													<option value={t}>{t}</option>
+												))}
+											</select>
+											<button
+												type="button"
+												class="btn btn-outline-danger btn-sm"
+												aria-label={`Remove param ${p.name}`}
+												onClick={() => removeParam(i)}
+											>
+												<i class="bi bi-trash" />
+											</button>
+										</div>
+										<div class="d-flex gap-2 align-items-center">
+											<label class="form-check mb-0 text-nowrap">
+												<input
+													class="form-check-input"
+													type="checkbox"
+													checked={p.required}
+													onChange={(e) =>
+														updateParam(i, {
+															required: (e.target as HTMLInputElement).checked,
+														})
+													}
+												/>
+												<span class="form-check-label small">required</span>
+											</label>
+											<input
+												class="form-control form-control-sm"
+												placeholder="default"
+												value={p.default ?? ""}
+												onInput={(e) =>
+													updateParam(i, {
+														default: (e.target as HTMLInputElement).value,
+													})
+												}
+											/>
+										</div>
+									</div>
+								))}
+							</section>
+
+							<div class="d-flex gap-2">
+								<button type="submit" class="btn btn-primary" disabled={saving}>
+									{saving
+										? "Saving…"
+										: mode === "create"
+											? "Create query"
+											: "Save changes"}
+								</button>
+								{/* No Cancel on the New API form — nothing sensibly to back out
 						    to mid-create, and it reads as a second submit-ish action. */}
-						{!(mode === "create" && queryKind === "write") && (
-							<a class="btn btn-outline-secondary" href="/">
-								Cancel
-							</a>
-						)}
+								{!(mode === "create" && queryKind === "write") && (
+									<a class="btn btn-outline-secondary" href="/">
+										Cancel
+									</a>
+								)}
+							</div>
+						</form>
 					</div>
-				</form>
+
+					{/* Right: schema of the selected database. */}
+					<div
+						class="flex-grow-1"
+						style={{ minWidth: "18rem", maxWidth: "34rem" }}
+					>
+						<h2 class="h5 mb-3">Schema</h2>
+						{!databaseId && (
+							<div class="text-body-secondary small">
+								Choose a database to see its schema here.
+							</div>
+						)}
+						{databaseId && schemaLoading && (
+							<div class="d-flex align-items-center gap-2 text-body-secondary small">
+								<div
+									class="spinner-border spinner-border-sm text-primary"
+									role="status"
+								/>
+								Loading schema…
+							</div>
+						)}
+						{databaseId && !schemaLoading && schemaError && (
+							<div class="text-danger small">{schemaError}</div>
+						)}
+						{databaseId &&
+							!schemaLoading &&
+							!schemaError &&
+							schema &&
+							schema.length === 0 && (
+								<div class="text-body-secondary small">No tables found.</div>
+							)}
+						{databaseId &&
+							!schemaLoading &&
+							!schemaError &&
+							schema &&
+							schema.length > 0 && (
+								<div class="vstack gap-4">
+									{schema.map((t) => (
+										<div key={`${t.schema}.${t.name}`}>
+											<div class="small fw-semibold text-body-secondary mb-1">
+												{t.schema}.{t.name}
+											</div>
+											<pre
+												class="p-3 bg-body-secondary rounded mb-0 overflow-auto"
+												style={{ fontSize: ".8rem" }}
+											>
+												{t.ddl}
+											</pre>
+										</div>
+									))}
+								</div>
+							)}
+					</div>
+				</div>
 			</div>
 		</div>
 	)
