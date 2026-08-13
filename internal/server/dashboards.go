@@ -96,7 +96,7 @@ func (s *Server) routeDashboardDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listDashboards(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
 		SELECT id, title, description, database_id, created_at, updated_at
-		FROM dashboards ORDER BY title
+		FROM dashboards ORDER BY lower(title)
 	`)
 	if err != nil {
 		writeErr(w, err)
