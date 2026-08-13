@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var errNotFound = errors.New("not found")
@@ -35,6 +37,21 @@ func writeErr(w http.ResponseWriter, err error) {
 
 // handleQueryErr is a thin wrapper over writeErr so call sites read cleanly.
 func handleQueryErr(w http.ResponseWriter, err error) { writeErr(w, err) }
+
+// writeRunErr writes the error from executing a user's query (the SQL that
+// runs against a configured database, not the app's own DB). A Postgres /
+// pgx error is the query's own fault — a missing table, a bad column, a typo
+// — so it is surfaced verbatim as a 400 for the user to fix, never masked as
+// a generic "internal error". Any other error (odd, non-DB) still falls
+// through to the conservative writeErr.
+func writeRunErr(w http.ResponseWriter, err error) {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		http.Error(w, jsonError(errors.New(pgErr.Message)), http.StatusBadRequest)
+		return
+	}
+	writeErr(w, err)
+}
 
 // pathID parses the trailing integer id out of a `/api/queries/<id>/...` path.
 // prefix is the segment up to (but not including) the id, e.g. "/api/queries/".

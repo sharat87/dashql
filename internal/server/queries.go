@@ -511,7 +511,7 @@ func (s *Server) runQuery(w http.ResponseWriter, r *http.Request) {
 	sql, args := buildBindQuery(q.SQL, binds, orderOf(q.Params))
 	rows, err := conn.Query(r.Context(), sql, args...)
 	if err != nil {
-		writeErr(w, err)
+		writeRunErr(w, err)
 		return
 	}
 	defer rows.Close()
@@ -526,13 +526,13 @@ func (s *Server) runQuery(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		vals, err := rows.Values()
 		if err != nil {
-			writeErr(w, err)
+			writeRunErr(w, err)
 			return
 		}
 		out = append(out, vals)
 	}
 	if err := rows.Err(); err != nil {
-		writeErr(w, err)
+		writeRunErr(w, err)
 		return
 	}
 
@@ -612,7 +612,7 @@ func (s *Server) servePublicQuery(w http.ResponseWriter, r *http.Request) {
 	sql, args := buildBindQuery(q.SQL, binds, orderOf(q.Params))
 	tag, err := conn.Exec(r.Context(), sql, args...)
 	if err != nil {
-		writeErr(w, err)
+		writeRunErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
