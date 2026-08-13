@@ -361,7 +361,12 @@ function Results({ result }: { result: RunResult | null }) {
 // tabular figures too — otherwise Inter/Proportional digits (Inter's default)
 // leave the columns misaligned.
 function tabular(type: string): boolean {
-	return type === "number" || type === "timestamp" || type === "naive" || type === "date"
+	return (
+		type === "number" ||
+		type === "timestamp" ||
+		type === "naive" ||
+		type === "date"
+	)
 }
 
 function cellDisplay(cell: unknown, type: string): string {
