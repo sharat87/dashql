@@ -71,3 +71,34 @@ html, body
 a, button, .btn, [role="button"], label, summary
   -webkit-tap-highlight-color: transparent
   touch-action: manipulation
+
+// Query/dashboard form: split into two halves. On lg+ the form (left) and the
+// schema reference (right) sit side by side, each scrolling independently,
+// with a vertical divider between them. Below lg the halves stack and the
+// page scrolls as a whole — no fixed-height panes that would clip content.
+.query-form-divider
+  // On small screens: a short horizontal rule between the stacked halves.
+  height: var(--bs-border-width)
+  background-color: var(--bs-border-color)
+  flex-shrink: 0
+  margin-bottom: 1rem
+
+@media (min-width: 992px)
+  .query-form-split
+    display: flex
+    flex-direction: row
+    height: 100%
+    overflow: hidden
+
+  .query-form-split .query-form-pane
+    flex: 1 1 0
+    min-width: 0
+    overflow-y: auto
+
+  .query-form-divider
+    // Full-height vertical line between the side-by-side panes.
+    height: auto
+    align-self: stretch
+    flex: 0 0 var(--bs-border-width)
+    width: var(--bs-border-width)
+    margin: 0

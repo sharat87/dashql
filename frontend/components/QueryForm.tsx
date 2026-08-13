@@ -277,23 +277,20 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 
 	return (
 		<div class="h-100 overflow-auto">
-			<div class="container py-5">
-				<h1 class="h3 mb-4">
-					{mode === "create"
-						? presetKind === "write"
-							? "New API"
-							: presetKind === "select"
-								? "New dashboard"
-								: "New query"
-						: "Edit query"}
-				</h1>
+			<div class="query-form-split">
+				{/* Left: the query form. */}
+				<div class="query-form-pane">
+					<div class="container py-4">
+						<h1 class="h3 mb-4">
+							{mode === "create"
+								? presetKind === "write"
+									? "New API"
+									: presetKind === "select"
+										? "New dashboard"
+										: "New query"
+								: "Edit query"}
+						</h1>
 
-				<div class="d-flex flex-wrap gap-4 align-items-start">
-					{/* Left: the query form. */}
-					<div
-						class="flex-grow-1"
-						style={{ minWidth: "18rem", maxWidth: "40rem" }}
-					>
 						<form onSubmit={handleSubmit} class="vstack gap-4">
 							{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
 
@@ -574,12 +571,13 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 							</div>
 						</form>
 					</div>
+				</div>
 
-					{/* Right: schema of the selected database. */}
-					<div
-						class="flex-grow-1"
-						style={{ minWidth: "18rem", maxWidth: "34rem" }}
-					>
+				<div class="query-form-divider" aria-hidden="true" />
+
+				{/* Right: schema of the selected database. */}
+				<div class="query-form-pane">
+					<div class="container py-4">
 						<h2 class="h5 mb-3">Schema</h2>
 						{!databaseId && (
 							<div class="text-body-secondary small">
