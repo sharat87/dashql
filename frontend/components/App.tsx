@@ -10,7 +10,6 @@ import { DatabaseForm } from "./DatabaseForm"
 import { DatabasesPage } from "./DatabasesPage"
 import { Login } from "./Login"
 import { fetchMe } from "./lib/api"
-import { Navbar } from "./Navbar"
 import { Sidebar } from "./Sidebar"
 
 export function App() {
@@ -126,23 +125,34 @@ export function App() {
 
 	return (
 		<div class="h-100 vstack bg-body">
-			<Navbar
-				user={user}
-				onLoggedOut={() => setUser(null)}
-				onMenuClick={() => setNavOpen(true)}
-			/>
 			<div class="flex-fill d-flex overflow-hidden" style={{ minHeight: 0 }}>
 				{/* Desktop: static sidebar column */}
 				<div
-					class="d-none d-lg-block border-end bg-body-tertiary overflow-auto"
+					class="d-none d-lg-block border-end bg-body-tertiary overflow-hidden"
 					style={{ width: "16rem", flexShrink: 0 }}
 				>
-					<Sidebar path={path} />
+					<Sidebar path={path} user={user} onLoggedOut={() => setUser(null)} />
 				</div>
 				{/* Mobile: sliding drawer with backdrop */}
-				<MobileDrawer open={navOpen} onClose={() => setNavOpen(false)} />
+				<MobileDrawer
+					open={navOpen}
+					onClose={() => setNavOpen(false)}
+					user={user}
+					onLoggedOut={() => setUser(null)}
+				/>
 				{/* Content pane — the only thing that scrolls on its own */}
-				<div class="flex-fill overflow-auto">
+				<div class="flex-fill overflow-auto position-relative">
+					{/* Mobile-only hamburger to reopen the drawer, since the top
+					    navbar (which once carried it) is gone. */}
+					<button
+						type="button"
+						class="btn btn-outline-secondary d-lg-none position-fixed"
+						style={{ top: "0.75rem", left: "0.75rem", zIndex: 1040 }}
+						aria-label="Open navigation"
+						onClick={() => setNavOpen(true)}
+					>
+						<i class="bi bi-list" />
+					</button>
 					<ProtectedContent path={path} user={user} />
 				</div>
 			</div>
@@ -156,9 +166,13 @@ export function App() {
 function MobileDrawer({
 	open,
 	onClose,
+	user,
+	onLoggedOut,
 }: {
 	open: boolean
 	onClose: () => void
+	user: User
+	onLoggedOut: () => void
 }) {
 	if (!open) return null
 	return (
@@ -176,7 +190,7 @@ function MobileDrawer({
 				class="position-absolute top-0 start-0 h-100 bg-body shadow-lg overflow-auto"
 				style={{ width: "min(80vw, 18rem)", zIndex: 1 }}
 			>
-				<Sidebar path={path} />
+				<Sidebar path={path} user={user} onLoggedOut={onLoggedOut} />
 			</aside>
 		</div>
 	)
