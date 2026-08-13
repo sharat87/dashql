@@ -95,7 +95,7 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 							Dashboards
 						</span>
 						<span class="flex-grow-1" />
-						<LinkButton href="/dashboards/new" label="New dashboard" />
+						<LinkButton href="/d/new" label="New dashboard" />
 					</div>
 					{!loaded ? (
 						<span class="small text-body-tertiary ps-2">Loading…</span>
@@ -104,15 +104,14 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 					) : (
 						dashboards.map((q) => {
 							const active =
-								path === `/dashboards/${q.id}` ||
-								path.startsWith(`/dashboards/${q.id}/`)
+								path === `/d/${q.id}` || path.startsWith(`/d/${q.id}/`)
 							return (
 								<a
 									key={q.id}
 									class={`nav-link py-1 ps-2 text-truncate rounded${
 										active ? " active bg-primary-subtle text-primary" : ""
 									}`}
-									href={`/dashboards/${q.id}/${titleSlug(q.title)}`}
+									href={`/d/${q.id}/${titleSlug(q.title)}`}
 								>
 									<i
 										class={`bi bi-table me-2 ${

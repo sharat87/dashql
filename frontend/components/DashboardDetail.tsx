@@ -169,7 +169,7 @@ function Header({
 				)}
 				<a
 					class="btn btn-outline-secondary btn-sm"
-					href={`/dashboards/${dashboard.id}/${titleSlug(dashboard.title)}/edit`}
+					href={`/d/${dashboard.id}/${titleSlug(dashboard.title)}/edit`}
 				>
 					<i class="bi bi-pencil me-1" />
 					Edit

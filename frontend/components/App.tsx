@@ -238,16 +238,16 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 		return <ApiDetail id={m[1]} />
 	}
 
-	// Dashboards (read-only SELECT views). The URL is /dashboards/{id}/{title-slug};
+	// Dashboards (read-only SELECT views). The URL is /d/{id}/{title-slug};
 	// the optional slug is presentational only and the numeric id is the key.
-	if (path === "/dashboards/new") {
+	if (path === "/d/new") {
 		return <DashboardForm mode="create" />
 	}
-	m = path.match(/^\/dashboards\/([^/]+)(?:\/[^/]+)?\/edit$/)
+	m = path.match(/^\/d\/([^/]+)(?:\/[^/]+)?\/edit$/)
 	if (m) {
 		return <DashboardForm mode="edit" editId={m[1]} />
 	}
-	m = path.match(/^\/dashboards\/([^/]+)(?:\/[^/]+)?$/)
+	m = path.match(/^\/d\/([^/]+)(?:\/[^/]+)?$/)
 	if (m) {
 		return <DashboardDetail id={m[1]} />
 	}

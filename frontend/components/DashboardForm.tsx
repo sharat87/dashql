@@ -52,10 +52,10 @@ function mergeParams(sql: string, existing: Param[]): Param[] {
 	})
 }
 
-// Dashboard detail route: /dashboards/{id}/{title-slug} (id is the key; the
+// Dashboard detail route: /d/{id}/{title-slug} (id is the key; the
 // slug is presentational).
 function detailRoute(id: number, title: string): string {
-	return `/dashboards/${id}/${titleSlug(title)}`
+	return `/d/${id}/${titleSlug(title)}`
 }
 
 interface DashboardFormProps {
@@ -64,8 +64,7 @@ interface DashboardFormProps {
 	editId?: string
 }
 
-// Handles both /dashboards/new (create) and /dashboards/{id}/{slug}/edit
-// (edit). A dashboard is always a read-only SELECT view, so there is no kind
+// Handles both /d/new (create) and /d/{id}/{slug}/edit (edit). A dashboard is always a read-only SELECT view, so there is no kind
 // selector and no name field. Create does POST, edit does PUT.
 export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	const [title, setTitle] = useState("")
