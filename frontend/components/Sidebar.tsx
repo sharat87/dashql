@@ -115,7 +115,7 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 									href={`/dashboards/${q.id}/${titleSlug(q.title)}`}
 								>
 									<i
-										class={`bi bi-bar-chart me-2 ${
+										class={`bi bi-table me-2 ${
 											active ? "text-primary" : "text-body-tertiary"
 										}`}
 									/>
