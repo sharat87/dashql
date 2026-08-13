@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks"
 import type { Dashboard, Param, RunResult } from "../types"
-import { deleteDashboard, getDashboard, runDashboard } from "./lib/api"
+import { getDashboard, runDashboard } from "./lib/api"
 import { titleSlug } from "./lib/slug"
 
 interface DashboardDetailProps {
@@ -174,7 +174,6 @@ function Header({
 					<i class="bi bi-pencil me-1" />
 					Edit
 				</a>
-				<DeleteButton id={dashboard.id} />
 			</div>
 			{dashboard.description && (
 				<p class="text-body-secondary mb-0 text-break">
@@ -182,39 +181,6 @@ function Header({
 				</p>
 			)}
 		</header>
-	)
-}
-
-function DeleteButton({ id }: { id: number }) {
-	const [busy, setBusy] = useState(false)
-
-	return (
-		<button
-			type="button"
-			class="btn btn-outline-danger btn-sm"
-			disabled={busy}
-			onClick={async () => {
-				// Confirm via the native dialog (same as the Databases page),
-				// rather than inline buttons — see AGENTS.md (no unsettling
-				// inline confirm/cancel swaps).
-				if (!window.confirm("Delete this dashboard?")) {
-					return
-				}
-				setBusy(true)
-				try {
-					await deleteDashboard(id)
-					// Dashboards live in the sidebar, so go home.
-					window.location.assign("/databases")
-				} catch (err) {
-					// Surface the failure loudly rather than silently swallow it.
-					window.alert(err instanceof Error ? err.message : "Delete failed")
-					setBusy(false)
-				}
-			}}
-		>
-			<i class="bi bi-trash3 me-1" />
-			{busy ? "Deleting…" : "Delete"}
-		</button>
 	)
 }
 

@@ -8,6 +8,7 @@ import type {
 } from "../types"
 import {
 	createDashboard,
+	deleteDashboard,
 	getDashboard,
 	getSchema,
 	listDatabases,
@@ -81,6 +82,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 
 	const [loading, setLoading] = useState(mode === "edit")
 	const [saving, setSaving] = useState(false)
+	const [deleting, setDeleting] = useState(false)
 	const [error, setError] = useState("")
 
 	// Schema of the database currently selected in the Database dropdown.
@@ -216,6 +218,22 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			setError(err instanceof Error ? err.message : "Failed to save dashboard")
 		} finally {
 			setSaving(false)
+		}
+	}
+
+	async function handleDelete() {
+		if (!editId) return
+		if (!window.confirm("Delete this dashboard?")) return
+		setDeleting(true)
+		try {
+			await deleteDashboard(editId)
+			// Dashboards live in the sidebar, so go home.
+			window.location.assign("/databases")
+		} catch (err) {
+			setError(
+				err instanceof Error ? err.message : "Failed to delete dashboard",
+			)
+			setDeleting(false)
 		}
 	}
 
@@ -404,7 +422,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 								))}
 							</section>
 
-							<div class="d-flex gap-2">
+							<div class="d-flex gap-2 align-items-center">
 								<button type="submit" class="btn btn-primary" disabled={saving}>
 									{saving
 										? "Saving…"
@@ -422,6 +440,20 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 								>
 									Cancel
 								</a>
+								{mode === "edit" && editId && (
+									<>
+										<span class="flex-grow-1" />
+										<button
+											type="button"
+											class="btn btn-outline-danger"
+											disabled={deleting}
+											onClick={() => void handleDelete()}
+										>
+											<i class="bi bi-trash3 me-1" />
+											{deleting ? "Deleting…" : "Delete"}
+										</button>
+									</>
+								)}
 							</div>
 						</form>
 					</div>
