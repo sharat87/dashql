@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks"
 import type { User } from "../types"
+import { AccountPage } from "./AccountPage"
 import { ApiDetail } from "./ApiDetail"
 import { ApiForm } from "./ApiForm"
 import { ApisPage } from "./ApisPage"
@@ -142,7 +143,7 @@ export function App() {
 				<MobileDrawer open={navOpen} onClose={() => setNavOpen(false)} />
 				{/* Content pane — the only thing that scrolls on its own */}
 				<div class="flex-fill overflow-auto">
-					<ProtectedContent path={path} />
+					<ProtectedContent path={path} user={user} />
 				</div>
 			</div>
 		</div>
@@ -184,7 +185,12 @@ function MobileDrawer({
 // Route matching for the signed-in area. The App shell holds the navbar and
 // sidebar; this decides which page renders in the content pane from the bare
 // pathname. There is no router library — just a handful of patterns.
-function ProtectedContent({ path }: { path: string }) {
+function ProtectedContent({ path, user }: { path: string; user: User }) {
+	// Account page (change password).
+	if (path === "/account") {
+		return <AccountPage user={user} />
+	}
+
 	// `/` lands on the Databases page (the workspace's primary index).
 	if (path === "/") {
 		return <DatabasesPage />

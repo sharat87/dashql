@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -153,6 +154,11 @@ func (s *Server) routeAuth(w http.ResponseWriter, r *http.Request) {
 			s.me(w, r)
 			return
 		}
+	case "/api/auth/change-password":
+		if r.Method == http.MethodPost {
+			s.changePassword(w, r)
+			return
+		}
 	}
 	http.NotFound(w, r)
 }
@@ -178,25 +184,17 @@ func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"signup is not open — this email is not allowed"}`, http.StatusForbidden)
 		return
 	}
-	if req.Password == "" {
-		http.Error(w, `{"error":"password is required"}`, http.StatusBadRequest)
-		return
-	}
 
-	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	hash, err := hashPassword(req.Password)
 	if err != nil {
-		if errors.Is(err, bcrypt.ErrPasswordTooLong) {
-			http.Error(w, `{"error":"password is too long (max 72 bytes)"}`, http.StatusBadRequest)
-			return
-		}
-		http.Error(w, jsonError(err), http.StatusInternalServerError)
+		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
 
 	var userID int64
 	err = s.db.QueryRow(r.Context(),
 		`INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id`,
-		email, string(hash),
+		email, hash,
 	).Scan(&userID)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -286,4 +284,66 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	json.NewEncoder(w).Encode(map[string]any{"user": u})
+}
+
+// hashPassword bcrypt-hashes a new password, mapping an over-long input to a
+// 400 rather than a generic 500. Shared by signup and change-password.
+func hashPassword(password string) (string, error) {
+	if password == "" {
+		return "", fmt.Errorf("password is required")
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+		return "", fmt.Errorf("password is too long (max 72 bytes)")
+	}
+	if err != nil {
+		return "", err
+	}
+	return string(hash), nil
+}
+
+// changePassword handles POST /api/auth/change-password. It is session-
+// protected (not in isPublicPath), so currentUser is always set here. It
+// verifies the current password, then replaces the stored hash with the new
+// password's. The current session is left valid; the user stays logged in.
+func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	u := currentUser(r)
+	if u == nil {
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+
+	var storedHash string
+	if err := s.db.QueryRow(r.Context(),
+		`SELECT password_hash FROM users WHERE id = $1`, u.ID,
+	).Scan(&storedHash); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(req.CurrentPassword)); err != nil {
+		http.Error(w, `{"error":"current password is incorrect"}`, http.StatusBadRequest)
+		return
+	}
+
+	newHash, err := hashPassword(req.NewPassword)
+	if err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	if _, err := s.db.Exec(r.Context(),
+		`UPDATE users SET password_hash = $1 WHERE id = $2`, newHash, u.ID,
+	); err != nil {
+		writeErr(w, err)
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }

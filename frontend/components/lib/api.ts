@@ -59,6 +59,19 @@ export function login(email: string, password: string): Promise<User> {
 	}).then((d) => d.user)
 }
 
+// changePassword updates the signed-in user's password. It requires a valid
+// session (goes through session-aware `request`, so a dead session bounces to
+// /login); the current password is verified server-side.
+export function changePassword(
+	currentPassword: string,
+	newPassword: string,
+): Promise<void> {
+	return request<{ ok: true }>("/api/auth/change-password", {
+		method: "POST",
+		body: { currentPassword, newPassword },
+	}).then(() => undefined)
+}
+
 export async function logout(): Promise<void> {
 	await authRequest("/api/auth/logout")
 }

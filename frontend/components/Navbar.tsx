@@ -46,12 +46,15 @@ export function Navbar({ user, onLoggedOut, onMenuClick }: NavbarProps) {
 				<span class="fs-4 fw-bold d-none d-sm-inline">DashQL</span>
 			</a>
 			<span class="flex-fill" />
-			<span
-				class="small text-body-secondary align-self-center text-truncate flex-shrink-1"
+			<a
+				class="small text-body-secondary align-self-center text-truncate flex-shrink-1 text-decoration-none"
 				style={{ minWidth: 0 }}
+				href="/account"
+				title="Account settings"
 			>
+				<i class="bi bi-person-gear me-1" />
 				{user.email}
-			</span>
+			</a>
 			<button
 				type="button"
 				class="btn btn-sm btn-outline-secondary"
