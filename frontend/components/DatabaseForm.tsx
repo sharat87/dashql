@@ -6,6 +6,7 @@ import {
 	getDatabase,
 	updateDatabase,
 } from "./lib/api"
+import { Modal } from "./Modal"
 
 interface DatabaseFormProps {
 	mode: "create" | "edit"
@@ -84,20 +85,11 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 
 	// Focus targets.
 	const titleRef = useRef<HTMLInputElement | null>(null)
-	const urlInputRef = useRef<HTMLInputElement | null>(null)
-	// The element that had focus before the dialog opened, so we can return it
-	// after the dialog closes.
-	const focusReturnRef = useRef<HTMLElement | null>(null)
 
 	// Focus the name field once the form is ready (not while loading).
 	useEffect(() => {
 		if (!loading) titleRef.current?.focus()
 	}, [loading])
-
-	// Focus the URL input whenever the dialog opens.
-	useEffect(() => {
-		if (urlOpen) urlInputRef.current?.focus()
-	}, [urlOpen])
 
 	// Load the existing database when editing.
 	useEffect(() => {
@@ -125,8 +117,6 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 	}, [mode, editId])
 
 	function openUrlModal() {
-		// Remember what was focused so we can give focus back on close.
-		focusReturnRef.current = document.activeElement as HTMLElement | null
 		setUrlInput("")
 		setUrlError("")
 		setUrlOpen(true)
@@ -134,8 +124,6 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 
 	function closeUrlModal() {
 		setUrlOpen(false)
-		// Restore focus to the element that opened the dialog.
-		focusReturnRef.current?.focus?.()
 	}
 
 	function applyUrl() {
@@ -321,79 +309,45 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 
 			{/* "Fill from DB URL" modal */}
 			{urlOpen && (
-				<div
-					class="modal d-block"
-					tabindex="-1"
-					role="dialog"
-					style={{ backgroundColor: "rgba(0,0,0,0.5)" }}
-				>
-					<div class="modal-dialog modal-dialog-centered">
-						<div class="modal-content">
-							<div class="modal-header">
-								<h5 class="modal-title">Fill from DB URL</h5>
-								<button
-									type="button"
-									class="btn-close"
-									aria-label="Close"
-									onClick={closeUrlModal}
-								/>
-							</div>
-							<div class="modal-body vstack gap-3">
-								<p class="small text-body-secondary mb-0">
-									Paste a Postgres connection URL and we'll fill in the fields.
-									Query parameters are ignored.
-								</p>
-								<input
-									type="text"
-									class={`form-control${urlError ? " is-invalid" : ""}`}
-									placeholder="postgresql://user:pass@host:5432/dbname"
-									value={urlInput}
-									ref={urlInputRef}
-									onInput={(e) =>
-										setUrlInput((e.target as HTMLInputElement).value)
-									}
-									onKeyDown={(e) => {
-										if (e.key === "Enter") {
-											e.preventDefault()
-											try {
-												applyUrl()
-											} catch (err) {
-												setUrlError(
-													err instanceof Error ? err.message : "Invalid URL",
-												)
-											}
-										}
-									}}
-								/>
-								{urlError && <div class="text-danger small">{urlError}</div>}
-							</div>
-							<div class="modal-footer">
-								<button
-									type="button"
-									class="btn btn-outline-secondary"
-									onClick={closeUrlModal}
-								>
-									Cancel
-								</button>
-								<button
-									type="button"
-									class="btn btn-primary"
-									onClick={() => {
-										try {
-											applyUrl()
-										} catch (err) {
-											setUrlError(
-												err instanceof Error ? err.message : "Invalid URL",
-											)
-										}
-									}}
-								>
-									Fill fields
-								</button>
-							</div>
-						</div>
-					</div>
-				</div>
+				<Modal title="Fill from DB URL" onClose={closeUrlModal}>
+					<p class="small text-body-secondary mb-0">
+						Paste a Postgres connection URL and we'll fill in the fields. Query
+						parameters are ignored.
+					</p>
+					<input
+						type="text"
+						class={`form-control${urlError ? " is-invalid" : ""}`}
+						placeholder="postgresql://user:pass@host:5432/dbname"
+						value={urlInput}
+						onInput={(e) => setUrlInput((e.target as HTMLInputElement).value)}
+						onKeyDown={(e) => {
+							if (e.key === "Enter") {
+								e.preventDefault()
+								try {
+									applyUrl()
+								} catch (err) {
+									setUrlError(
+										err instanceof Error ? err.message : "Invalid URL",
+									)
+								}
+							}
+						}}
+					/>
+					{urlError && <div class="text-danger small">{urlError}</div>}
+					<button
+						type="button"
+						class="btn btn-primary"
+						onClick={() => {
+							try {
+								applyUrl()
+							} catch (err) {
+								setUrlError(err instanceof Error ? err.message : "Invalid URL")
+							}
+						}}
+					>
+						Fill fields
+					</button>
+				</Modal>
 			)}
 		</div>
 	)
