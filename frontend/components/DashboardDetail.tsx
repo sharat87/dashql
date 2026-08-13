@@ -111,27 +111,24 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 	return (
 		<div class="h-100 vstack">
 			{/* Header + controls stay visible; only the results scroll beneath. */}
-			<div class="flex-shrink-1 overflow-auto">
-				<div class="container py-4 vstack gap-3" style={{ maxWidth: "48rem" }}>
-					<Header
-						dashboard={dashboard}
-						onRefresh={() => void run()}
-						running={running}
-					/>
-					{params.length > 0 && (
-						<div class="d-flex flex-wrap gap-3">
-							{params.map((p) => (
-								<ParamInput
-									key={p.name}
-									param={p}
-									values={values}
-									setValues={setValues}
-								/>
-							))}
-						</div>
-					)}
+			<Header
+				dashboard={dashboard}
+				onRefresh={() => void run()}
+				running={running}
+			/>
+
+			{params.length > 0 && (
+				<div class="d-flex flex-wrap gap-3">
+					{params.map((p) => (
+						<ParamInput
+							key={p.name}
+							param={p}
+							values={values}
+							setValues={setValues}
+						/>
+					))}
 				</div>
-			</div>
+			)}
 
 			<div class="flex-fill overflow-auto pt-3" style={{ minHeight: 0 }}>
 				{/* Full width: the results are wide tables, so don't constrict
@@ -155,8 +152,8 @@ function Header({
 	running?: boolean
 }) {
 	return (
-		<header class="vstack gap-1">
-			<div class="d-flex flex-wrap align-items-center gap-2">
+		<header class="vstack flex-grow-0 gap-1 m-3">
+			<div class="hstack flex-wrap gap-2">
 				<h1 class="h3 mb-0">{dashboard.title}</h1>
 				<span class="flex-grow-1" />
 				{onRefresh && (
@@ -304,7 +301,7 @@ function Results({ result }: { result: RunResult | null }) {
 
 	return (
 		<div class="table-responsive">
-			<table class="table table-sm table-striped mb-0">
+			<table class="table table-sm table-striped table-hover">
 				<thead>
 					<tr>
 						{result.columns.map((c, i) => (

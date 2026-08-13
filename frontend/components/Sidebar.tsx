@@ -128,7 +128,7 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 			</div>
 
 			{/* Account + logout pinned to the bottom */}
-			<div class="vstack gap-2 border-top p-3">
+			<div class="vstack flex-grow-0 gap-2 border-top p-3">
 				<a
 					class="small text-body-secondary text-truncate text-decoration-none"
 					style={{ minWidth: 0 }}
