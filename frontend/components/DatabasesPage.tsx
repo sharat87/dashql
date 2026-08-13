@@ -1,15 +1,20 @@
 import { useEffect, useState } from "preact/hooks"
 import type { Database } from "../types"
-import { deleteDatabase, listDatabases } from "./lib/api"
+import { listDatabases } from "./lib/api"
 
-// The Databases page: a table of configured Postgres connections with CRUD.
-// Each row links to an edit form; a delete row removes it (blocked server-side
-// if queries still reference it).
+// The Databases page: a table of configured Postgres connections.
+// Each row links to an edit form; rows also show how many dashboards and APIs
+// reference the database. Deletion happens from the edit page, not here, so a
+// row can only be removed after its references are resolved.
 export function DatabasesPage() {
 	const [databases, setDatabases] = useState<Database[]>([])
 	const [loaded, setLoaded] = useState(false)
 	const [error, setError] = useState("")
-	const [deleting, setDeleting] = useState<number | null>(null)
+
+	useEffect(() => {
+		load()
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [])
 
 	async function load() {
 		try {
@@ -18,23 +23,6 @@ export function DatabasesPage() {
 			setLoaded(true)
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Failed to load databases")
-		}
-	}
-
-	useEffect(() => {
-		load()
-	}, [])
-
-	async function handleDelete(d: Database) {
-		if (!window.confirm(`Delete database "${d.title}"?`)) return
-		setDeleting(d.id)
-		try {
-			await deleteDatabase(d.id)
-			setDatabases((prev) => prev.filter((x) => x.id !== d.id))
-		} catch (err) {
-			setError(err instanceof Error ? err.message : "Delete failed")
-		} finally {
-			setDeleting(null)
 		}
 	}
 
@@ -68,36 +56,43 @@ export function DatabasesPage() {
 					</a>
 				</div>
 			) : (
-				<div class="list-group list-group-flush">
-					{databases.map((d) => (
-						<div key={d.id} class="list-group-item px-0">
-							<div class="d-flex flex-wrap align-items-center gap-2">
-								<a
-									class="d-inline-flex align-items-center gap-2 text-decoration-none flex-grow-1"
-									style={{ minWidth: 0 }}
-									href={`/databases/${d.id}/edit`}
-								>
-									<i class="bi bi-database text-body-tertiary" />
-									<span class="fw-semibold text-truncate">{d.title}</span>
-								</a>
-								<span class="small text-body-secondary text-nowrap">
-									{d.user}@{d.host}:{d.port}/{d.database}
-								</span>
-								{deleting === d.id ? (
-									<span class="spinner-border spinner-border-sm text-primary" />
-								) : (
-									<button
-										type="button"
-										class="btn btn-outline-danger btn-sm"
-										aria-label={`Delete ${d.title}`}
-										onClick={() => void handleDelete(d)}
-									>
-										Delete
-									</button>
-								)}
-							</div>
-						</div>
-					))}
+				<div class="table-responsive">
+					<table class="table table-hover align-middle mb-0">
+						<thead>
+							<tr>
+								<th scope="col">Database</th>
+								<th scope="col">Connection</th>
+								<th scope="col" class="text-nowrap">
+									Dashboards
+								</th>
+								<th scope="col" class="text-nowrap">
+									APIs
+								</th>
+							</tr>
+						</thead>
+						<tbody>
+							{databases.map((d) => (
+								<tr key={d.id}>
+									<td>
+										<a
+											class="text-decoration-none fw-semibold d-inline-flex align-items-center gap-2"
+											href={`/databases/${d.id}/edit`}
+										>
+											<i class="bi bi-database text-body-tertiary" />
+											<span>{d.title}</span>
+										</a>
+									</td>
+									<td class="small text-body-secondary text-break">
+										{d.user}@{d.host}:{d.port}/{d.database}
+									</td>
+									<td class="text-nowrap text-body-secondary">
+										{d.dashboardCount}
+									</td>
+									<td class="text-nowrap text-body-secondary">{d.apiCount}</td>
+								</tr>
+							))}
+						</tbody>
+					</table>
 				</div>
 			)}
 		</div>

@@ -19,15 +19,17 @@ import (
 // the app's own config DB (DB_URL), not one of these — this is the set of
 // *target* databases the admin manages and wants to query through DashQL.
 type Database struct {
-	ID          int64     `json:"id"`
-	Title       string    `json:"title"`
-	Host        string    `json:"host"`
-	Port        int       `json:"port"`
-	Database    string    `json:"database"`
-	User        string    `json:"user"`
-	HasPassword bool      `json:"hasPassword"` // never echo the password back
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	ID             int64     `json:"id"`
+	Title          string    `json:"title"`
+	Host           string    `json:"host"`
+	Port           int       `json:"port"`
+	Database       string    `json:"database"`
+	User           string    `json:"user"`
+	HasPassword    bool      `json:"hasPassword"`    // never echo the password back
+	DashboardCount int       `json:"dashboardCount"` // only populated by listDatabases
+	ApiCount       int       `json:"apiCount"`       // only populated by listDatabases
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
 // databaseRow is the storage row plus the stored password (never serialized).
@@ -164,12 +166,21 @@ func (s *Server) routeDatabaseDetail(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// listDatabases handles GET /api/databases.
+// listDatabases handles GET /api/databases. Alongside each database it reports
+// how many dashboards and APIs currently reference it (dashboardCount /
+// apiCount), so the UI can show a database's usage without an N+1 of detail
+// calls.
 func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
-		SELECT id, title, host, port, database, "user", password,
-		       created_at, updated_at
-		FROM databases ORDER BY title
+		SELECT d.id, d.title, d.host, d.port, d.database, d."user", d.password,
+		       d.created_at, d.updated_at,
+		       count(dash.id)::int AS dashboard_count,
+		       count(api.id)::int AS api_count
+		FROM databases d
+		LEFT JOIN dashboards dash ON dash.database_id = d.id
+		LEFT JOIN apis api ON api.database_id = d.id
+		GROUP BY d.id
+		ORDER BY d.title
 	`)
 	if err != nil {
 		writeErr(w, err)
@@ -180,14 +191,18 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	list := []Database{}
 	for rows.Next() {
 		var r databaseRow
+		var dashboardCount, apiCount int
 		if err := rows.Scan(
 			&r.ID, &r.Title, &r.Host, &r.Port, &r.Database.Database,
 			&r.User, &r.Password, &r.CreatedAt, &r.UpdatedAt,
+			&dashboardCount, &apiCount,
 		); err != nil {
 			writeErr(w, err)
 			return
 		}
 		r.HasPassword = r.Password != ""
+		r.DashboardCount = dashboardCount
+		r.ApiCount = apiCount
 		list = append(list, r.Database)
 	}
 	if err := rows.Err(); err != nil {

@@ -3,6 +3,7 @@ import type { Database } from "../types"
 import {
 	createDatabase,
 	type DatabaseSpec,
+	deleteDatabase,
 	getDatabase,
 	updateDatabase,
 } from "./lib/api"
@@ -76,6 +77,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 
 	const [loading, setLoading] = useState(mode === "edit")
 	const [saving, setSaving] = useState(false)
+	const [deleting, setDeleting] = useState(false)
 	const [error, setError] = useState("")
 
 	// "Fill from DB URL" modal state.
@@ -172,6 +174,19 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 			setError(err instanceof Error ? err.message : "Failed to save database")
 		} finally {
 			setSaving(false)
+		}
+	}
+
+	async function handleDelete() {
+		if (!editId) return
+		if (!window.confirm("Delete this database? This cannot be undone.")) return
+		setDeleting(true)
+		try {
+			await deleteDatabase(editId)
+			window.location.assign("/databases")
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Failed to delete database")
+			setDeleting(false)
 		}
 	}
 
@@ -296,7 +311,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 					)}
 				</div>
 
-				<div>
+				<div class="d-flex flex-wrap align-items-center gap-2">
 					<button type="submit" class="btn btn-primary" disabled={saving}>
 						{saving
 							? "Saving…"
@@ -304,6 +319,27 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 								? "Verify and create database"
 								: "Save changes"}
 					</button>
+					{mode === "edit" && (
+						<button
+							type="button"
+							class="btn btn-outline-danger ms-auto"
+							disabled={deleting}
+							onClick={() => void handleDelete()}
+						>
+							{deleting ? (
+								<>
+									<span
+										class="spinner-border spinner-border-sm me-1"
+										role="status"
+										aria-hidden
+									/>
+									Deleting…
+								</>
+							) : (
+								"Delete database"
+							)}
+						</button>
+					)}
 				</div>
 			</form>
 

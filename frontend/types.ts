@@ -17,6 +17,8 @@ export interface Param {
 }
 
 // A configured Postgres connection that dashboards/APIs run against.
+// dashboardCount/apiCount are populated only by the list endpoint; detail
+// responses omit them (default to 0).
 export interface Database {
 	id: number
 	title: string
@@ -25,6 +27,8 @@ export interface Database {
 	database: string
 	user: string
 	hasPassword: boolean
+	dashboardCount: number
+	apiCount: number
 	createdAt: string
 	updatedAt: string
 }
