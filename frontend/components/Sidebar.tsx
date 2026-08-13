@@ -109,15 +109,11 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 								<a
 									key={q.id}
 									class={`nav-link py-1 ps-2 text-truncate rounded${
-										active ? " active bg-primary-subtle text-primary" : ""
+										active ? " bg-primary-subtle text-primary-emphasis" : ""
 									}`}
 									href={`/d/${q.id}/${titleSlug(q.title)}`}
 								>
-									<i
-										class={`bi bi-table me-2 ${
-											active ? "text-primary" : "text-body-tertiary"
-										}`}
-									/>
+									<i class="bi bi-table me-2" />
 									{q.title}
 								</a>
 							)
