@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks"
+import { useEffect, useRef, useState } from "preact/hooks"
 import type {
 	Database,
 	Query,
@@ -55,6 +55,15 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 
 	const nameValid = namePattern.test(name)
 	const queryKind: QueryKind = presetKind ?? kind
+
+	// The first focusable input once the form is ready (not while loading) —
+	// Name for write queries, Title otherwise.
+	const firstFieldRef = useRef<HTMLInputElement>(null)
+
+	// Focus the first field once the form is ready (not while loading).
+	useEffect(() => {
+		if (!loading) firstFieldRef.current?.focus()
+	}, [loading])
 
 	// Load the available databases into the selector.
 	useEffect(() => {
@@ -252,6 +261,7 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 							<input
 								id="query-name"
 								type="text"
+								ref={firstFieldRef}
 								class={`form-control${!nameValid && name ? " is-invalid" : ""}`}
 								value={name}
 								readonly={mode === "edit"}
@@ -276,6 +286,7 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 						<input
 							id="query-title"
 							type="text"
+							ref={firstFieldRef}
 							class="form-control"
 							value={title}
 							required

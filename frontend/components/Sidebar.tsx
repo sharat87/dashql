@@ -12,7 +12,10 @@ import { titleSlug } from "./lib/slug"
 //   - APIs        → APIs page (CRUD)
 //   - Dashboards  → each select query listed inline, clickable to view, plus
 //                   a "New dashboard" action.
-export function Sidebar() {
+//
+// `path` is the current route pathname; the nav row whose href matches the
+// current section gets an active highlight.
+export function Sidebar({ path }: { path: string }) {
 	const [dashboards, setDashboards] = useState<Query[]>([])
 	const [loaded, setLoaded] = useState(false)
 
@@ -40,10 +43,18 @@ export function Sidebar() {
 				<span class="sidebar-label small text-uppercase text-body-tertiary">
 					Workspace
 				</span>
-				<SidebarLink href="/databases" icon="bi-database">
+				<SidebarLink
+					href="/databases"
+					icon="bi-database"
+					active={path === "/" || path.startsWith("/databases")}
+				>
 					Databases
 				</SidebarLink>
-				<SidebarLink href="/apis" icon="bi-hdd-network">
+				<SidebarLink
+					href="/apis"
+					icon="bi-hdd-network"
+					active={path.startsWith("/apis")}
+				>
 					APIs
 				</SidebarLink>
 			</div>
@@ -69,7 +80,12 @@ export function Sidebar() {
 						{dashboards.map((q) => (
 							<a
 								key={q.id}
-								class="nav-link py-1 ps-2 text-truncate"
+								class={`sidebar-link nav-link py-1 ps-2 text-truncate${
+									path === `/dashboards/${q.id}` ||
+									path.startsWith(`/dashboards/${q.id}/`)
+										? " active"
+										: ""
+								}`}
 								href={`/dashboards/${q.id}/${titleSlug(q.title)}`}
 							>
 								<i class="bi bi-bar-chart me-2 text-body-tertiary" />
@@ -91,19 +107,24 @@ export function Sidebar() {
 	)
 }
 
-// A nav row. Active link styling is not tracked (we don't want to over-engineer
-// active-state routing); rows are simple <a href>s per AGENTS.md.
+// A nav row. Rows are simple <a href>s per AGENTS.md; when `active`, the
+// `.sidebar-link.active` highlight paints the current section.
 function SidebarLink({
 	href,
 	icon,
+	active,
 	children,
 }: {
 	href: string
 	icon: string
+	active: boolean
 	children: ComponentChildren
 }) {
 	return (
-		<a class="nav-link py-1" href={href}>
+		<a
+			class={`sidebar-link nav-link py-1${active ? " active" : ""}`}
+			href={href}
+		>
 			<i class={`bi ${icon} me-2`} />
 			{children}
 		</a>

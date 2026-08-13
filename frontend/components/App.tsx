@@ -134,7 +134,7 @@ export function App() {
 					class="d-none d-lg-block border-end bg-body-secondary overflow-auto"
 					style={{ width: "16rem", flexShrink: 0 }}
 				>
-					<Sidebar />
+					<Sidebar path={path} />
 				</div>
 				{/* Mobile: sliding drawer with backdrop */}
 				<MobileDrawer open={navOpen} onClose={() => setNavOpen(false)} />
@@ -173,7 +173,7 @@ function MobileDrawer({
 				class="position-absolute top-0 start-0 h-100 bg-body shadow-lg overflow-auto"
 				style={{ width: "min(80vw, 18rem)", zIndex: 1 }}
 			>
-				<Sidebar />
+				<Sidebar path={path} />
 			</aside>
 		</div>
 	)

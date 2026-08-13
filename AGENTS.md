@@ -71,6 +71,9 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   can't.
 - Any element that navigates to another page must be an `<a href>`, never a
   `<button onClick={navigate(...)}>`. A `<button>` is only for in-page actions.
+- When a form is opened, focus its first input once it's ready (not while the
+  edit-mode loading gate is up). Wire a ref on the first field and focus it in
+  a `useEffect` gated on `!loading`; see `DatabaseForm` / `QueryForm`.
 - No switch/toggle widgets. For binary settings use radio buttons with concise
   help text, or plain checkboxes.
 - No Bootstrap cards (`.card`, `card-body`). Use document-style section
