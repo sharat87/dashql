@@ -226,6 +226,56 @@ func (s *Server) deleteDashboard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// Postgres type OIDs for the handful of type categories the UI formats for.
+// Everything else is treated as plain text. These are the standard built-in
+// OIDs (pg_catalog / pg_type); they are stable across major versions.
+const (
+	pgBoolOID     = 16
+	pgInt8OID     = 20
+	pgInt2OID     = 21
+	pgInt4OID     = 23
+	pgOIDOID      = 26
+	pgFloat4OID   = 700
+	pgFloat8OID   = 701
+	pgMoneyOID    = 790
+	pgDateOID     = 1082
+	pgTimeOID     = 1083
+	pgTimestamp   = 1114
+	pgTimestamptz = 1184
+	pgTimetzOID   = 1266
+	pgNumericOID  = 1700
+)
+
+// columnTypeInfers a coarse display category for a result column from its
+// Postgres type OID. It ignores precision/size and buckets types by how the
+// client should render them:
+//
+//   - "number": right-aligned, tabular digits;
+//   - "timestamp": a true instant (timestamptz/timetz) — shown in the
+//     viewer's local timezone;
+//   - "naive": a time-of-day / time-without-zone (timestamp, time) — not an
+//     instant, so shown as the literal stored wall-clock value;
+//   - "date": a calendar date — shown as its literal date;
+//   - "bool": shown as-is;
+//   - "text": everything else.
+func columnType(oid uint32) string {
+	switch oid {
+	case pgBoolOID:
+		return "bool"
+	case pgInt8OID, pgInt2OID, pgInt4OID, pgOIDOID, pgFloat4OID,
+		pgFloat8OID, pgMoneyOID, pgNumericOID:
+		return "number"
+	case pgDateOID:
+		return "date"
+	case pgTimestamp, pgTimeOID:
+		return "naive"
+	case pgTimestamptz, pgTimetzOID:
+		return "timestamp"
+	default:
+		return "text"
+	}
+}
+
 // runDashboard handles POST /api/dashboards/{id}/run — executes the dashboard's
 // SELECT against its configured database with the supplied bind params.
 func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
@@ -276,8 +326,10 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 
 	cols := rows.FieldDescriptions()
 	columnNames := make([]string, len(cols))
+	columnTypes := make([]string, len(cols))
 	for i, c := range cols {
 		columnNames[i] = string(c.Name)
+		columnTypes[i] = columnType(c.DataTypeOID)
 	}
 
 	out := [][]any{}
@@ -296,6 +348,7 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"columns": columnNames,
+		"types":   columnTypes,
 		"rows":    out,
 	})
 }

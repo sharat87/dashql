@@ -64,6 +64,10 @@ export interface Api {
 
 export interface RunResult {
 	columns: string[]
+	// types is one coarse display category per column, aligned with `columns`,
+	// derived from the column's Postgres type OID server-side:
+	// "number" | "timestamp" | "naive" | "date" | "bool" | "text"
+	types: string[]
 	rows: unknown[][]
 }
 

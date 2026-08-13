@@ -72,6 +72,12 @@ a, button, .btn, [role="button"], label, summary
   -webkit-tap-highlight-color: transparent
   touch-action: manipulation
 
+// Numeric table cells: tabular (monospaced) digits so columns of numbers line
+// up under each other. Bootstrap has no utility for this, so it's one tiny
+// class, used alongside .text-end for right-aligned numeric columns.
+.tabular-nums
+  font-variant-numeric: tabular-nums
+
 // Query/dashboard form: split into two halves. On lg+ the form (left) and the
 // schema reference (right) sit side by side, each scrolling independently,
 // with a vertical divider between them. Below lg the halves stack and the

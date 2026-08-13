@@ -301,8 +301,12 @@ function Results({ result }: { result: RunResult | null }) {
 			<table class="table table-sm table-striped mb-0">
 				<thead>
 					<tr>
-						{result.columns.map((c) => (
-							<th scope="col" key={c}>
+						{result.columns.map((c, i) => (
+							<th
+								scope="col"
+								key={c}
+								class={result.types[i] === "number" ? "text-end" : undefined}
+							>
 								{c}
 							</th>
 						))}
@@ -312,7 +316,16 @@ function Results({ result }: { result: RunResult | null }) {
 					{result.rows.map((row, i) => (
 						<tr key={i}>
 							{row.map((cell, j) => (
-								<td key={j}>{cellDisplay(cell)}</td>
+								<td
+									key={j}
+									class={
+										result.types[j] === "number"
+											? "text-end tabular-nums"
+											: undefined
+									}
+								>
+									{cellDisplay(cell, result.types[j])}
+								</td>
 							))}
 						</tr>
 					))}
@@ -322,10 +335,33 @@ function Results({ result }: { result: RunResult | null }) {
 	)
 }
 
-// Render a DB cell as escaped plain text. Numbers/bools/strings all stringify
-// via String() in a Preact expression so they are rendered textually.
-function cellDisplay(cell: unknown): string {
+// Render a DB cell as escaped plain text, formatted according to its column's
+// Postgres type category. Temporal cells arrive as RFC3339 strings with an
+// offset:
+//
+//   - "timestamp" (timestamptz/timetz) is a true instant — its RFC3339 string
+//     carries the server's local offset, so `new Date()` recovers the instant
+//     and we render it in the viewer's local timezone.
+//   - "naive" (timestamp/time) and "date" have no timezone; the server emits
+//     them at UTC (the literal stored value), so we render them as-is in UTC
+//     so the wall-clock value never shifts.
+//
+// Everything else stringifies textually as a Preact expression
+// (numbers/bools/strings all render via String()).
+function cellDisplay(cell: unknown, type: string): string {
 	if (cell === null || cell === undefined) return "∅"
-	if (cell instanceof Date) return cell.toISOString()
+	if (type === "timestamp" || type === "naive" || type === "date") {
+		const t = new Date(String(cell))
+		if (!Number.isNaN(t.getTime())) {
+			if (type === "timestamp") {
+				return t.toLocaleString()
+			}
+			// naive + date: show the literal wall-clock value (UTC source),
+			// never shifted into the viewer's timezone.
+			return type === "date"
+				? t.toLocaleDateString(undefined, { timeZone: "UTC" })
+				: t.toLocaleString(undefined, { timeZone: "UTC" })
+		}
+	}
 	return String(cell)
 }
