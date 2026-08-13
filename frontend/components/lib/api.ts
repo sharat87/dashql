@@ -212,3 +212,25 @@ export async function updateDatabase(
 export async function deleteDatabase(id: number | string): Promise<void> {
 	await request<{ ok: true }>(`/api/databases/${id}`, { method: "DELETE" })
 }
+
+// ScheduleTable is one table's reconstructed CREATE TABLE statement.
+export interface SchemaTable {
+	schema: string
+	name: string
+	ddl: string
+}
+
+// getSchema returns formatted CREATE TABLE statements for a database
+// connection. It accepts either a saved databaseId (whose stored connection,
+// including its password, is used) or explicit connection fields, or both —
+// any fields present are overlaid onto the stored config. A blank password in
+// create/preview mode can't connect; in edit mode it means "use the stored one".
+export async function getSchema(
+	payload: { databaseId?: number } & Partial<DatabaseSpec>,
+): Promise<SchemaTable[]> {
+	const d = await request<{ schema: SchemaTable[] }>("/api/databases/schema", {
+		method: "POST",
+		body: payload,
+	})
+	return d.schema
+}

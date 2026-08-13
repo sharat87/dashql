@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type { Database } from "../types"
+import type { Database, SchemaTable } from "../types"
 import {
 	createDatabase,
 	type DatabaseSpec,
 	getDatabase,
+	getSchema,
 	updateDatabase,
 } from "./lib/api"
 
@@ -77,6 +78,11 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 	const [saving, setSaving] = useState(false)
 	const [error, setError] = useState("")
 
+	// Schema preview state.
+	const [schema, setSchema] = useState<SchemaTable[] | null>(null)
+	const [schemaLoading, setSchemaLoading] = useState(false)
+	const [schemaError, setSchemaError] = useState("")
+
 	// "Fill from DB URL" modal state.
 	const [urlOpen, setUrlOpen] = useState(false)
 	const [urlInput, setUrlInput] = useState("")
@@ -123,6 +129,57 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 			cancelled = true
 		}
 	}, [mode, editId])
+
+	// Debounced schema preview. For a stored database (edit) it uses the saved
+	// connection, including its stored password; for a new one it uses the
+	// connection described by whatever's typed so far. A blank password in
+	// create mode can't connect yet, so we wait.
+	useEffect(() => {
+		if (loading) return
+
+		// Postgres always needs a user + database to connect. In create mode a
+		// password is required too; in edit mode a blank password falls back to
+		// the stored one.
+		if (!database || !user || (mode === "create" && !password)) {
+			setSchema(null)
+			setSchemaError("")
+			setSchemaLoading(false)
+			return
+		}
+
+		let cancelled = false
+		setSchemaLoading(true)
+		setSchemaError("")
+
+		const timer = setTimeout(() => {
+			getSchema({
+				...(mode === "edit" && editId ? { databaseId: Number(editId) } : {}),
+				host,
+				port: Number(port) || 5432,
+				database,
+				user,
+				password,
+			})
+				.then((tables) => {
+					if (cancelled) return
+					setSchema(tables)
+					setSchemaLoading(false)
+				})
+				.catch((err) => {
+					if (cancelled) return
+					setSchema(null)
+					setSchemaError(
+						err instanceof Error ? err.message : "Couldn't load schema",
+					)
+					setSchemaLoading(false)
+				})
+		}, 500)
+
+		return () => {
+			cancelled = true
+			clearTimeout(timer)
+		}
+	}, [mode, editId, loading, host, port, database, user, password])
 
 	function openUrlModal() {
 		// Remember what was focused so we can give focus back on close.
@@ -196,128 +253,189 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 	}
 
 	return (
-		<div class="container py-4" style={{ maxWidth: "40rem" }}>
+		<div class="container py-4">
 			<h1 class="h3 mb-4">
 				{mode === "create" ? "New database" : "Edit database"}
 			</h1>
 
-			<form onSubmit={handleSubmit} class="vstack gap-4">
-				{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
+			<div class="d-flex flex-wrap gap-4 align-items-start">
+				{/* Left: the connection form. */}
+				<div
+					class="flex-grow-1"
+					style={{ minWidth: "18rem", maxWidth: "40rem" }}
+				>
+					<form onSubmit={handleSubmit} class="vstack gap-4">
+						{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
 
-				<div class="d-flex flex-wrap align-items-end gap-2">
-					<div class="flex-grow-1" style={{ minWidth: "14rem" }}>
-						<label class="form-label" for="db-title">
-							Name
-						</label>
-						<input
-							id="db-title"
-							type="text"
-							class="form-control"
-							value={title}
-							required
-							placeholder="e.g. Errors database"
-							ref={titleRef}
-							onInput={(e) => setTitle((e.target as HTMLInputElement).value)}
-						/>
-					</div>
-					<button
-						type="button"
-						class="btn btn-outline-secondary"
-						onClick={openUrlModal}
-					>
-						Fill from DB URL
-					</button>
+						<div class="d-flex flex-wrap align-items-end gap-2">
+							<div class="flex-grow-1" style={{ minWidth: "14rem" }}>
+								<label class="form-label" for="db-title">
+									Name
+								</label>
+								<input
+									id="db-title"
+									type="text"
+									class="form-control"
+									value={title}
+									required
+									placeholder="e.g. Errors database"
+									ref={titleRef}
+									onInput={(e) =>
+										setTitle((e.target as HTMLInputElement).value)
+									}
+								/>
+							</div>
+							<button
+								type="button"
+								class="btn btn-outline-secondary"
+								onClick={openUrlModal}
+							>
+								Fill from DB URL
+							</button>
+						</div>
+
+						<div class="d-flex flex-wrap gap-3">
+							<div class="flex-grow-1" style={{ minWidth: "12rem" }}>
+								<label class="form-label" for="db-host">
+									Host
+								</label>
+								<input
+									id="db-host"
+									type="text"
+									class="form-control"
+									value={host}
+									onInput={(e) => setHost((e.target as HTMLInputElement).value)}
+								/>
+							</div>
+							<div style={{ width: "6rem" }}>
+								<label class="form-label" for="db-port">
+									Port
+								</label>
+								<input
+									id="db-port"
+									type="number"
+									class="form-control"
+									value={port}
+									inputmode="numeric"
+									onInput={(e) => setPort((e.target as HTMLInputElement).value)}
+								/>
+							</div>
+						</div>
+
+						<div>
+							<label class="form-label" for="db-database">
+								Database
+							</label>
+							<input
+								id="db-database"
+								type="text"
+								class="form-control"
+								value={database}
+								required
+								placeholder="e.g. errors"
+								onInput={(e) =>
+									setDatabase((e.target as HTMLInputElement).value)
+								}
+							/>
+						</div>
+
+						<div>
+							<label class="form-label" for="db-user">
+								User
+							</label>
+							<input
+								id="db-user"
+								type="text"
+								class="form-control"
+								value={user}
+								required
+								placeholder="e.g. postgres"
+								onInput={(e) => setUser((e.target as HTMLInputElement).value)}
+							/>
+						</div>
+
+						<div>
+							<label class="form-label" for="db-password">
+								Password
+							</label>
+							<input
+								id="db-password"
+								type="password"
+								class="form-control"
+								value={password}
+								placeholder={
+									mode === "edit" ? "Leave blank to keep current" : undefined
+								}
+								onInput={(e) =>
+									setPassword((e.target as HTMLInputElement).value)
+								}
+							/>
+							{mode === "edit" && (
+								<div class="form-text">
+									The stored password is never shown. Leave blank to keep it.
+								</div>
+							)}
+						</div>
+
+						<div>
+							<button type="submit" class="btn btn-primary" disabled={saving}>
+								{saving
+									? "Saving…"
+									: mode === "create"
+										? "Verify and create database"
+										: "Save changes"}
+							</button>
+						</div>
+					</form>
 				</div>
 
-				<div class="d-flex flex-wrap gap-3">
-					<div class="flex-grow-1" style={{ minWidth: "12rem" }}>
-						<label class="form-label" for="db-host">
-							Host
-						</label>
-						<input
-							id="db-host"
-							type="text"
-							class="form-control"
-							value={host}
-							onInput={(e) => setHost((e.target as HTMLInputElement).value)}
-						/>
-					</div>
-					<div style={{ width: "6rem" }}>
-						<label class="form-label" for="db-port">
-							Port
-						</label>
-						<input
-							id="db-port"
-							type="number"
-							class="form-control"
-							value={port}
-							inputmode="numeric"
-							onInput={(e) => setPort((e.target as HTMLInputElement).value)}
-						/>
-					</div>
-				</div>
-
-				<div>
-					<label class="form-label" for="db-database">
-						Database
-					</label>
-					<input
-						id="db-database"
-						type="text"
-						class="form-control"
-						value={database}
-						required
-						placeholder="e.g. errors"
-						onInput={(e) => setDatabase((e.target as HTMLInputElement).value)}
-					/>
-				</div>
-
-				<div>
-					<label class="form-label" for="db-user">
-						User
-					</label>
-					<input
-						id="db-user"
-						type="text"
-						class="form-control"
-						value={user}
-						required
-						placeholder="e.g. postgres"
-						onInput={(e) => setUser((e.target as HTMLInputElement).value)}
-					/>
-				</div>
-
-				<div>
-					<label class="form-label" for="db-password">
-						Password
-					</label>
-					<input
-						id="db-password"
-						type="password"
-						class="form-control"
-						value={password}
-						placeholder={
-							mode === "edit" ? "Leave blank to keep current" : undefined
-						}
-						onInput={(e) => setPassword((e.target as HTMLInputElement).value)}
-					/>
-					{mode === "edit" && (
-						<div class="form-text">
-							The stored password is never shown. Leave blank to keep it.
+				{/* Right: schema of the currently-connected database. */}
+				<div
+					class="flex-grow-1"
+					style={{ minWidth: "18rem", maxWidth: "34rem" }}
+				>
+					<h2 class="h5 mb-3">Schema</h2>
+					{schemaLoading && (
+						<div class="d-flex align-items-center gap-2 text-body-secondary small">
+							<div
+								class="spinner-border spinner-border-sm text-primary"
+								role="status"
+							/>
+							Connecting…
+						</div>
+					)}
+					{!schemaLoading && schemaError && (
+						<div class="text-danger small">{schemaError}</div>
+					)}
+					{!schemaLoading && !schemaError && schema && schema.length === 0 && (
+						<div class="text-body-secondary small">No tables found.</div>
+					)}
+					{!schemaLoading && !schemaError && !schema && (
+						<div class="text-body-secondary small">
+							{mode === "create"
+								? "Fill in the database, user and password to preview this database's schema."
+								: "Loading…"}
+						</div>
+					)}
+					{!schemaLoading && !schemaError && schema && schema.length > 0 && (
+						<div class="vstack gap-4">
+							{schema.map((t) => (
+								<div key={`${t.schema}.${t.name}`}>
+									<div class="small fw-semibold text-body-secondary mb-1">
+										{t.schema}.{t.name}
+									</div>
+									<pre
+										class="p-3 bg-body-secondary rounded mb-0 overflow-auto"
+										style={{ fontSize: ".8rem" }}
+									>
+										{t.ddl}
+									</pre>
+								</div>
+							))}
 						</div>
 					)}
 				</div>
-
-				<div>
-					<button type="submit" class="btn btn-primary" disabled={saving}>
-						{saving
-							? "Saving…"
-							: mode === "create"
-								? "Verify and create database"
-								: "Save changes"}
-					</button>
-				</div>
-			</form>
+			</div>
 
 			{/* "Fill from DB URL" modal */}
 			{urlOpen && (

@@ -52,3 +52,11 @@ export interface RunResult {
 	columns: string[]
 	rows: unknown[][]
 }
+
+// One table's reconstructed CREATE TABLE statement, served by
+// POST /api/databases/schema.
+export interface SchemaTable {
+	schema: string
+	name: string
+	ddl: string
+}
