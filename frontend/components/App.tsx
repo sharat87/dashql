@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks"
 import type { User } from "../types"
+import { ApiDetail } from "./ApiDetail"
+import { ApiForm } from "./ApiForm"
 import { ApisPage } from "./ApisPage"
+import { DashboardDetail } from "./DashboardDetail"
+import { DashboardForm } from "./DashboardForm"
 import { DatabaseForm } from "./DatabaseForm"
 import { DatabasesPage } from "./DatabasesPage"
 import { Login } from "./Login"
 import { fetchMe } from "./lib/api"
 import { Navbar } from "./Navbar"
-import { QueryDetail } from "./QueryDetail"
-import { QueryForm } from "./QueryForm"
 import { Sidebar } from "./Sidebar"
 
 export function App() {
@@ -200,34 +202,34 @@ function ProtectedContent({ path }: { path: string }) {
 		return <DatabaseForm mode="edit" editId={m[1]} />
 	}
 
-	// APIs (write queries)
+	// APIs (write endpoints)
 	if (path === "/apis") {
 		return <ApisPage />
 	}
 	if (path === "/apis/new") {
-		return <QueryForm mode="create" presetKind="write" />
+		return <ApiForm mode="create" />
 	}
 	m = path.match(/^\/apis\/([^/]+)\/edit$/)
 	if (m) {
-		return <QueryForm mode="edit" editId={m[1]} />
+		return <ApiForm mode="edit" editId={m[1]} />
 	}
 	m = path.match(/^\/apis\/([^/]+)$/)
 	if (m) {
-		return <QueryDetail id={m[1]} />
+		return <ApiDetail id={m[1]} />
 	}
 
-	// Dashboards (select queries). The URL is /dashboards/{id}/{title-slug};
+	// Dashboards (read-only SELECT views). The URL is /dashboards/{id}/{title-slug};
 	// the optional slug is presentational only and the numeric id is the key.
 	if (path === "/dashboards/new") {
-		return <QueryForm mode="create" presetKind="select" />
+		return <DashboardForm mode="create" />
 	}
 	m = path.match(/^\/dashboards\/([^/]+)(?:\/[^/]+)?\/edit$/)
 	if (m) {
-		return <QueryForm mode="edit" editId={m[1]} />
+		return <DashboardForm mode="edit" editId={m[1]} />
 	}
 	m = path.match(/^\/dashboards\/([^/]+)(?:\/[^/]+)?$/)
 	if (m) {
-		return <QueryDetail id={m[1]} />
+		return <DashboardDetail id={m[1]} />
 	}
 
 	// Unknown path — a plain not-found within the app shell.

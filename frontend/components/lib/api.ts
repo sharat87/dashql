@@ -8,10 +8,10 @@
 // password", "not logged in yet") to show inline, not a reason to redirect.
 
 import type {
+	Api,
+	Dashboard,
 	Database,
-	Query,
-	QueryKind,
-	QueryParam,
+	Param,
 	RunResult,
 	User,
 } from "../../types"
@@ -63,7 +63,11 @@ export async function logout(): Promise<void> {
 	await authRequest("/api/auth/logout")
 }
 
-// --- admin query API (session-required) ------------------------------------
+// --- dashboards ------------------------------------------------------------
+//
+// Dashboards and APIs are distinct entities with distinct endpoints and
+// payloads. Dashboards are read-only SELECT views run live in the app; APIs
+// are write endpoints with a name slug and an API key.
 //
 // These all require an existing session; App gates them behind /login. A 401
 // here means the session died mid-use, so we bounce the whole page to /login
@@ -91,71 +95,123 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 	return data as T
 }
 
-// The write/spec payload shared by create and update. `name` and `kind` are
-// create-only; the server ignores them on update.
-export interface QuerySpec {
-	name?: string
+// The spec payload shared by create and update. Dashboards carry no name (and
+// no kind) — they are always read-only SELECT views; their URL slug derives
+// from `title`.
+export interface DashboardSpec {
 	title: string
 	description: string
-	kind: QueryKind
 	databaseId: number
 	sql: string
-	params: QueryParam[]
+	params: Param[]
 }
 
-export async function listQueries(kind?: QueryKind): Promise<Query[]> {
-	const qs = kind ? `?kind=${kind}` : ""
-	const d = await request<{ queries: Query[] }>(`/api/queries${qs}`)
-	return d.queries
+export async function listDashboards(): Promise<Dashboard[]> {
+	const d = await request<{ dashboards: Dashboard[] }>("/api/dashboards")
+	return d.dashboards
 }
 
-export interface CreateQueryResult {
-	query: Query
+export interface CreateDashboardResult {
+	dashboard: Dashboard
 	created: true
-	apiKey?: string
 }
 
-export function createQuery(spec: QuerySpec): Promise<CreateQueryResult> {
-	return request<CreateQueryResult>("/api/queries", {
+export function createDashboard(
+	spec: DashboardSpec,
+): Promise<CreateDashboardResult> {
+	return request<CreateDashboardResult>("/api/dashboards", {
 		method: "POST",
 		body: spec,
 	})
 }
 
-export async function getQuery(id: number | string): Promise<Query> {
-	const d = await request<{ query: Query }>(`/api/queries/${id}`)
-	return d.query
+export async function getDashboard(id: number | string): Promise<Dashboard> {
+	const d = await request<{ dashboard: Dashboard }>(`/api/dashboards/${id}`)
+	return d.dashboard
 }
 
-export async function updateQuery(
+export async function updateDashboard(
 	id: number | string,
-	spec: QuerySpec,
-): Promise<Query> {
-	const d = await request<{ query: Query }>(`/api/queries/${id}`, {
+	spec: DashboardSpec,
+): Promise<Dashboard> {
+	const d = await request<{ dashboard: Dashboard }>(`/api/dashboards/${id}`, {
 		method: "PUT",
 		body: spec,
 	})
-	return d.query
+	return d.dashboard
 }
 
-export async function deleteQuery(id: number | string): Promise<void> {
-	await request<{ ok: true }>(`/api/queries/${id}`, { method: "DELETE" })
+export async function deleteDashboard(id: number | string): Promise<void> {
+	await request<{ ok: true }>(`/api/dashboards/${id}`, { method: "DELETE" })
 }
 
-// runQuery executes a select (dashboard) query with a flat params object.
-export function runQuery(
+// runDashboard executes a dashboard's SELECT with a flat params object.
+export function runDashboard(
 	id: number | string,
 	params: Record<string, unknown>,
 ): Promise<RunResult> {
-	return request<RunResult>(`/api/queries/${id}/run`, {
+	return request<RunResult>(`/api/dashboards/${id}/run`, {
 		method: "POST",
 		body: params,
 	})
 }
 
-export async function regenerateKey(id: number | string): Promise<string> {
+// --- APIs ------------------------------------------------------------------
+
+// The spec payload shared by create and update. `name` is create-only; the
+// server ignores it on update.
+export interface ApiSpec {
+	name: string
+	title: string
+	description: string
+	databaseId: number
+	sql: string
+	params: Param[]
+}
+
+export async function listApis(): Promise<Api[]> {
+	const d = await request<{ apis: Api[] }>("/api/apis")
+	return d.apis
+}
+
+export interface CreateApiResult {
+	api: Api
+	created: true
+	// apiKey is present only on the first successful create — it is never
+	// shown again (regenerate a new one if lost).
+	apiKey?: string
+}
+
+export function createApi(spec: ApiSpec): Promise<CreateApiResult> {
+	return request<CreateApiResult>("/api/apis", {
+		method: "POST",
+		body: spec,
+	})
+}
+
+export async function getApi(id: number | string): Promise<Api> {
+	const d = await request<{ api: Api }>(`/api/apis/${id}`)
+	return d.api
+}
+
+export async function updateApi(
+	id: number | string,
+	spec: ApiSpec,
+): Promise<Api> {
+	const d = await request<{ api: Api }>(`/api/apis/${id}`, {
+		method: "PUT",
+		body: spec,
+	})
+	return d.api
+}
+
+export async function deleteApi(id: number | string): Promise<void> {
+	await request<{ ok: true }>(`/api/apis/${id}`, { method: "DELETE" })
+}
+
+export async function regenerateApiKey(id: number | string): Promise<string> {
 	const d = await request<{ apiKey: string }>(
-		`/api/queries/${id}/regenerate-key`,
+		`/api/apis/${id}/regenerate-key`,
 		{ method: "POST" },
 	)
 	return d.apiKey

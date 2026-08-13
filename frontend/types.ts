@@ -6,18 +6,17 @@ export interface User {
 	email: string
 }
 
-export type QueryKind = "select" | "write"
-export type QueryParamType = "text" | "number" | "bool" | "date"
+export type ParamType = "text" | "number" | "bool" | "date"
 
-export interface QueryParam {
+export interface Param {
 	name: string
-	type: QueryParamType
+	type: ParamType
 	required: boolean
 	default?: string
 	label?: string
 }
 
-// A configured Postgres connection that queries run against.
+// A configured Postgres connection that dashboards/APIs run against.
 export interface Database {
 	id: number
 	title: string
@@ -30,20 +29,35 @@ export interface Database {
 	updatedAt: string
 }
 
-// `sql` and `params` are present only in single-fetch (GET /api/queries/:id)
-// responses; list items omit them. `name` is the public endpoint slug and is
-// present only on write (API) queries — dashboards have no stored name; their
-// URL slug is derived from `title`.
-export interface Query {
+// A dashboard is a read-only SELECT view: title + SQL + params, run live
+// against a database. It has no name (and no API key) — its URL slug is
+// derived from `title`. `sql` and `params` are present only in single-fetch
+// (GET /api/dashboards/:id) responses; list items omit them.
+export interface Dashboard {
 	id: number
-	name?: string
 	title: string
 	description: string
-	kind: QueryKind
 	databaseId?: number
 	sql?: string
-	params?: QueryParam[]
+	params?: Param[]
+	createdAt: string
+	updatedAt: string
+}
+
+// An API is a write endpoint (INSERT/UPDATE/DELETE) exposed publicly at
+// POST /api/q/{name}. `name` is the public endpoint slug; `hasApiKey` reports
+// whether an API key exists (it is never returned in full). `sql` and `params`
+// are present only in single-fetch (GET /api/apis/:id) responses; list items
+// omit them.
+export interface Api {
+	id: number
+	name: string
+	title: string
+	description: string
+	databaseId?: number
 	hasApiKey?: boolean
+	sql?: string
+	params?: Param[]
 	createdAt: string
 	updatedAt: string
 }

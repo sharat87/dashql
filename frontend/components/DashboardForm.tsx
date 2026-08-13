@@ -1,0 +1,465 @@
+import { useEffect, useRef, useState } from "preact/hooks"
+import type {
+	Dashboard,
+	Database,
+	Param,
+	ParamType,
+	SchemaTable,
+} from "../types"
+import {
+	createDashboard,
+	getDashboard,
+	getSchema,
+	listDatabases,
+	updateDashboard,
+} from "./lib/api"
+import { titleSlug } from "./lib/slug"
+
+const paramTypes: ParamType[] = ["text", "number", "bool", "date"]
+
+// Dashboard detail route: /dashboards/{id}/{title-slug} (id is the key; the
+// slug is presentational).
+function detailRoute(id: number, title: string): string {
+	return `/dashboards/${id}/${titleSlug(title)}`
+}
+
+interface DashboardFormProps {
+	mode: "create" | "edit"
+	// The id of the dashboard being edited. Only present for edit mode.
+	editId?: string
+}
+
+// Handles both /dashboards/new (create) and /dashboards/{id}/{slug}/edit
+// (edit). A dashboard is always a read-only SELECT view, so there is no kind
+// selector and no name field. Create does POST, edit does PUT.
+export function DashboardForm({ mode, editId }: DashboardFormProps) {
+	const [title, setTitle] = useState("")
+	const [description, setDescription] = useState("")
+	const [sql, setSql] = useState("")
+	const [params, setParams] = useState<Param[]>([])
+	const [databaseId, setDatabaseId] = useState<number | "">("")
+	const [databases, setDatabases] = useState<Database[]>([])
+	const [databasesLoaded, setDatabasesLoaded] = useState(false)
+
+	const [loading, setLoading] = useState(mode === "edit")
+	const [saving, setSaving] = useState(false)
+	const [error, setError] = useState("")
+
+	// Schema of the database currently selected in the Database dropdown.
+	const [schema, setSchema] = useState<SchemaTable[] | null>(null)
+	const [schemaLoading, setSchemaLoading] = useState(false)
+	const [schemaError, setSchemaError] = useState("")
+
+	// The first focusable input once the form is ready (not while loading).
+	const firstFieldRef = useRef<HTMLInputElement>(null)
+
+	// Focus the Title field once the form is ready (not while loading).
+	useEffect(() => {
+		if (!loading) firstFieldRef.current?.focus()
+	}, [loading])
+
+	// Load the available databases into the selector.
+	useEffect(() => {
+		let cancelled = false
+		listDatabases()
+			.then((ds) => {
+				if (cancelled) return
+				setDatabases(ds)
+				setDatabasesLoaded(true)
+			})
+			.catch((err: unknown) => {
+				if (cancelled) return
+				setError(
+					err instanceof Error ? err.message : "Failed to load databases",
+				)
+				setDatabasesLoaded(true)
+			})
+		return () => {
+			cancelled = true
+		}
+	}, [])
+
+	// Load the existing dashboard when editing.
+	useEffect(() => {
+		if (mode !== "edit" || !editId) return
+		let cancelled = false
+		getDashboard(editId)
+			.then((d: Dashboard) => {
+				if (cancelled) return
+				setTitle(d.title)
+				setDescription(d.description)
+				setSql(d.sql ?? "")
+				setParams(d.params ?? [])
+				setDatabaseId(d.databaseId ?? "")
+				setLoading(false)
+			})
+			.catch((err: unknown) => {
+				if (cancelled) return
+				setError(
+					err instanceof Error ? err.message : "Failed to load dashboard",
+				)
+				setLoading(false)
+			})
+		return () => {
+			cancelled = true
+		}
+	}, [mode, editId])
+
+	// Fetch the schema for the database selected in the dropdown, and show it
+	// in the right-hand pane so the dashboard author can reference the tables /
+	// columns while writing SQL. Only fires when a concrete database is chosen.
+	useEffect(() => {
+		if (!databaseId) {
+			setSchema(null)
+			setSchemaError("")
+			setSchemaLoading(false)
+			return
+		}
+
+		let cancelled = false
+		setSchemaLoading(true)
+		setSchemaError("")
+
+		getSchema({ databaseId })
+			.then((tables) => {
+				if (cancelled) return
+				setSchema(tables)
+				setSchemaLoading(false)
+			})
+			.catch((err) => {
+				if (cancelled) return
+				setSchema(null)
+				setSchemaError(
+					err instanceof Error ? err.message : "Couldn't load schema",
+				)
+				setSchemaLoading(false)
+			})
+
+		return () => {
+			cancelled = true
+		}
+	}, [databaseId])
+
+	function updateParam(index: number, patch: Partial<Param>) {
+		setParams((prev) =>
+			prev.map((p, i) => (i === index ? { ...p, ...patch } : p)),
+		)
+	}
+	function addParam() {
+		setParams((prev) => [
+			...prev,
+			{ name: "", type: "text", required: false, default: "" },
+		])
+	}
+	function removeParam(index: number) {
+		setParams((prev) => prev.filter((_, i) => i !== index))
+	}
+
+	async function handleSubmit(e: Event) {
+		e.preventDefault()
+		setError("")
+
+		if (databaseId === "") {
+			setError("Choose a database to run this dashboard against")
+			return
+		}
+
+		const spec = {
+			title,
+			description,
+			databaseId,
+			sql,
+			params,
+		}
+		setSaving(true)
+		try {
+			if (mode === "create") {
+				const res = await createDashboard(spec)
+				window.location.assign(
+					detailRoute(res.dashboard.id, res.dashboard.title),
+				)
+			} else if (editId) {
+				await updateDashboard(editId, spec)
+				window.location.assign(detailRoute(Number(editId), title))
+			}
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Failed to save dashboard")
+		} finally {
+			setSaving(false)
+		}
+	}
+
+	if (loading) {
+		return (
+			<div class="h-100 d-flex align-items-center justify-content-center bg-body">
+				<div class="spinner-border text-primary" role="status" />
+			</div>
+		)
+	}
+
+	return (
+		<div class="h-100 overflow-auto">
+			<div class="query-form-split">
+				{/* Left: the dashboard form. */}
+				<div class="query-form-pane">
+					<div class="container py-4">
+						<h1 class="h3 mb-4">
+							{mode === "create" ? "New dashboard" : "Edit dashboard"}
+						</h1>
+
+						<form onSubmit={handleSubmit} class="vstack gap-4">
+							{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
+
+							{mode === "create" &&
+								databases.length === 0 &&
+								databasesLoaded && (
+									<div class="alert alert-warning py-2 mb-0 small">
+										No databases configured yet.{" "}
+										<a href="/databases/new" class="alert-link">
+											Add a database
+										</a>{" "}
+										first — every dashboard runs against one.
+									</div>
+								)}
+
+							<div>
+								<label class="form-label" for="dashboard-title">
+									Title
+								</label>
+								<input
+									id="dashboard-title"
+									type="text"
+									ref={firstFieldRef}
+									class="form-control"
+									value={title}
+									required
+									placeholder="e.g. Errors by level"
+									onInput={(e) =>
+										setTitle((e.target as HTMLInputElement).value)
+									}
+								/>
+							</div>
+
+							<div>
+								<label class="form-label" for="dashboard-description">
+									Description
+								</label>
+								<textarea
+									id="dashboard-description"
+									class="form-control"
+									rows={2}
+									value={description}
+									placeholder="What does this dashboard show? (optional)"
+									onInput={(e) =>
+										setDescription((e.target as HTMLTextAreaElement).value)
+									}
+								/>
+							</div>
+
+							<div>
+								<label class="form-label" for="dashboard-database">
+									Database
+								</label>
+								<select
+									id="dashboard-database"
+									class={`form-select${databaseId === "" ? " is-invalid" : ""}`}
+									value={databaseId}
+									required
+									onChange={(e) =>
+										setDatabaseId(Number((e.target as HTMLSelectElement).value))
+									}
+								>
+									<option value="" disabled>
+										{databases.length === 0 && !databasesLoaded
+											? "Loading databases…"
+											: "Choose a database…"}
+									</option>
+									{databases.map((d) => (
+										<option key={d.id} value={d.id}>
+											{d.title}
+										</option>
+									))}
+								</select>
+								<div class="form-text">
+									The Postgres connection this dashboard runs against.
+								</div>
+							</div>
+
+							<div>
+								<label class="form-label" for="dashboard-sql">
+									SQL
+								</label>
+								<textarea
+									id="dashboard-sql"
+									class="form-control font-monospace"
+									rows={6}
+									value={sql}
+									required
+									spellcheck={false}
+									placeholder="SELECT level, count(*) FROM logs GROUP BY level"
+									onInput={(e) =>
+										setSql((e.target as HTMLTextAreaElement).value)
+									}
+								/>
+								<div class="form-text">
+									SELECT … — write your query with $param placeholders.
+								</div>
+							</div>
+
+							<section class="vstack gap-2">
+								<header class="d-flex flex-wrap align-items-center gap-2">
+									<span class="col-form-label pt-0">Parameters</span>
+									<span class="flex-grow-1" />
+									<button
+										type="button"
+										class="btn btn-outline-secondary btn-sm"
+										onClick={addParam}
+									>
+										Add param
+									</button>
+								</header>
+
+								{params.length === 0 && (
+									<p class="text-body-secondary small mb-0">
+										No parameters. Add one for each $placeholder in your SQL.
+									</p>
+								)}
+
+								{params.map((p, i) => (
+									<div key={i} class="border rounded p-2 vstack gap-2">
+										<div class="d-flex gap-2">
+											<input
+												class="form-control form-control-sm"
+												placeholder="name"
+												value={p.name}
+												onInput={(e) =>
+													updateParam(i, {
+														name: (e.target as HTMLInputElement).value,
+													})
+												}
+											/>
+											<select
+												class="form-select form-select-sm"
+												value={p.type}
+												onChange={(e) =>
+													updateParam(i, {
+														type: (e.target as HTMLSelectElement)
+															.value as ParamType,
+													})
+												}
+											>
+												{paramTypes.map((t) => (
+													<option value={t}>{t}</option>
+												))}
+											</select>
+											<button
+												type="button"
+												class="btn btn-outline-danger btn-sm"
+												aria-label={`Remove param ${p.name}`}
+												onClick={() => removeParam(i)}
+											>
+												<i class="bi bi-trash" />
+											</button>
+										</div>
+										<div class="d-flex gap-2 align-items-center">
+											<label class="form-check mb-0 text-nowrap">
+												<input
+													class="form-check-input"
+													type="checkbox"
+													checked={p.required}
+													onChange={(e) =>
+														updateParam(i, {
+															required: (e.target as HTMLInputElement).checked,
+														})
+													}
+												/>
+												<span class="form-check-label small">required</span>
+											</label>
+											<input
+												class="form-control form-control-sm"
+												placeholder="default"
+												value={p.default ?? ""}
+												onInput={(e) =>
+													updateParam(i, {
+														default: (e.target as HTMLInputElement).value,
+													})
+												}
+											/>
+										</div>
+									</div>
+								))}
+							</section>
+
+							<div class="d-flex gap-2">
+								<button type="submit" class="btn btn-primary" disabled={saving}>
+									{saving
+										? "Saving…"
+										: mode === "create"
+											? "Create dashboard"
+											: "Save changes"}
+								</button>
+								<a class="btn btn-outline-secondary" href="/">
+									Cancel
+								</a>
+							</div>
+						</form>
+					</div>
+				</div>
+
+				<div class="query-form-divider" aria-hidden="true" />
+
+				{/* Right: schema of the selected database. */}
+				<div class="query-form-pane">
+					<div class="container py-4">
+						<h2 class="h5 mb-3">Schema</h2>
+						{!databaseId && (
+							<div class="text-body-secondary small">
+								Choose a database to see its schema here.
+							</div>
+						)}
+						{databaseId && schemaLoading && (
+							<div class="d-flex align-items-center gap-2 text-body-secondary small">
+								<div
+									class="spinner-border spinner-border-sm text-primary"
+									role="status"
+								/>
+								Loading schema…
+							</div>
+						)}
+						{databaseId && !schemaLoading && schemaError && (
+							<div class="text-danger small">{schemaError}</div>
+						)}
+						{databaseId &&
+							!schemaLoading &&
+							!schemaError &&
+							schema &&
+							schema.length === 0 && (
+								<div class="text-body-secondary small">No tables found.</div>
+							)}
+						{databaseId &&
+							!schemaLoading &&
+							!schemaError &&
+							schema &&
+							schema.length > 0 && (
+								<div class="vstack gap-4">
+									{schema.map((t) => (
+										<div key={`${t.schema}.${t.name}`}>
+											<div class="small fw-semibold text-body-secondary mb-1">
+												{t.schema}.{t.name}
+											</div>
+											<pre
+												class="p-3 bg-body-secondary rounded mb-0 overflow-auto"
+												style={{ fontSize: ".8rem" }}
+											>
+												{t.ddl}
+											</pre>
+										</div>
+									))}
+								</div>
+							)}
+					</div>
+				</div>
+			</div>
+		</div>
+	)
+}

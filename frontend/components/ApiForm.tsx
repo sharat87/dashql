@@ -1,58 +1,35 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type {
-	Database,
-	Query,
-	QueryKind,
-	QueryParam,
-	QueryParamType,
-	SchemaTable,
-} from "../types"
+import type { Api, Database, Param, ParamType, SchemaTable } from "../types"
 import {
-	createQuery,
-	getQuery,
+	createApi,
+	getApi,
 	getSchema,
 	listDatabases,
-	updateQuery,
+	updateApi,
 } from "./lib/api"
-import { titleSlug } from "./lib/slug"
 
 const namePattern = /^[a-z0-9][a-z0-9_-]*$/
-const paramTypes: QueryParamType[] = ["text", "number", "bool", "date"]
+const paramTypes: ParamType[] = ["text", "number", "bool", "date"]
 
-// The detail route for a query, split by kind: dashboards (select) live under
-// /dashboards/{id}/{title-slug} (id is the key; the slug is presentational),
-// and APIs (write) under /apis/{id}.
-function detailRoute(kind: QueryKind, id: number, title: string): string {
-	return kind === "write"
-		? `/apis/${id}`
-		: `/dashboards/${id}/${titleSlug(title)}`
-}
-
-interface QueryFormProps {
+interface ApiFormProps {
 	mode: "create" | "edit"
-	// The id of the query being edited. Only present for edit mode.
+	// The id of the API being edited. Only present for edit mode.
 	editId?: string
-	// When set (creating a dashboard or API via its own route), the kind is
-	// locked and the kind selector is hidden.
-	presetKind?: QueryKind
 }
 
-// Handles both /queries/new (create) and /queries/:id/edit (edit).
-//
-// On create, `name` and `kind` are editable; the server stores them. On edit
-// they are read-only because the server ignores them (see AGENTS.md / API
-// contract). The dirty-save differences: create does POST, edit does PUT.
-export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
+// Handles both /apis/new (create) and /apis/{id}/edit (edit). An API is a
+// write endpoint exposed publicly at POST /api/q/{name}; it has no kind
+// selector. Create does POST, edit does PUT.
+export function ApiForm({ mode, editId }: ApiFormProps) {
 	const [name, setName] = useState("")
 	const [title, setTitle] = useState("")
 	const [description, setDescription] = useState("")
-	const [kind, setKind] = useState<QueryKind>(presetKind ?? "select")
 	const [sql, setSql] = useState("")
-	const [params, setParams] = useState<QueryParam[]>([])
+	const [params, setParams] = useState<Param[]>([])
 	const [databaseId, setDatabaseId] = useState<number | "">("")
 	const [databases, setDatabases] = useState<Database[]>([])
 	const [databasesLoaded, setDatabasesLoaded] = useState(false)
-	// One-time API key revealed after a create (write query).
+	// One-time API key revealed after a create.
 	const [revealedKey, setRevealedKey] = useState("")
 	const [createdId, setCreatedId] = useState<number | null>(null)
 
@@ -66,13 +43,13 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 	const [schemaError, setSchemaError] = useState("")
 
 	const nameValid = namePattern.test(name)
-	const queryKind: QueryKind = presetKind ?? kind
 
 	// The first focusable input once the form is ready (not while loading) —
-	// Name for write queries, Title otherwise.
+	// Name on create, Title on edit.
 	const firstFieldRef = useRef<HTMLInputElement>(null)
 
-	// Focus the first field once the form is ready (not while loading).
+	// Focus the first field once the form is ready (not while loading). Only
+	// one ref is actually attached per render (Name on create, Title on edit).
 	useEffect(() => {
 		if (!loading) firstFieldRef.current?.focus()
 	}, [loading])
@@ -98,25 +75,24 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 		}
 	}, [])
 
-	// Load the existing query when editing.
+	// Load the existing API when editing.
 	useEffect(() => {
 		if (mode !== "edit" || !editId) return
 		let cancelled = false
-		getQuery(editId)
-			.then((q: Query) => {
+		getApi(editId)
+			.then((a: Api) => {
 				if (cancelled) return
-				setName(q.name)
-				setTitle(q.title)
-				setDescription(q.description)
-				setKind(q.kind)
-				setSql(q.sql ?? "")
-				setParams(q.params ?? [])
-				setDatabaseId(q.databaseId ?? "")
+				setName(a.name)
+				setTitle(a.title)
+				setDescription(a.description)
+				setSql(a.sql ?? "")
+				setParams(a.params ?? [])
+				setDatabaseId(a.databaseId ?? "")
 				setLoading(false)
 			})
 			.catch((err: unknown) => {
 				if (cancelled) return
-				setError(err instanceof Error ? err.message : "Failed to load query")
+				setError(err instanceof Error ? err.message : "Failed to load API")
 				setLoading(false)
 			})
 		return () => {
@@ -125,9 +101,8 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 	}, [mode, editId])
 
 	// Fetch the schema for the database selected in the dropdown, and show it
-	// in the right-hand pane so the query author can reference the tables /
-	// columns while writing SQL. Only fires when a concrete database is chosen
-	// (from the dropdown on create, or loaded for edit).
+	// in the right-hand pane so the API author can reference the tables /
+	// columns while writing SQL. Only fires when a concrete database is chosen.
 	useEffect(() => {
 		if (!databaseId) {
 			setSchema(null)
@@ -160,7 +135,7 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 		}
 	}, [databaseId])
 
-	function updateParam(index: number, patch: Partial<QueryParam>) {
+	function updateParam(index: number, patch: Partial<Param>) {
 		setParams((prev) =>
 			prev.map((p, i) => (i === index ? { ...p, ...patch } : p)),
 		)
@@ -179,19 +154,19 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 		e.preventDefault()
 		setError("")
 
-		if (mode === "create" && queryKind === "write" && !nameValid) {
+		if (mode === "create" && !nameValid) {
 			setError("Name must match ^[a-z0-9][a-z0-9_-]*$ (lowercase, no spaces)")
 			return
 		}
 		if (databaseId === "") {
-			setError("Choose a database to run this query against")
+			setError("Choose a database to run this API against")
 			return
 		}
 
 		const spec = {
+			name,
 			title,
 			description,
-			kind: queryKind,
 			databaseId,
 			sql,
 			params,
@@ -199,42 +174,36 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 		setSaving(true)
 		try {
 			if (mode === "create") {
-				// Only write (API) queries carry a name — it becomes the public
-				// endpoint slug. Dashboards send no name; the server stores NULL.
-				const res = await createQuery(
-					queryKind === "write" ? { name, ...spec } : spec,
-				)
-				setCreatedId(res.query.id)
+				const res = await createApi(spec)
+				setCreatedId(res.api.id)
 				if (res.apiKey) {
 					// Show the one-time key before navigating, so the user can
 					// copy it while it's still on screen (it is never shown again).
 					setRevealedKey(res.apiKey)
 				} else {
-					// Select (or otherwise key-less) queries go straight to the
-					// detail page.
-					window.location.assign(
-						detailRoute(res.query.kind, res.query.id, res.query.title),
-					)
+					// No key on this create (e.g. re-submit) — go straight to
+					// the API page.
+					window.location.assign(`/apis/${res.api.id}`)
 				}
 			} else if (editId) {
-				await updateQuery(editId, spec)
-				window.location.assign(detailRoute(queryKind, Number(editId), title))
+				await updateApi(editId, spec)
+				window.location.assign(`/apis/${editId}`)
 			}
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to save query")
+			setError(err instanceof Error ? err.message : "Failed to save API")
 		} finally {
 			setSaving(false)
 		}
 	}
 
 	// The one-time API key reveal. Shown instead of the form; the user copies
-	// it and then navigates to the created query.
+	// it and then navigates to the created API.
 	if (revealedKey) {
 		return (
 			<div class="h-100 overflow-auto">
 				<div class="container py-5 vstack gap-4" style={{ maxWidth: "40rem" }}>
 					<div class="vstack gap-1">
-						<h1 class="h3 mb-0">Query created</h1>
+						<h1 class="h3 mb-0">API created</h1>
 						<p class="text-body-secondary mb-0">
 							Here is your API key. Copy it now — it will not be shown again.
 						</p>
@@ -256,11 +225,8 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 						</div>
 					</div>
 
-					<a
-						class="btn btn-primary"
-						href={detailRoute(queryKind, createdId ?? 0, title)}
-					>
-						Go to {queryKind === "write" ? "API" : "dashboard"}
+					<a class="btn btn-primary" href={`/apis/${createdId ?? 0}`}>
+						Go to API
 					</a>
 				</div>
 			</div>
@@ -278,17 +244,11 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 	return (
 		<div class="h-100 overflow-auto">
 			<div class="query-form-split">
-				{/* Left: the query form. */}
+				{/* Left: the API form. */}
 				<div class="query-form-pane">
 					<div class="container py-4">
 						<h1 class="h3 mb-4">
-							{mode === "create"
-								? presetKind === "write"
-									? "New API"
-									: presetKind === "select"
-										? "New dashboard"
-										: "New query"
-								: "Edit query"}
+							{mode === "create" ? "New API" : "Edit API"}
 						</h1>
 
 						<form onSubmit={handleSubmit} class="vstack gap-4">
@@ -302,52 +262,48 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 										<a href="/databases/new" class="alert-link">
 											Add a database
 										</a>{" "}
-										first — every query runs against one.
+										first — every API runs against one.
 									</div>
 								)}
 
-							{queryKind === "write" && (
-								<div>
-									<label class="form-label" for="query-name">
-										Name
-									</label>
-									<input
-										id="query-name"
-										type="text"
-										ref={firstFieldRef}
-										class={`form-control${!nameValid && name ? " is-invalid" : ""}`}
-										value={name}
-										readonly={mode === "edit"}
-										disabled={mode === "edit"}
-										placeholder={
-											mode === "edit" ? undefined : "e.g. daily_errors"
-										}
-										onInput={(e) =>
-											setName(
-												(e.target as HTMLInputElement).value.toLowerCase(),
-											)
-										}
-									/>
-									<div class="form-text">
-										{mode === "create"
-											? "Lowercase letters, digits, - and _ . Becomes the public API endpoint. Must match ^[a-z0-9][a-z0-9_-]*$"
-											: "The public API endpoint slug. Not editable."}
-									</div>
+							<div>
+								<label class="form-label" for="api-name">
+									Name
+								</label>
+								<input
+									id="api-name"
+									type="text"
+									ref={mode === "create" ? firstFieldRef : undefined}
+									class={`form-control${!nameValid && name ? " is-invalid" : ""}`}
+									value={name}
+									readonly={mode === "edit"}
+									disabled={mode === "edit"}
+									placeholder={
+										mode === "edit" ? undefined : "e.g. daily_errors"
+									}
+									onInput={(e) =>
+										setName((e.target as HTMLInputElement).value.toLowerCase())
+									}
+								/>
+								<div class="form-text">
+									{mode === "create"
+										? "Lowercase letters, digits, - and _ . Becomes the public API endpoint. Must match ^[a-z0-9][a-z0-9_-]*$"
+										: "The public API endpoint slug. Not editable."}
 								</div>
-							)}
+							</div>
 
 							<div>
-								<label class="form-label" for="query-title">
+								<label class="form-label" for="api-title">
 									Title
 								</label>
 								<input
-									id="query-title"
+									id="api-title"
 									type="text"
-									ref={firstFieldRef}
+									ref={mode === "create" ? undefined : firstFieldRef}
 									class="form-control"
 									value={title}
 									required
-									placeholder="e.g. Errors by level"
+									placeholder="e.g. Report an error"
 									onInput={(e) =>
 										setTitle((e.target as HTMLInputElement).value)
 									}
@@ -355,15 +311,15 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 							</div>
 
 							<div>
-								<label class="form-label" for="query-description">
+								<label class="form-label" for="api-description">
 									Description
 								</label>
 								<textarea
-									id="query-description"
+									id="api-description"
 									class="form-control"
 									rows={2}
 									value={description}
-									placeholder="What does this query show? (optional)"
+									placeholder="What does this endpoint do? (optional)"
 									onInput={(e) =>
 										setDescription((e.target as HTMLTextAreaElement).value)
 									}
@@ -371,11 +327,11 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 							</div>
 
 							<div>
-								<label class="form-label" for="query-database">
+								<label class="form-label" for="api-database">
 									Database
 								</label>
 								<select
-									id="query-database"
+									id="api-database"
 									class={`form-select${databaseId === "" ? " is-invalid" : ""}`}
 									value={databaseId}
 									required
@@ -395,77 +351,28 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 									))}
 								</select>
 								<div class="form-text">
-									The Postgres connection this query runs against.
+									The Postgres connection this endpoint writes to.
 								</div>
 							</div>
 
-							{!presetKind && (
-								<fieldset class="vstack gap-2">
-									<legend class="col-form-label pt-0 mb-0">Kind</legend>
-									<div class="d-flex flex-wrap gap-4">
-										<label class="form-check">
-											<input
-												class="form-check-input"
-												type="radio"
-												name="kind"
-												value="select"
-												checked={kind === "select"}
-												disabled={mode === "edit"}
-												onChange={() => setKind("select")}
-											/>
-											<span class="form-check-label">
-												select
-												<span class="text-body-secondary"> — a dashboard</span>
-											</span>
-										</label>
-										<label class="form-check">
-											<input
-												class="form-check-input"
-												type="radio"
-												name="kind"
-												value="write"
-												checked={kind === "write"}
-												disabled={mode === "edit"}
-												onChange={() => setKind("write")}
-											/>
-											<span class="form-check-label">
-												write
-												<span class="text-body-secondary"> — an API</span>
-											</span>
-										</label>
-									</div>
-									{mode === "edit" && (
-										<div class="form-text">
-											Kind is not editable after creation.
-										</div>
-									)}
-								</fieldset>
-							)}
-
 							<div>
-								<label class="form-label" for="query-sql">
+								<label class="form-label" for="api-sql">
 									SQL
 								</label>
 								<textarea
-									id="query-sql"
+									id="api-sql"
 									class="form-control font-monospace"
 									rows={6}
 									value={sql}
 									required
 									spellcheck={false}
-									placeholder={
-										queryKind === "select"
-											? "SELECT level, count(*) FROM logs GROUP BY level"
-											: "INSERT INTO logs (level, message) VALUES ($level, $message)"
-									}
+									placeholder="INSERT INTO logs (level, message) VALUES ($level, $message)"
 									onInput={(e) =>
 										setSql((e.target as HTMLTextAreaElement).value)
 									}
 								/>
 								<div class="form-text">
-									{queryKind === "select"
-										? "SELECT … — write your query with $param placeholders."
-										: "INSERT/UPDATE/DELETE — each $param becomes an API field."}
+									INSERT/UPDATE/DELETE — each $param becomes an API field.
 								</div>
 							</div>
 
@@ -507,7 +414,7 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 												onChange={(e) =>
 													updateParam(i, {
 														type: (e.target as HTMLSelectElement)
-															.value as QueryParamType,
+															.value as ParamType,
 													})
 												}
 											>
@@ -558,12 +465,12 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 									{saving
 										? "Saving…"
 										: mode === "create"
-											? "Create query"
+											? "Create API"
 											: "Save changes"}
 								</button>
 								{/* No Cancel on the New API form — nothing sensibly to back out
 						    to mid-create, and it reads as a second submit-ish action. */}
-								{!(mode === "create" && queryKind === "write") && (
+								{mode !== "create" && (
 									<a class="btn btn-outline-secondary" href="/">
 										Cancel
 									</a>

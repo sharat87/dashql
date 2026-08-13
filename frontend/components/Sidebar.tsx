@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact"
 import { useEffect, useState } from "preact/hooks"
-import type { Query } from "../types"
-import { listQueries } from "./lib/api"
+import type { Dashboard } from "../types"
+import { listDashboards } from "./lib/api"
 import { titleSlug } from "./lib/slug"
 
 // The persistent navigation column (Linear-style sidebar). Rendered both as a
@@ -10,18 +10,18 @@ import { titleSlug } from "./lib/slug"
 // Structure:
 //   - Databases   → Databases page (CRUD)
 //   - APIs        → APIs page (CRUD)
-//   - Dashboards  → each select query listed inline, clickable to view, plus
+//   - Dashboards  → each dashboard listed inline, clickable to view, plus
 //                   a "New dashboard" action.
 //
 // `path` is the current route pathname; the nav row whose href matches the
 // current section gets an active highlight.
 export function Sidebar({ path }: { path: string }) {
-	const [dashboards, setDashboards] = useState<Query[]>([])
+	const [dashboards, setDashboards] = useState<Dashboard[]>([])
 	const [loaded, setLoaded] = useState(false)
 
 	useEffect(() => {
 		let cancelled = false
-		listQueries("select")
+		listDashboards()
 			.then((qs) => {
 				if (cancelled) return
 				setDashboards(qs)

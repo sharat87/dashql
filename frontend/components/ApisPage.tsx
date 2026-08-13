@@ -1,19 +1,19 @@
 import { useEffect, useState } from "preact/hooks"
-import type { Query } from "../types"
-import { deleteQuery, listQueries } from "./lib/api"
+import type { Api } from "../types"
+import { deleteApi, listApis } from "./lib/api"
 
-// The APIs page: lists every write query (API endpoint) with CRUD. Rows link
-// to the API detail page (endpoint, key, params). Distinct from dashboards —
-// a query's kind decides which side it lives on.
+// The APIs page: lists every write endpoint (API) with CRUD. Rows link to the
+// API detail page (endpoint, key, params). Distinct from dashboards — APIs and
+// dashboards are separate entities served by separate endpoints.
 export function ApisPage() {
-	const [apis, setApis] = useState<Query[]>([])
+	const [apis, setApis] = useState<Api[]>([])
 	const [loaded, setLoaded] = useState(false)
 	const [error, setError] = useState("")
 	const [deleting, setDeleting] = useState<number | null>(null)
 
 	useEffect(() => {
 		let cancelled = false
-		listQueries("write")
+		listApis()
 			.then((qs) => {
 				if (cancelled) return
 				setApis(qs)
@@ -29,12 +29,12 @@ export function ApisPage() {
 		}
 	}, [])
 
-	async function handleDelete(q: Query) {
-		if (!window.confirm(`Delete API "${q.title}"?`)) return
-		setDeleting(q.id)
+	async function handleDelete(a: Api) {
+		if (!window.confirm(`Delete API "${a.title}"?`)) return
+		setDeleting(a.id)
 		try {
-			await deleteQuery(q.id)
-			setApis((prev) => prev.filter((x) => x.id !== q.id))
+			await deleteApi(a.id)
+			setApis((prev) => prev.filter((x) => x.id !== a.id))
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Delete failed")
 		} finally {
