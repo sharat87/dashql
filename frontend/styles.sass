@@ -12,9 +12,9 @@ $border-radius: .25rem
 $border-radius-lg: .3rem
 
 // Inter is our typeface: UI workhorse with strong small-size legibility and
-// proper tabular figures for the results tables (see the .table rule below).
-// It's loaded as a single variable font from Google Fonts in index.html; the
-// weights here (400/500/600/700 + italics) are what the app actually uses.
+// proper tabular figures (see the body rule below). It's loaded as a single
+// variable font from Google Fonts in index.html; the weights here
+// (400/500/600/700 + italics) are what the app actually uses.
 $font-family-sans-serif: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif
 
 @import "bootstrap/scss/variables"
@@ -78,13 +78,13 @@ a, button, .btn, [role="button"], label, summary
   -webkit-tap-highlight-color: transparent
   touch-action: manipulation
 
-// Tabular (monospaced-width) digits so data columns line up under each other:
-// counts, timestamps, IDs. Every table in this app is a data table reading
-// columns, so scope it to Bootstrap's .table rather than body — running text
-// and labels outside tables keep proportional digits, which read more
-// naturally. Right-alignment is handled by the text-end utility on numeric
+// Tabular (monospaced-width) digits everywhere: counts, timestamps, IDs.
+// Digits get equal width so data columns line up under one another. Set at
+// body so every component inherits it; the slight extra air between digits in
+// running text is the accepted tradeoff for consistent column alignment.
+// Right-alignment in tables is handled by the text-end utility on numeric
 // columns.
-.table
+body
   font-variant-numeric: tabular-nums
 
 // Query/dashboard form: split into two halves. On lg+ the form (left) and the
