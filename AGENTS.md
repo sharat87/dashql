@@ -84,3 +84,7 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   silently swallowed errors — propagate or fail.
 - The path for the `<a href>` approach is wired globally in `App.tsx`
   (global same-origin click interceptor + pushState routing).
+- Always commit your work. Don't ask. Please never leave the working copy dirty
+  when ending your turn. If there's a follow-up correction from the user, you
+  can always amend that commit. But unless explicitly clearly requested, always
+  commit.
