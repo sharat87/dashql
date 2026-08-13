@@ -296,6 +296,10 @@ function Results({ result }: { result: RunResult | null }) {
 		return <p class="text-body-secondary mb-0">No rows returned.</p>
 	}
 
+	// The viewer's local zone code (e.g. "IST"), shown once on timestamptz
+	// column headers since the cells themselves are in that zone.
+	const tz = tzAbbr()
+
 	return (
 		<div class="table-responsive">
 			<table class="table table-sm table-striped mb-0">
@@ -308,6 +312,9 @@ function Results({ result }: { result: RunResult | null }) {
 								class={result.types[i] === "number" ? "text-end" : undefined}
 							>
 								{c}
+								{result.types[i] === "timestamp" && (
+									<span class="fw-normal text-body-secondary"> ({tz})</span>
+								)}
 							</th>
 						))}
 					</tr>
@@ -336,15 +343,15 @@ function Results({ result }: { result: RunResult | null }) {
 }
 
 // Render a DB cell as escaped plain text, formatted according to its column's
-// Postgres type category. Temporal cells arrive as RFC3339 strings with an
-// offset:
+// Postgres type category. Temporal cells are rendered in ISO-style
+// `YYYY-MM-DD [HH:MM:SS]` (zero-padded, locale-independent):
 //
-//   - "timestamp" (timestamptz/timetz) is a true instant — its RFC3339 string
-//     carries the server's local offset, so `new Date()` recovers the instant
-//     and we render it in the viewer's local timezone.
+//   - "timestamp" (timestamptz/timetz) is a true instant — shown in the
+//     viewer's local timezone (the zone is labelled once on the column
+//     header, not repeated per cell).
 //   - "naive" (timestamp/time) and "date" have no timezone; the server emits
-//     them at UTC (the literal stored value), so we render them as-is in UTC
-//     so the wall-clock value never shifts.
+//     them at UTC (the literal stored value), so we render the literal
+//     wall-clock value so it never shifts with the viewer's zone.
 //
 // Everything else stringifies textually as a Preact expression
 // (numbers/bools/strings all render via String()).
@@ -353,15 +360,208 @@ function cellDisplay(cell: unknown, type: string): string {
 	if (type === "timestamp" || type === "naive" || type === "date") {
 		const t = new Date(String(cell))
 		if (!Number.isNaN(t.getTime())) {
-			if (type === "timestamp") {
-				return t.toLocaleString()
-			}
-			// naive + date: show the literal wall-clock value (UTC source),
-			// never shifted into the viewer's timezone.
-			return type === "date"
-				? t.toLocaleDateString(undefined, { timeZone: "UTC" })
-				: t.toLocaleString(undefined, { timeZone: "UTC" })
+			if (type === "date") return dashed(t, { utc: true, time: false })
+			// timestamp: wall-clock in the viewer's zone (offset is on the
+			// header); naive: literal stored wall-clock (server emits at UTC).
+			return dashed(t, { utc: type !== "timestamp", time: true })
 		}
 	}
 	return String(cell)
+}
+
+function pad(n: number): string {
+	return String(n).padStart(2, "0")
+}
+
+// dashed renders a Date as `YYYY-MM-DD HH:MM:SS` (with `HH:MM:SS` omitted for
+// dates), reading the wall-clock from the Date's own fields or from UTC.
+function dashed(t: Date, opts: { utc: boolean; time: boolean }): string {
+	const y = opts.utc ? t.getUTCFullYear() : t.getFullYear()
+	const mo = pad((opts.utc ? t.getUTCMonth() : t.getMonth()) + 1)
+	const d = pad(opts.utc ? t.getUTCDate() : t.getDate())
+	let s = `${y}-${mo}-${d}`
+	if (opts.time) {
+		const h = pad(opts.utc ? t.getUTCHours() : t.getHours())
+		const mi = pad(opts.utc ? t.getUTCMinutes() : t.getMinutes())
+		const sec = pad(opts.utc ? t.getUTCSeconds() : t.getSeconds())
+		s += ` ${h}:${mi}:${sec}`
+	}
+	return s
+}
+
+// Timezone abbreviations for the viewer's local zone, shown once next to each
+// timestamptz column header (e.g. `created_at (IST)`). Each IANA id maps to
+// [offsetMinutesEastOfUTC, abbreviation] pairs — the entry whose offset matches
+// the current wall-clock offset wins, so DST is handled (EST/EDT, GMT/BST, …).
+// Unlisted zones fall back to an offset code like `GMT+5:30`.
+const TZ_ABBR: Record<string, [number, string][]> = {
+	// India
+	"Asia/Kolkata": [[330, "IST"]],
+	"Asia/Calcutta": [[330, "IST"]],
+	"Asia/Delhi": [[330, "IST"]],
+	"Asia/Mumbai": [[330, "IST"]],
+	// North America
+	"America/New_York": [
+		[-300, "EST"],
+		[-240, "EDT"],
+	],
+	"America/Detroit": [
+		[-300, "EST"],
+		[-240, "EDT"],
+	],
+	"America/Toronto": [
+		[-300, "EST"],
+		[-240, "EDT"],
+	],
+	"America/Chicago": [
+		[-360, "CST"],
+		[-300, "CDT"],
+	],
+	"America/Denver": [
+		[-420, "MST"],
+		[-360, "MDT"],
+	],
+	"America/Phoenix": [[-420, "MST"]],
+	"America/Los_Angeles": [
+		[-480, "PST"],
+		[-420, "PDT"],
+	],
+	"America/Anchorage": [
+		[-540, "AKST"],
+		[-480, "AKDT"],
+	],
+	"Pacific/Honolulu": [[-600, "HST"]],
+	// Europe
+	"Europe/London": [
+		[0, "GMT"],
+		[60, "BST"],
+	],
+	"Europe/Dublin": [
+		[0, "GMT"],
+		[60, "IST"],
+	],
+	"Europe/Lisbon": [
+		[0, "WET"],
+		[60, "WEST"],
+	],
+	"Europe/Paris": [
+		[60, "CET"],
+		[120, "CEST"],
+	],
+	"Europe/Berlin": [
+		[60, "CET"],
+		[120, "CEST"],
+	],
+	"Europe/Madrid": [
+		[60, "CET"],
+		[120, "CEST"],
+	],
+	"Europe/Rome": [
+		[60, "CET"],
+		[120, "CEST"],
+	],
+	"Europe/Amsterdam": [
+		[60, "CET"],
+		[120, "CEST"],
+	],
+	"Europe/Brussels": [
+		[60, "CET"],
+		[120, "CEST"],
+	],
+	"Europe/Vienna": [
+		[60, "CET"],
+		[120, "CEST"],
+	],
+	"Europe/Prague": [
+		[60, "CET"],
+		[120, "CEST"],
+	],
+	"Europe/Warsaw": [
+		[60, "CET"],
+		[120, "CEST"],
+	],
+	"Europe/Stockholm": [
+		[60, "CET"],
+		[120, "CEST"],
+	],
+	"Europe/Athens": [
+		[120, "EET"],
+		[180, "EEST"],
+	],
+	"Europe/Helsinki": [
+		[120, "EET"],
+		[180, "EEST"],
+	],
+	"Europe/Bucharest": [
+		[120, "EET"],
+		[180, "EEST"],
+	],
+	"Europe/Moscow": [[180, "MSK"]],
+	"Europe/Istanbul": [[180, "TRT"]],
+	// Asia
+	"Asia/Karachi": [[300, "PKT"]],
+	"Asia/Dhaka": [[360, "BST"]],
+	"Asia/Bangkok": [[420, "ICT"]],
+	"Asia/Jakarta": [[420, "WIB"]],
+	"Asia/Ho_Chi_Minh": [[420, "ICT"]],
+	"Asia/Singapore": [[480, "SGT"]],
+	"Asia/Kuala_Lumpur": [[480, "MYT"]],
+	"Asia/Shanghai": [[480, "CST"]],
+	"Asia/Hong_Kong": [[480, "HKT"]],
+	"Asia/Taipei": [[480, "CST"]],
+	"Asia/Manila": [[480, "PHT"]],
+	"Asia/Tokyo": [[540, "JST"]],
+	"Asia/Seoul": [[540, "KST"]],
+	"Asia/Dubai": [[240, "GST"]],
+	"Asia/Jerusalem": [
+		[120, "IST"],
+		[180, "IDT"],
+	],
+	"Asia/Tehran": [
+		[210, "IRST"],
+		[270, "IRDT"],
+	],
+	// Australia / Pacific
+	"Australia/Sydney": [
+		[600, "AEST"],
+		[660, "AEDT"],
+	],
+	"Australia/Melbourne": [
+		[600, "AEST"],
+		[660, "AEDT"],
+	],
+	"Australia/Brisbane": [[600, "AEST"]],
+	"Australia/Adelaide": [
+		[570, "ACST"],
+		[630, "ACDT"],
+	],
+	"Australia/Perth": [[480, "AWST"]],
+	"Pacific/Auckland": [
+		[720, "NZST"],
+		[780, "NZDT"],
+	],
+	// UTC
+	"Etc/UTC": [[0, "UTC"]],
+	UTC: [[0, "UTC"]],
+}
+
+// tzAbbr returns a short code for the viewer's local timezone, e.g. `IST`,
+// used to label timestamp columns. Falls back to an offset code like
+// `GMT+5:30` when the zone isn't in the curated map.
+function tzAbbr(): string {
+	let id = ""
+	try {
+		id = Intl.DateTimeFormat().resolvedOptions().timeZone || ""
+	} catch {
+		/* ignore; no IANA id available */
+	}
+	const east = -new Date().getTimezoneOffset() // minutes east of UTC now
+	if (TZ_ABBR[id]) {
+		for (const [o, abbr] of TZ_ABBR[id]) {
+			if (o === east) return abbr
+		}
+	}
+	const sign = east >= 0 ? "+" : "-"
+	const abs = Math.abs(east)
+	return `GMT${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
 }
