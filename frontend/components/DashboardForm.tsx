@@ -414,7 +414,14 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 											? "Create dashboard"
 											: "Save changes"}
 								</button>
-								<a class="btn btn-outline-secondary" href="/">
+								<a
+									class="btn btn-outline-secondary"
+									href={
+										mode === "edit" && editId
+											? detailRoute(Number(editId), title)
+											: "/"
+									}
+								>
 									Cancel
 								</a>
 							</div>
