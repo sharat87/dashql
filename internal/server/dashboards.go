@@ -131,6 +131,9 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
+	if d.Params == nil {
+		d.Params = []BindParam{}
+	}
 
 	err := s.db.QueryRow(r.Context(), `
 		INSERT INTO dashboards (title, description, sql, params, database_id)
@@ -185,6 +188,9 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 	d.Description = in.Description
 	d.SQL = in.SQL
 	d.Params = in.Params
+	if d.Params == nil {
+		d.Params = []BindParam{}
+	}
 	d.DatabaseID = in.DatabaseID
 
 	err = s.db.QueryRow(r.Context(), `

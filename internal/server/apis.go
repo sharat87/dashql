@@ -163,6 +163,9 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
+	if a.Params == nil {
+		a.Params = []BindParam{}
+	}
 
 	key, err := newApiKey()
 	if err != nil {
@@ -233,6 +236,9 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 	a.Description = in.Description
 	a.SQL = in.SQL
 	a.Params = in.Params
+	if a.Params == nil {
+		a.Params = []BindParam{}
+	}
 	a.DatabaseID = in.DatabaseID
 
 	err = s.db.QueryRow(r.Context(), `
