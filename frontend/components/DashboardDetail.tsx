@@ -134,7 +134,9 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 			</div>
 
 			<div class="flex-fill overflow-auto pt-3" style={{ minHeight: 0 }}>
-				<div class="container" style={{ maxWidth: "48rem" }}>
+				{/* Full width: the results are wide tables, so don't constrict
+				    them to a page-width column (AGENTS.md). */}
+				<div class="container-fluid">
 					{error && <div class="alert alert-danger py-2 mb-3">{error}</div>}
 					<Results result={result} />
 				</div>
