@@ -28,8 +28,7 @@ function parseParamNames(sql: string): string[] {
 	const names: string[] = []
 	const seen = new Set<string>()
 	const re = /\$([A-Za-z_][A-Za-z0-9_]*)/g
-	let m: RegExpExecArray | null
-	while ((m = re.exec(sql)) !== null) {
+	for (let m = re.exec(sql); m !== null; m = re.exec(sql)) {
 		const name = m[1]
 		if (!seen.has(name)) {
 			seen.add(name)
