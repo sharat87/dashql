@@ -15,6 +15,7 @@ import {
 	updateDashboard,
 } from "./lib/api"
 import { titleSlug } from "./lib/slug"
+import { submitSqlForm } from "./lib/sqlShortcut"
 
 const paramTypes: ParamType[] = ["text", "number", "bool", "date"]
 
@@ -351,6 +352,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 										setSql(sql)
 										setParams((prev) => mergeParams(sql, prev))
 									}}
+									onKeyDown={(e) => submitSqlForm(e)}
 								/>
 								<div class="form-text">
 									SELECT … — write your query with $param placeholders.

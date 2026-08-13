@@ -7,6 +7,7 @@ import {
 	listDatabases,
 	updateApi,
 } from "./lib/api"
+import { submitSqlForm } from "./lib/sqlShortcut"
 
 const namePattern = /^[a-z0-9][a-z0-9_-]*$/
 const paramTypes: ParamType[] = ["text", "number", "bool", "date"]
@@ -370,6 +371,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 									onInput={(e) =>
 										setSql((e.target as HTMLTextAreaElement).value)
 									}
+									onKeyDown={(e) => submitSqlForm(e)}
 								/>
 								<div class="form-text">
 									INSERT/UPDATE/DELETE — each $param becomes an API field.
