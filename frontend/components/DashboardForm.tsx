@@ -40,6 +40,10 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	const [databaseId, setDatabaseId] = useState<number | "">("")
 	const [databases, setDatabases] = useState<Database[]>([])
 	const [databasesLoaded, setDatabasesLoaded] = useState(false)
+	// Whether the user has interacted with the database select. The red invalid
+	// highlight is only shown after they've touched it (or tried to submit), so
+	// the freshly-opened form doesn't start out scaring the user with a red box.
+	const [databaseTouched, setDatabaseTouched] = useState(false)
 
 	const [loading, setLoading] = useState(mode === "edit")
 	const [saving, setSaving] = useState(false)
@@ -160,6 +164,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		setError("")
 
 		if (databaseId === "") {
+			setDatabaseTouched(true)
 			setError("Choose a database to run this dashboard against")
 			return
 		}
@@ -262,12 +267,13 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 								</label>
 								<select
 									id="dashboard-database"
-									class={`form-select${databaseId === "" ? " is-invalid" : ""}`}
+									class={`form-select${databaseTouched && databaseId === "" ? " is-invalid" : ""}`}
 									value={databaseId}
 									required
-									onChange={(e) =>
+									onChange={(e) => {
 										setDatabaseId(Number((e.target as HTMLSelectElement).value))
-									}
+										setDatabaseTouched(true)
+									}}
 								>
 									<option value="" disabled>
 										{databases.length === 0 && !databasesLoaded
