@@ -131,12 +131,8 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 			)}
 
 			<div class="flex-fill overflow-auto pt-3" style={{ minHeight: 0 }}>
-				{/* Full width: the results are wide tables, so don't constrict
-				    them to a page-width column (AGENTS.md). */}
-				<div class="container-fluid">
-					{error && <div class="alert alert-danger py-2 mb-3">{error}</div>}
-					<Results result={result} />
-				</div>
+				{error && <div class="alert alert-danger py-2 m-3">{error}</div>}
+				<Results result={result} />
 			</div>
 		</div>
 	)
@@ -269,7 +265,7 @@ function Results({ result }: { result: RunResult | null }) {
 		<div class="table-responsive">
 			<table class="table table-sm table-striped table-hover">
 				<thead>
-					<tr>
+					<tr class="border-top">
 						{result.columns.map((c, i) => (
 							<th
 								scope="col"
@@ -290,11 +286,7 @@ function Results({ result }: { result: RunResult | null }) {
 							{row.map((cell, j) => (
 								<td
 									key={j}
-									class={
-										result.types[j] === "number"
-											? "text-end"
-											: undefined
-									}
+									class={result.types[j] === "number" ? "text-end" : undefined}
 								>
 									{cellDisplay(cell, result.types[j])}
 								</td>
