@@ -53,17 +53,18 @@ func writeRunErr(w http.ResponseWriter, err error) {
 	writeErr(w, err)
 }
 
-// pathID parses the trailing integer id out of a `/api/queries/<id>/...` path.
-// prefix is the segment up to (but not including) the id, e.g. "/api/queries/".
-// It returns (id, true) on success, or (0, false) if the segment isn't a
-// positive integer (in which case the path is malformed).
+// pathID parses the trailing integer id out of a `/api/dashboards/<id>/...` or
+// `/api/apis/<id>/...` path. prefix is the segment up to (but not including)
+// the id, e.g. "/api/apis/". It returns (id, true) on success, or (0, false)
+// if the segment isn't a positive integer (in which case the path is
+// malformed). It is a generic helper shared by the dashboards and apis routes.
 func pathID(path, prefix string) (int64, bool) {
 	rest := strings.TrimPrefix(path, prefix)
 	if rest == "" {
 		return 0, false
 	}
 	// Take the id up to the next slash for suffixed routes like
-	// /api/queries/5/run.
+	// /api/apis/5/regenerate-key.
 	if i := strings.IndexByte(rest, '/'); i >= 0 {
 		rest = rest[:i]
 	}

@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-func TestBuildBindQueryPositional(t *testing.T) {
+func TestBuildBoundSQLPositional(t *testing.T) {
 	binds := map[string]any{"level": "error", "limit": float64(10)}
 	names := []string{"level", "limit"}
-	out, args := buildBindQuery(
+	out, args := buildBoundSQL(
 		"SELECT * FROM errors WHERE level = $level ORDER BY id LIMIT $limit",
 		binds, names,
 	)
@@ -21,12 +21,12 @@ func TestBuildBindQueryPositional(t *testing.T) {
 	}
 }
 
-func TestBuildBindQueryUnboundBecomesNull(t *testing.T) {
+func TestBuildBoundSQLUnboundBecomesNull(t *testing.T) {
 	// An unbound declared param renders as SQL NULL so optional filters use
 	// `WHERE ($p IS NULL OR col = $p)` and never produce broken SQL.
 	binds := map[string]any{}
 	names := []string{"level"}
-	out, args := buildBindQuery(
+	out, args := buildBoundSQL(
 		"SELECT * FROM errors WHERE $level IS NULL OR level = $level",
 		binds, names,
 	)
@@ -39,11 +39,11 @@ func TestBuildBindQueryUnboundBecomesNull(t *testing.T) {
 	}
 }
 
-func TestBuildBindQueryUndeclaredLeftAlone(t *testing.T) {
+func TestBuildBoundSQLUndeclaredLeftAlone(t *testing.T) {
 	// A $placeholder that is not a declared param must be left raw.
 	binds := map[string]any{"level": "error"}
 	names := []string{"level"}
-	out, _ := buildBindQuery(
+	out, _ := buildBoundSQL(
 		"SELECT * FROM errors WHERE level = $level AND other = $other",
 		binds, names,
 	)
@@ -53,11 +53,11 @@ func TestBuildBindQueryUndeclaredLeftAlone(t *testing.T) {
 	}
 }
 
-func TestBuildBindQueryWordBoundary(t *testing.T) {
+func TestBuildBoundSQLWordBoundary(t *testing.T) {
 	// $level must not match inside $level_id.
 	binds := map[string]any{"level": "error"}
 	names := []string{"level"}
-	out, _ := buildBindQuery(
+	out, _ := buildBoundSQL(
 		"SELECT * FROM errors WHERE level = $level AND level_id = $level_id",
 		binds, names,
 	)
@@ -68,7 +68,7 @@ func TestBuildBindQueryWordBoundary(t *testing.T) {
 }
 
 func TestBindParams(t *testing.T) {
-	spec := []QueryParam{
+	spec := []BindParam{
 		{Name: "level", Type: "text", Required: true},
 		{Name: "limit", Type: "number", Required: false, Default: "50"},
 	}
@@ -86,7 +86,7 @@ func TestBindParams(t *testing.T) {
 }
 
 func TestBindParamsMissingRequired(t *testing.T) {
-	spec := []QueryParam{{Name: "level", Type: "text", Required: true}}
+	spec := []BindParam{{Name: "level", Type: "text", Required: true}}
 	if _, err := bindParams(spec, map[string]any{}); err == nil {
 		t.Fatal("expected error for missing required param")
 	}
@@ -94,8 +94,8 @@ func TestBindParamsMissingRequired(t *testing.T) {
 
 func TestBindParamsNoDefaultNotProvided(t *testing.T) {
 	// Optional param with no default that the client omits is left unbound
-	// (rendered as NULL by buildBindQuery), not an error.
-	spec := []QueryParam{{Name: "url", Type: "text", Required: false}}
+	// (rendered as NULL by buildBoundSQL), not an error.
+	spec := []BindParam{{Name: "url", Type: "text", Required: false}}
 	binds, err := bindParams(spec, map[string]any{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -106,7 +106,7 @@ func TestBindParamsNoDefaultNotProvided(t *testing.T) {
 }
 
 func TestBindParamsBadNumber(t *testing.T) {
-	spec := []QueryParam{{Name: "n", Type: "number", Required: true}}
+	spec := []BindParam{{Name: "n", Type: "number", Required: true}}
 	if _, err := bindParams(spec, map[string]any{"n": "abc"}); err == nil {
 		t.Fatal("expected error for non-numeric number param")
 	}
@@ -122,15 +122,29 @@ func TestApiKeyHashRoundTrip(t *testing.T) {
 	}
 }
 
-func TestNameOrEmpty(t *testing.T) {
-	// Dashboards store NULL in `name`; coalescing must produce "" (which the
-	// JSON omits via omitempty) rather than failing the scan.
-	if got := nameOrEmpty(nil); got != "" {
-		t.Errorf("nameOrEmpty(nil) = %q, want empty", got)
+func TestValidateDashboardSpec(t *testing.T) {
+	dbID := int64(1)
+	valid := &Dashboard{
+		Title: "Errors", SQL: "SELECT * FROM errors",
+		DatabaseID: &dbID,
 	}
-	if got := nameOrEmpty(strPtr("users-api")); got != "users-api" {
-		t.Errorf("nameOrEmpty(non-nil) = %q, want %q", got, "users-api")
+	if err := validateDashboardSpec(valid); err != nil {
+		t.Fatalf("valid dashboard rejected: %v", err)
+	}
+	// Dashboards have no name requirement, and SELECT is the norm.
+	a := &Dashboard{Title: "T", SQL: "SELECT * FROM t", DatabaseID: &dbID}
+	if err := validateDashboardSpec(a); err != nil {
+		t.Errorf("SELECT dashboard rejected: %v", err)
+	}
+
+	cases := map[string]*Dashboard{
+		"empty title": {Title: "", SQL: "SELECT 1", DatabaseID: &dbID},
+		"empty sql":   {Title: "T", SQL: "  ", DatabaseID: &dbID},
+		"no database": {Title: "T", SQL: "SELECT 1"},
+	}
+	for name, d := range cases {
+		if err := validateDashboardSpec(d); err == nil {
+			t.Errorf("%s: expected validation error, got none", name)
+		}
 	}
 }
-
-func strPtr(s string) *string { return &s }

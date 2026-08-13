@@ -306,7 +306,7 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteDatabase handles DELETE /api/databases/{id}. Deleting a database that
-// queries reference is rejected so no query is left pointing nowhere.
+// dashboards or apis reference is rejected so nothing is left pointing nowhere.
 func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r.URL.Path, "/api/databases/")
 	if !ok {
@@ -314,15 +314,16 @@ func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var refCount int
-	err := s.db.QueryRow(r.Context(),
-		`SELECT count(*) FROM queries WHERE database_id = $1`, id,
-	).Scan(&refCount)
+	err := s.db.QueryRow(r.Context(), `
+		SELECT (SELECT count(*) FROM dashboards WHERE database_id = $1)
+		     + (SELECT count(*) FROM apis WHERE database_id = $1)
+	`, id).Scan(&refCount)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	if refCount > 0 {
-		http.Error(w, `{"error":"this database still has queries; move or delete them first"}`, http.StatusConflict)
+		http.Error(w, `{"error":"this database still has dashboards or apis; move or delete them first"}`, http.StatusConflict)
 		return
 	}
 	tag, err := s.db.Exec(r.Context(), `DELETE FROM databases WHERE id = $1`, id)

@@ -1,0 +1,371 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Api is a write endpoint (INSERT/UPDATE/DELETE) exposed publicly at
+// /api/q/{name} and guarded by a Bearer API key. The plaintext key is shown
+// only at creation/regeneration time; only its hash is stored.
+type Api struct {
+	ID          int64       `json:"id"`
+	Name        string      `json:"name"`
+	Title       string      `json:"title"`
+	Description string      `json:"description"`
+	DatabaseID  *int64      `json:"databaseId,omitempty"`
+	HasApiKey   bool        `json:"hasApiKey,omitempty"`
+	SQL         string      `json:"sql,omitempty"` // only in single-api responses
+	Params      []BindParam `json:"params,omitempty"`
+	CreatedAt   time.Time   `json:"createdAt"`
+	UpdatedAt   time.Time   `json:"updatedAt"`
+}
+
+// apiListRow is the lightweight row shape used by list queries (no SQL body).
+type apiListRow struct {
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Title       string    `json:"title"`
+	Description string    `json:"description"`
+	DatabaseID  *int64    `json:"databaseId,omitempty"`
+	HasApiKey   bool      `json:"hasApiKey,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// --- persistence -----------------------------------------------------------
+
+func (s *Server) fetchApi(ctx context.Context, id int64) (*Api, error) {
+	var a Api
+	var params qParamsJSON
+	err := s.db.QueryRow(ctx, `
+		SELECT id, name, title, description, sql, params, database_id,
+		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
+		       created_at, updated_at
+		FROM apis WHERE id = $1
+	`, id).Scan(
+		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
+		&params, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt,
+	)
+	a.Params = []BindParam(params)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+func (s *Server) fetchApiByName(ctx context.Context, name string) (*Api, error) {
+	var a Api
+	var params qParamsJSON
+	// `name` is NOT NULL on apis, so it scans directly into the struct string.
+	err := s.db.QueryRow(ctx, `
+		SELECT id, name, title, description, sql, params, database_id,
+		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
+		       created_at, updated_at
+		FROM apis WHERE name = $1
+	`, name).Scan(
+		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
+		&params, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt,
+	)
+	a.Params = []BindParam(params)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// --- admin handlers --------------------------------------------------------
+
+// routeApis handles /api/apis (the collection).
+func (s *Server) routeApis(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		s.listApis(w, r)
+	case http.MethodPost:
+		s.createApi(w, r)
+	default:
+		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+	}
+}
+
+// routeApiDetail handles /api/apis/{id} plus its sub-resource action
+// (regenerate-key). Sub-paths are matched by suffix.
+func (s *Server) routeApiDetail(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/regenerate-key") && r.Method == http.MethodPost:
+		s.regenerateApiKey(w, r)
+	default:
+		switch r.Method {
+		case http.MethodGet:
+			s.getApi(w, r)
+		case http.MethodPut:
+			s.updateApi(w, r)
+		case http.MethodDelete:
+			s.deleteApi(w, r)
+		default:
+			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		}
+	}
+}
+
+// listApis handles GET /api/apis.
+func (s *Server) listApis(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.db.Query(r.Context(), `
+		SELECT id, name, title, description, database_id,
+		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
+		       created_at, updated_at
+		FROM apis ORDER BY title
+	`)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer rows.Close()
+
+	list := []apiListRow{}
+	for rows.Next() {
+		var a apiListRow
+		if err := rows.Scan(&a.ID, &a.Name, &a.Title, &a.Description, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			writeErr(w, err)
+			return
+		}
+		list = append(list, a)
+	}
+	if err := rows.Err(); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apis": list})
+}
+
+// createApi handles POST /api/apis. It returns the one-time plaintext API
+// key in the response.
+func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
+	var a Api
+	if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	if err := validateApiSpec(&a); err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+
+	key, err := newApiKey()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	h := apiKeyHash(key)
+
+	err = s.db.QueryRow(r.Context(), `
+		INSERT INTO apis (name, title, description, sql, params, database_id, api_key_hash)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		RETURNING id, created_at, updated_at
+	`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params),
+		a.DatabaseID, h,
+	).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
+	if err != nil {
+		if isUniqueViolation(err) {
+			http.Error(w, `{"error":"an api with this name already exists"}`, http.StatusConflict)
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	a.HasApiKey = true
+	writeJSON(w, http.StatusOK, map[string]any{"api": a, "created": true, "apiKey": key})
+}
+
+// getApi handles GET /api/apis/{id}.
+func (s *Server) getApi(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r.URL.Path, "/api/apis/")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	a, err := s.fetchApi(r.Context(), id)
+	if err != nil {
+		handleQueryErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"api": a})
+}
+
+// updateApi handles PUT /api/apis/{id}. The `name` (public endpoint slug) is
+// NOT editable and the API key is unchanged on edit.
+func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r.URL.Path, "/api/apis/")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	a, err := s.fetchApi(r.Context(), id)
+	if err != nil {
+		handleQueryErr(w, err)
+		return
+	}
+	var in Api
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	// The template/schema edits; the name and API key are unchanged.
+	in.Name = a.Name
+	if err := validateApiSpec(&in); err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	a.Title = in.Title
+	a.Description = in.Description
+	a.SQL = in.SQL
+	a.Params = in.Params
+	a.DatabaseID = in.DatabaseID
+
+	err = s.db.QueryRow(r.Context(), `
+		UPDATE apis
+		SET title = $1, description = $2, sql = $3, params = $4, database_id = $5
+		WHERE id = $6
+		RETURNING created_at, updated_at
+	`, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, a.ID,
+	).Scan(&a.CreatedAt, &a.UpdatedAt)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"api": a})
+}
+
+// deleteApi handles DELETE /api/apis/{id}.
+func (s *Server) deleteApi(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r.URL.Path, "/api/apis/")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	tag, err := s.db.Exec(r.Context(), `DELETE FROM apis WHERE id = $1`, id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// regenerateApiKey handles POST /api/apis/{id}/regenerate-key. It returns the
+// new one-time plaintext key.
+func (s *Server) regenerateApiKey(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r.URL.Path, "/api/apis/")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if _, err := s.fetchApi(r.Context(), id); err != nil {
+		handleQueryErr(w, err)
+		return
+	}
+	key, err := newApiKey()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	h := apiKeyHash(key)
+	if _, err := s.db.Exec(r.Context(),
+		`UPDATE apis SET api_key_hash = $1 WHERE id = $2`, h, id,
+	); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apiKey": key})
+}
+
+// --- public write API ------------------------------------------------------
+
+// servePublicApi handles POST /api/q/{name} — the API-key-protected write
+// endpoint consumed by external apps. Auth is the Bearer API key in the
+// Authorization header. An unknown name returns 404 even with a key.
+func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/api/q/")
+	if name == "" || !regexp.MustCompile(queryNamePattern).MatchString(name) {
+		http.NotFound(w, r)
+		return
+	}
+	a, err := s.fetchApiByName(r.Context(), name)
+	if err != nil {
+		handleQueryErr(w, err)
+		return
+	}
+
+	key := bearerKey(r.Header.Get(apiKeyHeader))
+	if key == "" {
+		http.Error(w, `{"error":"missing API key"}`, http.StatusUnauthorized)
+		return
+	}
+	var storedHash string
+	err = s.db.QueryRow(r.Context(),
+		`SELECT api_key_hash FROM apis WHERE id = $1`, a.ID,
+	).Scan(&storedHash)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if storedHash == "" || !hashEqual(apiKeyHash(key), storedHash) {
+		http.Error(w, `{"error":"invalid API key"}`, http.StatusUnauthorized)
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		return
+	}
+
+	var params map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&params); err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	if params == nil {
+		params = map[string]any{}
+	}
+	binds, err := bindParams(a.Params, params)
+	if err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	if a.DatabaseID == nil {
+		http.Error(w, `{"error":"this api has no database"}`, http.StatusBadRequest)
+		return
+	}
+	conn, err := s.connectDatabase(r.Context(), *a.DatabaseID)
+	if err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	defer conn.Close(r.Context())
+	sql, args := buildBoundSQL(a.SQL, binds, orderOf(a.Params))
+	tag, err := conn.Exec(r.Context(), sql, args...)
+	if err != nil {
+		writeRunErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"rowsAffected": tag.RowsAffected(),
+	})
+}

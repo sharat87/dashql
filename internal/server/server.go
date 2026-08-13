@@ -31,7 +31,7 @@ func isPublicPath(r *http.Request) bool {
 	case r.URL.Path == "/api/auth/login" && r.Method == http.MethodPost:
 		return true
 	case strings.HasPrefix(r.URL.Path, "/api/q/"):
-		// API-key auth, handled inside servePublicQuery. A missing or bad key
+		// API-key auth, handled inside servePublicApi. A missing or bad key
 		// returns 401 there; the session cookie is irrelevant.
 		return true
 	case !strings.HasPrefix(r.URL.Path, "/api/"):
@@ -73,13 +73,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/api/q/"):
 		// Public write API (API-key auth). Always reaches the handler so a
 		// bad key gets a 401, not a session redirect.
-		s.servePublicQuery(w, r)
+		s.servePublicApi(w, r)
 
-	case r.URL.Path == "/api/queries":
-		s.routeQueries(w, r)
+	case r.URL.Path == "/api/dashboards":
+		s.routeDashboards(w, r)
 
-	case strings.HasPrefix(r.URL.Path, "/api/queries/"):
-		s.routeQueryDetail(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/dashboards/"):
+		s.routeDashboardDetail(w, r)
+
+	case r.URL.Path == "/api/apis":
+		s.routeApis(w, r)
+
+	case strings.HasPrefix(r.URL.Path, "/api/apis/"):
+		s.routeApiDetail(w, r)
 
 	case r.URL.Path == "/api/databases":
 		s.routeDatabases(w, r)
