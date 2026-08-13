@@ -31,8 +31,11 @@ type QueryParam struct {
 // Query is the persistence/public shape. ApiKey is never stored or returned
 // (it is plaintext only in create/regenerate responses).
 type Query struct {
-	ID          int64        `json:"id"`
-	Name        string       `json:"name"`
+	ID int64 `json:"id"`
+	// Name is the public endpoint slug, present only for write (API) queries.
+	// Dashboards (select) have no name — their URL slug is derived from title
+	// and routing uses the numeric id, not a stored slug.
+	Name        string       `json:"name,omitempty"`
 	Title       string       `json:"title"`
 	Description string       `json:"description"`
 	Kind        string       `json:"kind"`
@@ -47,7 +50,7 @@ type Query struct {
 // queryListRow is the lightweight row shape used by list queries (no SQL body).
 type queryListRow struct {
 	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
+	Name        string    `json:"name,omitempty"`
 	Title       string    `json:"title"`
 	Description string    `json:"description"`
 	Kind        string    `json:"kind"`
@@ -97,14 +100,17 @@ func validateQuerySpec(q *Query) error {
 	q.Title = strings.TrimSpace(q.Title)
 	q.Kind = strings.TrimSpace(q.Kind)
 
-	if !regexp.MustCompile(queryNamePattern).MatchString(q.Name) {
+	if q.Kind != "select" && q.Kind != "write" {
+		return fmt.Errorf("kind must be 'select' or 'write'")
+	}
+	// Only write queries carry a public name (the API endpoint slug); select
+	// (dashboard) queries have no stored name — their URL slug is derived from
+	// the title and the numeric id is the key.
+	if q.Kind == "write" && !regexp.MustCompile(queryNamePattern).MatchString(q.Name) {
 		return fmt.Errorf("name must match ^[a-z0-9][a-z0-9_-]*$")
 	}
 	if q.Title == "" {
 		return fmt.Errorf("title is required")
-	}
-	if q.Kind != "select" && q.Kind != "write" {
-		return fmt.Errorf("kind must be 'select' or 'write'")
 	}
 	if strings.TrimSpace(q.SQL) == "" {
 		return fmt.Errorf("sql is required")
@@ -318,11 +324,19 @@ func (s *Server) createQuery(w http.ResponseWriter, r *http.Request) {
 		keyHash = &h
 	}
 
+	// Dashboards have no stored name (NULL); only write queries get a public
+	// endpoint slug. Passing a *string keeps the column NULL for select.
+	var name *string
+	if q.Kind == "write" {
+		name = &q.Name
+	}
+	q.Name = "" // the response omits name for select via omitempty
+
 	err := s.db.QueryRow(r.Context(), `
 		INSERT INTO queries (name, title, description, kind, sql, params, database_id, api_key_hash)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING id, created_at, updated_at
-	`, q.Name, q.Title, q.Description, q.Kind, q.SQL, qParamsJSON(q.Params),
+	`, name, q.Title, q.Description, q.Kind, q.SQL, qParamsJSON(q.Params),
 		q.DatabaseID, keyHash,
 	).Scan(&q.ID, &q.CreatedAt, &q.UpdatedAt)
 	if err != nil {

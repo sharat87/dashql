@@ -31,10 +31,12 @@ export interface Database {
 }
 
 // `sql` and `params` are present only in single-fetch (GET /api/queries/:id)
-// responses; list items omit them.
+// responses; list items omit them. `name` is the public endpoint slug and is
+// present only on write (API) queries — dashboards have no stored name; their
+// URL slug is derived from `title`.
 export interface Query {
 	id: number
-	name: string
+	name?: string
 	title: string
 	description: string
 	kind: QueryKind

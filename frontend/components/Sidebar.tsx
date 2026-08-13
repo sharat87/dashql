@@ -1,7 +1,8 @@
-import { useEffect, useState } from "preact/hooks"
 import type { ComponentChildren } from "preact"
+import { useEffect, useState } from "preact/hooks"
 import type { Query } from "../types"
 import { listQueries } from "./lib/api"
+import { titleSlug } from "./lib/slug"
 
 // The persistent navigation column (Linear-style sidebar). Rendered both as a
 // fixed desktop column and inside the mobile drawer — the content is the same.
@@ -69,7 +70,7 @@ export function Sidebar() {
 							<a
 								key={q.id}
 								class="nav-link py-1 ps-2 text-truncate"
-								href={`/dashboards/${q.id}`}
+								href={`/dashboards/${q.id}/${titleSlug(q.title)}`}
 							>
 								<i class="bi bi-bar-chart me-2 text-body-tertiary" />
 								{q.title}

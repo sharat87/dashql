@@ -7,14 +7,18 @@ import type {
 	QueryParamType,
 } from "../types"
 import { createQuery, getQuery, listDatabases, updateQuery } from "./lib/api"
+import { titleSlug } from "./lib/slug"
 
 const namePattern = /^[a-z0-9][a-z0-9_-]*$/
 const paramTypes: QueryParamType[] = ["text", "number", "bool", "date"]
 
-// The detail route for a query, split by kind: dashboards (select) and APIs
-// (write) live under different paths in the SPA.
-function detailRoute(kind: QueryKind, id: number): string {
-	return kind === "write" ? `/apis/${id}` : `/dashboards/${id}`
+// The detail route for a query, split by kind: dashboards (select) live under
+// /dashboards/{id}/{title-slug} (id is the key; the slug is presentational),
+// and APIs (write) under /apis/{id}.
+function detailRoute(kind: QueryKind, id: number, title: string): string {
+	return kind === "write"
+		? `/apis/${id}`
+		: `/dashboards/${id}/${titleSlug(title)}`
 }
 
 interface QueryFormProps {
@@ -118,7 +122,7 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 		e.preventDefault()
 		setError("")
 
-		if (mode === "create" && !nameValid) {
+		if (mode === "create" && queryKind === "write" && !nameValid) {
 			setError("Name must match ^[a-z0-9][a-z0-9_-]*$ (lowercase, no spaces)")
 			return
 		}
@@ -138,7 +142,11 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 		setSaving(true)
 		try {
 			if (mode === "create") {
-				const res = await createQuery({ name, ...spec })
+				// Only write (API) queries carry a name — it becomes the public
+				// endpoint slug. Dashboards send no name; the server stores NULL.
+				const res = await createQuery(
+					queryKind === "write" ? { name, ...spec } : spec,
+				)
 				setCreatedId(res.query.id)
 				if (res.apiKey) {
 					// Show the one-time key before navigating, so the user can
@@ -147,11 +155,13 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 				} else {
 					// Select (or otherwise key-less) queries go straight to the
 					// detail page.
-					window.location.assign(detailRoute(res.query.kind, res.query.id))
+					window.location.assign(
+						detailRoute(res.query.kind, res.query.id, res.query.title),
+					)
 				}
 			} else if (editId) {
 				await updateQuery(editId, spec)
-				window.location.assign(detailRoute(queryKind, Number(editId)))
+				window.location.assign(detailRoute(queryKind, Number(editId), title))
 			}
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Failed to save query")
@@ -191,7 +201,7 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 
 					<a
 						class="btn btn-primary"
-						href={detailRoute(queryKind, createdId ?? 0)}
+						href={detailRoute(queryKind, createdId ?? 0, title)}
 					>
 						Go to {queryKind === "write" ? "API" : "dashboard"}
 					</a>
@@ -234,28 +244,30 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 						</div>
 					)}
 
-					<div>
-						<label class="form-label" for="query-name">
-							Name
-						</label>
-						<input
-							id="query-name"
-							type="text"
-							class={`form-control${!nameValid && name ? " is-invalid" : ""}`}
-							value={name}
-							readonly={mode === "edit"}
-							disabled={mode === "edit"}
-							placeholder={mode === "edit" ? undefined : "e.g. daily_errors"}
-							onInput={(e) =>
-								setName((e.target as HTMLInputElement).value.toLowerCase())
-							}
-						/>
-						<div class="form-text">
-							{mode === "create"
-								? "Lowercase letters, digits, - and _ . Must match ^[a-z0-9][a-z0-9_-]*$"
-								: "The URL slug and public API name. Not editable."}
+					{queryKind === "write" && (
+						<div>
+							<label class="form-label" for="query-name">
+								Name
+							</label>
+							<input
+								id="query-name"
+								type="text"
+								class={`form-control${!nameValid && name ? " is-invalid" : ""}`}
+								value={name}
+								readonly={mode === "edit"}
+								disabled={mode === "edit"}
+								placeholder={mode === "edit" ? undefined : "e.g. daily_errors"}
+								onInput={(e) =>
+									setName((e.target as HTMLInputElement).value.toLowerCase())
+								}
+							/>
+							<div class="form-text">
+								{mode === "create"
+									? "Lowercase letters, digits, - and _ . Becomes the public API endpoint. Must match ^[a-z0-9][a-z0-9_-]*$"
+									: "The public API endpoint slug. Not editable."}
+							</div>
 						</div>
-					</div>
+					)}
 
 					<div>
 						<label class="form-label" for="query-title">

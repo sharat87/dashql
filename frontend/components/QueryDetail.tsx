@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks"
 import type { Query, QueryKind, QueryParam, RunResult } from "../types"
 import { deleteQuery, getQuery, regenerateKey, runQuery } from "./lib/api"
+import { titleSlug } from "./lib/slug"
 import { KindBadge } from "./QueriesList"
 
 interface QueryDetailProps {
@@ -83,14 +84,13 @@ function Header({ query }: { query: Query }) {
 				<h1 class="h3 mb-0">{query.title}</h1>
 			</div>
 			<div class="d-flex flex-wrap align-items-center gap-2">
-				<span class="small text-body-secondary">{query.name}</span>
 				<span class="flex-grow-1" />
 				<a
 					class="btn btn-outline-secondary btn-sm"
 					href={
 						query.kind === "write"
 							? `/apis/${query.id}/edit`
-							: `/dashboards/${query.id}/edit`
+							: `/dashboards/${query.id}/${titleSlug(query.title)}/edit`
 					}
 				>
 					Edit

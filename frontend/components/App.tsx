@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks"
 import type { User } from "../types"
-import { DatabasesPage } from "./DatabasesPage"
-import { DatabaseForm } from "./DatabaseForm"
-import { Login } from "./Login"
 import { ApisPage } from "./ApisPage"
-import { QueryDetail } from "./QueryDetail"
-import { QueryForm } from "./QueryForm"
+import { DatabaseForm } from "./DatabaseForm"
+import { DatabasesPage } from "./DatabasesPage"
+import { Login } from "./Login"
 import { fetchMe } from "./lib/api"
 import { Navbar } from "./Navbar"
+import { QueryDetail } from "./QueryDetail"
+import { QueryForm } from "./QueryForm"
 import { Sidebar } from "./Sidebar"
 
 export function App() {
@@ -216,15 +216,16 @@ function ProtectedContent({ path }: { path: string }) {
 		return <QueryDetail id={m[1]} />
 	}
 
-	// Dashboards (select queries)
+	// Dashboards (select queries). The URL is /dashboards/{id}/{title-slug};
+	// the optional slug is presentational only and the numeric id is the key.
 	if (path === "/dashboards/new") {
 		return <QueryForm mode="create" presetKind="select" />
 	}
-	m = path.match(/^\/dashboards\/([^/]+)\/edit$/)
+	m = path.match(/^\/dashboards\/([^/]+)(?:\/[^/]+)?\/edit$/)
 	if (m) {
 		return <QueryForm mode="edit" editId={m[1]} />
 	}
-	m = path.match(/^\/dashboards\/([^/]+)$/)
+	m = path.match(/^\/dashboards\/([^/]+)(?:\/[^/]+)?$/)
 	if (m) {
 		return <QueryDetail id={m[1]} />
 	}
