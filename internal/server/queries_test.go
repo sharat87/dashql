@@ -121,3 +121,16 @@ func TestApiKeyHashRoundTrip(t *testing.T) {
 		t.Error("different keys should not collide")
 	}
 }
+
+func TestNameOrEmpty(t *testing.T) {
+	// Dashboards store NULL in `name`; coalescing must produce "" (which the
+	// JSON omits via omitempty) rather than failing the scan.
+	if got := nameOrEmpty(nil); got != "" {
+		t.Errorf("nameOrEmpty(nil) = %q, want empty", got)
+	}
+	if got := nameOrEmpty(strPtr("users-api")); got != "users-api" {
+		t.Errorf("nameOrEmpty(non-nil) = %q, want %q", got, "users-api")
+	}
+}
+
+func strPtr(s string) *string { return &s }

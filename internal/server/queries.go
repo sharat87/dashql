@@ -73,6 +73,16 @@ func apiKeyHash(key string) string {
 	return hex.EncodeToString(h[:])
 }
 
+// nameOrEmpty copies a nullable `name` column (NULL for dashboards) into a
+// plain string. pgx refuses to scan NULL into a *string destination, so query
+// rows must read the column through a *string and coalesce here.
+func nameOrEmpty(name *string) string {
+	if name == nil {
+		return ""
+	}
+	return *name
+}
+
 func newApiKey() (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -160,15 +170,17 @@ func isWriteStatement(sql string) bool {
 func (s *Server) fetchQuery(ctx context.Context, id int64) (*Query, error) {
 	var q Query
 	var params qParamsJSON
+	var name *string
 	err := s.db.QueryRow(ctx, `
 		SELECT id, name, title, description, kind, sql, params, database_id,
 		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
 		       created_at, updated_at
 		FROM queries WHERE id = $1
 	`, id).Scan(
-		&q.ID, &q.Name, &q.Title, &q.Description, &q.Kind, &q.SQL,
+		&q.ID, &name, &q.Title, &q.Description, &q.Kind, &q.SQL,
 		&params, &q.DatabaseID, &q.HasApiKey, &q.CreatedAt, &q.UpdatedAt,
 	)
+	q.Name = nameOrEmpty(name)
 	q.Params = []QueryParam(params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -182,6 +194,8 @@ func (s *Server) fetchQuery(ctx context.Context, id int64) (*Query, error) {
 func (s *Server) fetchQueryByName(ctx context.Context, name string) (*Query, error) {
 	var q Query
 	var params qParamsJSON
+	// The name we query by is always non-null for write queries (the only
+	// kind that has one), so scan it directly into the struct string.
 	err := s.db.QueryRow(ctx, `
 		SELECT id, name, title, description, kind, sql, params, database_id,
 		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
@@ -285,10 +299,12 @@ func (s *Server) listQueries(w http.ResponseWriter, r *http.Request) {
 	list := []queryListRow{}
 	for rows.Next() {
 		var q queryListRow
-		if err := rows.Scan(&q.ID, &q.Name, &q.Title, &q.Description, &q.Kind, &q.DatabaseID, &q.HasApiKey, &q.CreatedAt, &q.UpdatedAt); err != nil {
+		var name *string
+		if err := rows.Scan(&q.ID, &name, &q.Title, &q.Description, &q.Kind, &q.DatabaseID, &q.HasApiKey, &q.CreatedAt, &q.UpdatedAt); err != nil {
 			writeErr(w, err)
 			return
 		}
+		q.Name = nameOrEmpty(name)
 		list = append(list, q)
 	}
 	if err := rows.Err(); err != nil {
