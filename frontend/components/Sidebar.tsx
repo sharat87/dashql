@@ -39,33 +39,29 @@ export function Sidebar({ path }: { path: string }) {
 	return (
 		<nav class="vstack gap-3 p-3 h-100" style={{ minWidth: 0 }}>
 			{/* Primary navigation */}
-			<div class="vstack gap-1">
-				<span class="sidebar-label small text-uppercase text-body-tertiary">
-					Workspace
-				</span>
-				<SidebarLink
-					href="/databases"
-					icon="bi-database"
-					active={path === "/" || path.startsWith("/databases")}
-				>
-					Databases
-				</SidebarLink>
-				<SidebarLink
-					href="/apis"
-					icon="bi-hdd-network"
-					active={path.startsWith("/apis")}
-				>
-					APIs
-				</SidebarLink>
-			</div>
+			<SidebarLink
+				href="/databases"
+				icon="bi-database"
+				active={path === "/" || path.startsWith("/databases")}
+			>
+				Databases
+			</SidebarLink>
+
+			<SidebarLink
+				href="/apis"
+				icon="bi-hdd-network"
+				active={path.startsWith("/apis")}
+			>
+				APIs
+			</SidebarLink>
 
 			{/* Dashboards listed inline */}
 			<div
-				class="vstack gap-1 flex-fill overflow-auto"
+				class="vstack gap-1 flex-fill overflow-auto mt-2"
 				style={{ minHeight: 0 }}
 			>
 				<div class="d-flex align-items-center">
-					<span class="sidebar-label small text-uppercase text-body-tertiary me-1">
+					<span class="sidebar-label small text-uppercase text-body-secondary me-1">
 						Dashboards
 					</span>
 					<span class="flex-grow-1" />
@@ -77,38 +73,39 @@ export function Sidebar({ path }: { path: string }) {
 					<p class="small text-body-tertiary ps-2 mb-0">No dashboards yet.</p>
 				) : (
 					<>
-						{dashboards.map((q) => (
-							<a
-								key={q.id}
-								class={`sidebar-link nav-link py-1 ps-2 text-truncate${
-									path === `/dashboards/${q.id}` ||
-									path.startsWith(`/dashboards/${q.id}/`)
-										? " active"
-										: ""
-								}`}
-								href={`/dashboards/${q.id}/${titleSlug(q.title)}`}
-							>
-								<i class="bi bi-bar-chart me-2 text-body-tertiary" />
-								{q.title}
-							</a>
-						))}
+						{dashboards.map((q) => {
+							const active =
+								path === `/dashboards/${q.id}` ||
+								path.startsWith(`/dashboards/${q.id}/`)
+							return (
+								<a
+									key={q.id}
+									class={`nav-link py-1 ps-2 text-truncate rounded${
+										active ? " active bg-primary-subtle text-primary" : ""
+									}`}
+									href={`/dashboards/${q.id}/${titleSlug(q.title)}`}
+								>
+									<i
+										class={`bi bi-bar-chart me-2 ${
+											active ? "text-primary" : "text-body-tertiary"
+										}`}
+									/>
+									{q.title}
+								</a>
+							)
+						})}
 						<span class="flex-grow-1" />
 					</>
 				)}
-			</div>
-
-			<div class="small text-body-tertiary">
-				<a class="nav-link p-0" href="/databases/new">
-					<i class="bi bi-plus-circle me-2" />
-					Add database
-				</a>
 			</div>
 		</nav>
 	)
 }
 
-// A nav row. Rows are simple <a href>s per AGENTS.md; when `active`, the
-// `.sidebar-link.active` highlight paints the current section.
+// A nav row. Rows are simple <a href>s per AGENTS.md. Styling is plain
+// Bootstrap utilities: the active row gets a subtle primary background tint
+// (`bg-primary-subtle`) plus primary text/icon (`text-primary`) — adaptive to
+// light/dark — instead of a custom CSS class or bold weight.
 function SidebarLink({
 	href,
 	icon,
@@ -122,10 +119,14 @@ function SidebarLink({
 }) {
 	return (
 		<a
-			class={`sidebar-link nav-link py-1${active ? " active" : ""}`}
+			class={`nav-link p-1 rounded${
+				active ? " active bg-primary-subtle text-primary" : ""
+			}`}
 			href={href}
 		>
-			<i class={`bi ${icon} me-2`} />
+			<i
+				class={`bi ${icon} me-2 ${active ? "text-primary" : "text-body-tertiary"}`}
+			/>
 			{children}
 		</a>
 	)
@@ -134,7 +135,7 @@ function SidebarLink({
 // A small icon-only "+" link for creating a dashboard inline.
 function LinkButton({ href, label }: { href: string; label: string }) {
 	return (
-		<a class="nav-link p-0 text-body-secondary" href={href} aria-label={label}>
+		<a class="nav-link p-0 text-body-tertiary" href={href} aria-label={label}>
 			<i class="bi bi-plus-lg" />
 		</a>
 	)

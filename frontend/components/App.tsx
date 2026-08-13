@@ -131,7 +131,7 @@ export function App() {
 			<div class="flex-fill d-flex overflow-hidden" style={{ minHeight: 0 }}>
 				{/* Desktop: static sidebar column */}
 				<div
-					class="d-none d-lg-block border-end bg-body-secondary overflow-auto"
+					class="d-none d-lg-block border-end bg-body-tertiary overflow-auto"
 					style={{ width: "16rem", flexShrink: 0 }}
 				>
 					<Sidebar path={path} />

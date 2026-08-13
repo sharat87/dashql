@@ -44,7 +44,7 @@ export function Login({ mode, onAuthenticated }: LoginProps) {
 				<div class="vstack gap-1">
 					<h1 class="h3 mb-0 d-flex align-items-center gap-2">
 						<img src="/static/brand/logo.svg" alt="" width="30" height="30" />
-						<span class="brand-name">DashQL</span>
+						<span class="fs-4 fw-bold">DashQL</span>
 					</h1>
 					<p class="text-body-secondary mb-0">
 						{mode === "login"

@@ -2,7 +2,6 @@ import { useEffect, useState } from "preact/hooks"
 import type { Query, QueryKind, QueryParam, RunResult } from "../types"
 import { deleteQuery, getQuery, regenerateKey, runQuery } from "./lib/api"
 import { titleSlug } from "./lib/slug"
-import { KindBadge } from "./QueriesList"
 
 interface QueryDetailProps {
 	id: string
@@ -88,21 +87,8 @@ function Header({
 	return (
 		<header class="vstack gap-1">
 			<div class="d-flex flex-wrap align-items-center gap-2">
-				<KindBadge kind={query.kind} />
 				<h1 class="h3 mb-0">{query.title}</h1>
-			</div>
-			<div class="d-flex flex-wrap align-items-center gap-2">
 				<span class="flex-grow-1" />
-				<a
-					class="btn btn-outline-secondary btn-sm"
-					href={
-						query.kind === "write"
-							? `/apis/${query.id}/edit`
-							: `/dashboards/${query.id}/${titleSlug(query.title)}/edit`
-					}
-				>
-					Edit
-				</a>
 				{onRefresh && (
 					<button
 						type="button"
@@ -114,6 +100,17 @@ function Header({
 						{running ? "Refreshing…" : "Refresh"}
 					</button>
 				)}
+				<a
+					class="btn btn-outline-secondary btn-sm"
+					href={
+						query.kind === "write"
+							? `/apis/${query.id}/edit`
+							: `/dashboards/${query.id}/${titleSlug(query.title)}/edit`
+					}
+				>
+					<i class="bi bi-pencil me-1" />
+					Edit
+				</a>
 				<DeleteButton id={query.id} kind={query.kind} />
 			</div>
 			{query.description && (
@@ -169,6 +166,7 @@ function DeleteButton({ id, kind }: { id: number; kind: QueryKind }) {
 			class="btn btn-outline-danger btn-sm"
 			onClick={() => setConfirming(true)}
 		>
+			<i class="bi bi-trash3 me-1" />
 			Delete
 		</button>
 	)
@@ -247,10 +245,7 @@ function SelectDashboard({ query }: { query: Query }) {
 				</div>
 			</div>
 
-			<div
-				class="flex-fill overflow-auto border-top pt-3"
-				style={{ minHeight: 0 }}
-			>
+			<div class="flex-fill overflow-auto pt-3" style={{ minHeight: 0 }}>
 				<div class="container" style={{ maxWidth: "48rem" }}>
 					{error && <div class="alert alert-danger py-2 mb-3">{error}</div>}
 					<Results result={result} />
@@ -327,7 +322,7 @@ function ParamInput({
 function Results({ result }: { result: RunResult | null }) {
 	if (!result) {
 		return (
-			<p class="text-body-secondary small mb-0">
+			<p class="text-body-secondary small">
 				This dashboard runs automatically; results appear here.
 			</p>
 		)

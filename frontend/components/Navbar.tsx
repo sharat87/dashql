@@ -23,7 +23,7 @@ export function Navbar({ user, onLoggedOut, onMenuClick }: NavbarProps) {
 	}
 
 	return (
-		<div class="navbar border-bottom px-2 px-sm-3 gap-1 gap-sm-2 bg-body-secondary">
+		<div class="navbar border-bottom px-2 px-sm-3 gap-1 gap-sm-2 bg-body-tertiary">
 			{/* Mobile-only hamburger opens the drawer sidebar. */}
 			<button
 				type="button"
@@ -43,7 +43,7 @@ export function Navbar({ user, onLoggedOut, onMenuClick }: NavbarProps) {
 				/>
 				{/* The logo alone carries the brand on a phone; the wordmark is what
 				    made the row overflow in the first place. */}
-				<span class="brand-name d-none d-sm-inline">DashQL</span>
+				<span class="fs-4 fw-bold d-none d-sm-inline">DashQL</span>
 			</a>
 			<span class="flex-fill" />
 			<span
@@ -58,6 +58,7 @@ export function Navbar({ user, onLoggedOut, onMenuClick }: NavbarProps) {
 				onClick={handleLogout}
 				disabled={loggingOut}
 			>
+				<i class="bi bi-door-closed me-1" />
 				Logout
 			</button>
 		</div>

@@ -71,22 +71,3 @@ html, body
 a, button, .btn, [role="button"], label, summary
   -webkit-tap-highlight-color: transparent
   touch-action: manipulation
-
-// Brand identity: font styling that Bootstrap utilities cannot express.
-.brand-name
-  font-size: 1.5rem
-  font-weight: 700
-
-// Sidebar navigation row. Bootstrap's plain `.nav-link` has no active state,
-// so `.active` gets its own highlight (rounded tinted background + primary
-// text) here. Uses theme tokens only — no hardcoded light/dark colors.
-.sidebar-link
-  border-radius: var(--bs-border-radius)
-
-  &.active
-    background-color: var(--bs-body-tertiary-bg)
-    color: var(--bs-primary)
-    font-weight: 600
-
-    .bi
-      color: var(--bs-primary)
