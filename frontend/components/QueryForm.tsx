@@ -500,9 +500,13 @@ export function QueryForm({ mode, editId, presetKind }: QueryFormProps) {
 									? "Create query"
 									: "Save changes"}
 						</button>
-						<a class="btn btn-outline-secondary" href="/">
-							Cancel
-						</a>
+						{/* No Cancel on the New API form — nothing sensibly to back out
+						    to mid-create, and it reads as a second submit-ish action. */}
+						{!(mode === "create" && queryKind === "write") && (
+							<a class="btn btn-outline-secondary" href="/">
+								Cancel
+							</a>
+						)}
 					</div>
 				</form>
 			</div>

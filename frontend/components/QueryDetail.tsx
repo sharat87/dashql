@@ -121,53 +121,35 @@ function Header({
 }
 
 function DeleteButton({ id, kind }: { id: number; kind: QueryKind }) {
-	const [confirming, setConfirming] = useState(false)
 	const [busy, setBusy] = useState(false)
-
-	if (confirming) {
-		return (
-			<span class="d-inline-flex gap-2">
-				<button
-					type="button"
-					class="btn btn-sm btn-danger"
-					disabled={busy}
-					onClick={async () => {
-						setBusy(true)
-						try {
-							await deleteQuery(id)
-							// After deleting, land on the owning list (if it has
-							// one); dashboards live in the sidebar, so go home.
-							window.location.assign(kind === "write" ? "/apis" : "/databases")
-						} catch (err) {
-							// Surface the failure loudly rather than silently swallow it.
-							window.alert(err instanceof Error ? err.message : "Delete failed")
-							setBusy(false)
-							setConfirming(false)
-						}
-					}}
-				>
-					{busy ? "Deleting…" : "Confirm"}
-				</button>
-				<button
-					type="button"
-					class="btn btn-sm btn-outline-secondary"
-					disabled={busy}
-					onClick={() => setConfirming(false)}
-				>
-					Cancel
-				</button>
-			</span>
-		)
-	}
 
 	return (
 		<button
 			type="button"
 			class="btn btn-outline-danger btn-sm"
-			onClick={() => setConfirming(true)}
+			disabled={busy}
+			onClick={async () => {
+				// Confirm via the native dialog (same as the Databases page),
+				// rather than inline buttons — see AGENTS.md (no unsettling
+				// inline confirm/cancel swaps).
+				if (!window.confirm(`Delete this ${kind === "select" ? "dashboard" : "API"}?`)) {
+					return
+				}
+				setBusy(true)
+				try {
+					await deleteQuery(id)
+					// After deleting, land on the owning list (if it has
+					// one); dashboards live in the sidebar, so go home.
+					window.location.assign(kind === "write" ? "/apis" : "/databases")
+				} catch (err) {
+					// Surface the failure loudly rather than silently swallow it.
+					window.alert(err instanceof Error ? err.message : "Delete failed")
+					setBusy(false)
+				}
+			}}
 		>
 			<i class="bi bi-trash3 me-1" />
-			Delete
+			{busy ? "Deleting…" : "Delete"}
 		</button>
 	)
 }
