@@ -308,7 +308,7 @@ function Results({ result }: { result: RunResult | null }) {
 							<th
 								scope="col"
 								key={c}
-								class={result.types[i] === "number" ? "text-end" : undefined}
+								class={tabular(result.types[i]) ? "text-end" : undefined}
 							>
 								{c}
 								{result.types[i] === "timestamp" && (
@@ -325,7 +325,7 @@ function Results({ result }: { result: RunResult | null }) {
 								<td
 									key={j}
 									class={
-										result.types[j] === "number"
+										tabular(result.types[j])
 											? "text-end tabular-nums"
 											: undefined
 									}
@@ -354,6 +354,16 @@ function Results({ result }: { result: RunResult | null }) {
 //
 // Everything else stringifies textually as a Preact expression
 // (numbers/bools/strings all render via String()).
+
+// Columns whose digits should line up vertically under each other get
+// `text-end tabular-nums` (numbers) or `tabular-nums` (temporal). Temporal
+// cells are zero-padded `YYYY-MM-DD HH:MM:SS`, so their digits must use
+// tabular figures too — otherwise Inter/Proportional digits (Inter's default)
+// leave the columns misaligned.
+function tabular(type: string): boolean {
+	return type === "number" || type === "timestamp" || type === "naive" || type === "date"
+}
+
 function cellDisplay(cell: unknown, type: string): string {
 	if (cell === null || cell === undefined) return "∅"
 	if (type === "timestamp" || type === "naive" || type === "date") {
