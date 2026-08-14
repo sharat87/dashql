@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -289,6 +291,105 @@ func columnType(oid uint32) string {
 
 // runDashboard handles POST /api/dashboards/{id}/run — executes the dashboard's
 // SELECT against its configured database with the supplied bind params.
+// verifyRequest is the payload for POST /api/dashboards/verify — the same
+// shape the form builds for create/update, minus what verification doesn't
+// need. It lets the form check a SQL body before the dashboard exists.
+type verifyRequest struct {
+	DatabaseID int64          `json:"databaseId"`
+	SQL        string         `json:"sql"`
+	Params     []BindParam    `json:"params,omitempty"`
+	Values     map[string]any `json:"values,omitempty"`
+}
+
+// validateVerifySpec rejects a verify payload that couldn't possibly run even
+// before touching the database. It needs only a database and a non-empty,
+// non-write SQL body (no title — that's a save concern, not a run concern).
+func validateVerifySpec(v *verifyRequest) error {
+	if v.DatabaseID <= 0 {
+		return fmt.Errorf("a database is required")
+	}
+	if strings.TrimSpace(v.SQL) == "" {
+		return fmt.Errorf("sql is required")
+	}
+	if isWriteStatement(v.SQL) {
+		return fmt.Errorf("dashboard SQL must not write to the database (SELECT only)")
+	}
+	// Type-check the declared params up front (dedupe, valid identifiers).
+	for i := range v.Params {
+		p := &v.Params[i]
+		p.Name = strings.TrimSpace(p.Name)
+		if p.Name == "" {
+			return fmt.Errorf("param %d: name is required", i)
+		}
+		if !regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`).MatchString(p.Name) {
+			return fmt.Errorf("param %q: name must be a valid identifier", p.Name)
+		}
+		if !paramTypes[p.Type] {
+			return fmt.Errorf("param %q: type must be text, number, bool, or date (got %q)", p.Name, p.Type)
+		}
+	}
+	return nil
+}
+
+// verifyDashboard handles POST /api/dashboards/verify — a pre-save check that
+// runs a dashboard's SELECT against its configured database and only confirms
+// that it executes without error. It deliberately does NOT read any rows: it
+// runs in the same read-only transaction as runDashboard, so any write / CTE /
+// row-lock is refused, then closes the result without iterating. The caller
+// gets `{ok:true}` or a surfaced query error — fail early, before the
+// dashboard is saved.
+func (s *Server) verifyDashboard(w http.ResponseWriter, r *http.Request) {
+	var v verifyRequest
+	if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	if err := validateVerifySpec(&v); err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+
+	conn, err := s.connectDatabase(r.Context(), v.DatabaseID)
+	if err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	defer conn.Close(r.Context())
+
+	binds, err := bindParamsLoose(v.Params, v.Values)
+	if err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+
+	// Read-only transaction: same guarantee as runDashboard — a dashboard must
+	// never write to or lock rows on the target database.
+	bg, err := conn.BeginTx(r.Context(), pgx.TxOptions{
+		AccessMode: pgx.ReadOnly,
+		IsoLevel:   pgx.RepeatableRead,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer bg.Rollback(r.Context()) // no-op after a successful Commit
+
+	sql, args := buildBoundSQL(v.SQL, binds, orderOf(v.Params))
+	rows, err := bg.Query(r.Context(), sql, args...)
+	if err != nil {
+		writeRunErr(w, err)
+		return
+	}
+	// Execute already happened (any bad table/column/write surfaced above).
+	// Close without reading any rows — we only want "did it run?", not the data.
+	rows.Close()
+	if err := bg.Commit(r.Context()); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, ok := pathID(r.URL.Path, "/api/dashboards/")

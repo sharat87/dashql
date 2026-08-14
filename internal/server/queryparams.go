@@ -200,6 +200,30 @@ func bindParams(spec []BindParam, in map[string]any) (map[string]any, error) {
 	return out, nil
 }
 
+// bindParamsLoose is like bindParams but for pre-save verification: a declared
+// param that isn't provided (even a "required" one) is left unbound so
+// buildBoundSQL renders it as NULL, letting the query execute for a structural
+// check without the author having to fill in every required value first.
+// Provided params are still type-checked, so a bad value fails loud here too.
+func bindParamsLoose(spec []BindParam, in map[string]any) (map[string]any, error) {
+	out := map[string]any{}
+	for _, p := range spec {
+		raw, present := in[p.Name]
+		if !present || raw == nil {
+			if p.Default != "" {
+				out[p.Name] = rawDefault(p.Type, p.Default)
+			}
+			continue
+		}
+		v, err := convertParam(raw, p.Type, p.Name)
+		if err != nil {
+			return nil, err
+		}
+		out[p.Name] = v
+	}
+	return out, nil
+}
+
 // rawDefault converts a declared string default to the typed Go value.
 func rawDefault(typ, def string) any {
 	switch typ {

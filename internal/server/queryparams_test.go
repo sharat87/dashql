@@ -112,6 +112,35 @@ func TestBindParamsBadNumber(t *testing.T) {
 	}
 }
 
+func TestBindParamsLoose(t *testing.T) {
+	// Verify never fails on a missing param (even a "required" one) — it
+	// leaves it unbound so buildBoundSQL renders it as NULL. Provided values
+	// are still type-checked.
+	spec := []BindParam{
+		{Name: "level", Type: "text", Required: true},
+		{Name: "limit", Type: "number", Required: false, Default: "50"},
+		{Name: "other", Type: "text", Required: false},
+	}
+	// Missing required param + missing optional-with-default: not an error.
+	binds, err := bindParamsLoose(spec, map[string]any{})
+	if err != nil {
+		t.Fatalf("bindParamsLoose with no values should not error: %v", err)
+	}
+	if binds["limit"] != float64(50) {
+		t.Errorf("limit = %#v (expected float64(50) from default)", binds["limit"])
+	}
+	if _, ok := binds["level"]; ok {
+		t.Error("level should be unbound (left as NULL), got a value")
+	}
+	if _, ok := binds["other"]; ok {
+		t.Error("other should be unbound (left as NULL), got a value")
+	}
+	// A provided-but-invalid value still fails loud.
+	if _, err := bindParamsLoose(spec, map[string]any{"limit": "abc"}); err == nil {
+		t.Error("expected error for non-numeric provided value")
+	}
+}
+
 func TestApiKeyHashRoundTrip(t *testing.T) {
 	key := "abcdefghijk"
 	if !hashEqual(apiKeyHash(key), apiKeyHash(key)) {

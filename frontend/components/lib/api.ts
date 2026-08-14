@@ -169,6 +169,21 @@ export function runDashboard(
 	})
 }
 
+// verifyDashboard runs a dashboard's SQL (before it's saved) against a database
+// and only confirms it executes without error — the server never reads the
+// rows. Returns normally on success and throws the query error on failure.
+export function verifyDashboard(input: {
+	databaseId: number
+	sql: string
+	params: Param[]
+	values: Record<string, unknown>
+}): Promise<void> {
+	return request<{ ok: true }>("/api/dashboards/verify", {
+		method: "POST",
+		body: input,
+	}).then(() => undefined)
+}
+
 // --- APIs ------------------------------------------------------------------
 
 // The spec payload shared by create and update. `name` is create-only; the
