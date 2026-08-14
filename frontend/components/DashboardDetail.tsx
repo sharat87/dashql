@@ -262,39 +262,49 @@ function Results({ result }: { result: RunResult | null }) {
 	const tz = tzAbbr()
 
 	return (
-		<div class="table-responsive">
-			<table class="table table-sm table-striped table-hover">
-				<thead>
-					<tr class="border-top">
-						{result.columns.map((c, i) => (
-							<th
-								scope="col"
-								key={c}
-								class={result.types[i] === "number" ? "text-end" : undefined}
-							>
-								{c}
-								{result.types[i] === "timestamp" && (
-									<span class="fw-normal text-body-secondary"> ({tz})</span>
-								)}
-							</th>
-						))}
-					</tr>
-				</thead>
-				<tbody>
-					{result.rows.map((row, i) => (
-						<tr key={i}>
-							{row.map((cell, j) => (
-								<td
-									key={j}
-									class={result.types[j] === "number" ? "text-end" : undefined}
+		<div>
+			{result.truncated && (
+				<p class="text-warning-emphasis small m-3 mb-0">
+					Showing the first {result.rows.length} rows — add a LIMIT to this
+					query to see the rest.
+				</p>
+			)}
+			<div class="table-responsive">
+				<table class="table table-sm table-striped table-hover">
+					<thead>
+						<tr class="border-top">
+							{result.columns.map((c, i) => (
+								<th
+									scope="col"
+									key={c}
+									class={result.types[i] === "number" ? "text-end" : undefined}
 								>
-									{cellDisplay(cell, result.types[j])}
-								</td>
+									{c}
+									{result.types[i] === "timestamp" && (
+										<span class="fw-normal text-body-secondary"> ({tz})</span>
+									)}
+								</th>
 							))}
 						</tr>
-					))}
-				</tbody>
-			</table>
+					</thead>
+					<tbody>
+						{result.rows.map((row, i) => (
+							<tr key={i}>
+								{row.map((cell, j) => (
+									<td
+										key={j}
+										class={
+											result.types[j] === "number" ? "text-end" : undefined
+										}
+									>
+										{cellDisplay(cell, result.types[j])}
+									</td>
+								))}
+							</tr>
+						))}
+					</tbody>
+				</table>
+			</div>
 		</div>
 	)
 }

@@ -73,6 +73,9 @@ export interface RunResult {
 	// "number" | "timestamp" | "naive" | "date" | "bool" | "text"
 	types: string[]
 	rows: unknown[][]
+	// truncated is true when the server capped `rows` at maxDashboardRows
+	// because the underlying SELECT had no LIMIT (or returned more).
+	truncated?: boolean
 }
 
 // One table's reconstructed CREATE TABLE statement, served by

@@ -246,6 +246,17 @@ const (
 	pgNumericOID  = 1700
 )
 
+// maxDashboardRows caps how many result rows a single dashboard run returns.
+// It is a guard against an accidental unbounded SELECT (a missing LIMIT): we
+// only read this many rows into memory and tell the client it was truncated.
+// Dashboards are browsed on a phone and cap out well below this in practice.
+//
+// This caps OUR memory + JSON payload — it does not stop the database from
+// computing the full result set (see AGENTS.md: pick the guard that genuinely
+// protects the thing you care about). If the concern ever shifts to database
+// load, the fix is a statement_timeout, not a bigger row count here.
+const maxDashboardRows = 1000
+
 // columnTypeInfers a coarse display category for a result column from its
 // Postgres type OID. It ignores precision/size and buckets types by how the
 // client should render them:
@@ -333,7 +344,12 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := [][]any{}
+	truncated := false
 	for rows.Next() {
+		if len(out) >= maxDashboardRows {
+			truncated = true
+			break
+		}
 		vals, err := rows.Values()
 		if err != nil {
 			writeRunErr(w, err)
@@ -347,8 +363,9 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"columns": columnNames,
-		"types":   columnTypes,
-		"rows":    out,
+		"columns":   columnNames,
+		"types":     columnTypes,
+		"rows":      out,
+		"truncated": truncated,
 	})
 }
