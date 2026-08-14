@@ -217,7 +217,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	// Which tab of the right-hand pane is showing. Both tab bodies stay mounted
 	// and are toggled with d-none so scroll position and composer text survive
 	// switching.
-	const [activeTab, setActiveTab] = useState<"schema" | "agent">("schema")
+	const [activeTab, setActiveTab] = useState<"agent" | "schema">("agent")
 
 	// The first focusable input once the form is ready (not while loading).
 	const firstFieldRef = useRef<HTMLInputElement>(null)
@@ -744,17 +744,17 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 					>
 						<button
 							type="button"
-							class={`nav-link${activeTab === "schema" ? " active" : ""}`}
-							onClick={() => setActiveTab("schema")}
-						>
-							Schema
-						</button>
-						<button
-							type="button"
 							class={`nav-link${activeTab === "agent" ? " active" : ""}`}
 							onClick={() => setActiveTab("agent")}
 						>
 							Agent
+						</button>
+						<button
+							type="button"
+							class={`nav-link${activeTab === "schema" ? " active" : ""}`}
+							onClick={() => setActiveTab("schema")}
+						>
+							Schema
 						</button>
 					</nav>
 
