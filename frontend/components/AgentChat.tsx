@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "preact/hooks"
 import type { ChatMessage } from "../types"
+import { Markdown } from "./Markdown"
 
 interface AgentChatProps {
 	messages: ChatMessage[]
@@ -144,7 +145,7 @@ function MessageBubble({ msg }: { msg: ChatMessage }) {
 					class="bg-primary-subtle rounded px-3 py-2 text-break"
 					style={{ maxWidth: "85%" }}
 				>
-					{msg.content}
+					<Markdown text={msg.content} />
 				</div>
 			</div>
 		)
@@ -159,7 +160,7 @@ function MessageBubble({ msg }: { msg: ChatMessage }) {
 					class="bg-body-secondary rounded px-3 py-2 text-break"
 					style={{ maxWidth: "85%" }}
 				>
-					{msg.content}
+					<Markdown text={msg.content} />
 				</div>
 			)}
 			{toolCalls.map((tc, i) => (

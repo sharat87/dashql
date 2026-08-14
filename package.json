@@ -9,6 +9,8 @@
   "dependencies": {
     "bootstrap": "^5.3.8",
     "bootstrap-icons": "^1.13.1",
+    "dompurify": "^3.4.13",
+    "marked": "^18.0.9",
     "preact": "^10.29.2"
   },
   "devDependencies": {

@@ -138,3 +138,86 @@ body
 // it here keeps the Agent chat layout on Bootstrap's `min-h-0` convention.
 .min-h-0
   min-height: 0
+
+// Markdown-rendered chat bubbles. marked emits vanilla HTML (p, ul, pre,
+// code, h1-h6, blockquote, table, a, hr) that Bootstrap utilities can't reach
+// inline, so it gets its own scoped rules here. All colors are theme-adaptive
+// CSS variables, never hardcoded light values.
+.markdown
+  white-space: normal
+  // Reset anything the previous line of text or a bare link may have set.
+  line-height: 1.5
+  overflow-wrap: anywhere
+
+  > :last-child
+    margin-bottom: 0
+
+  > :first-child
+    margin-top: 0
+
+  h1, h2, h3, h4, h5, h6
+    font-size: 1.05rem
+    font-weight: 600
+    margin: 0 0 .5rem
+
+  p
+    margin: 0 0 .5rem
+
+  ul, ol
+    margin: 0 0 .5rem
+    padding-left: 1.25rem
+
+  li
+    margin: .125rem 0
+
+  a
+    color: var(--bs-link-color)
+    text-decoration: underline
+
+  hr
+    margin: .75rem 0
+    opacity: .5
+
+  blockquote
+    margin: 0 0 .5rem
+    padding-left: .75rem
+    border-left: .25rem solid var(--bs-border-color)
+    color: var(--bs-secondary-color)
+
+  pre
+    margin: .5rem 0
+    padding: .5rem .75rem
+    background-color: var(--bs-secondary-bg)
+    border-radius: var(--bs-border-radius)
+    overflow-x: auto
+    max-width: 100%
+    font-size: .85rem
+
+  code
+    font-family: var(--bs-font-monospace)
+    font-size: .85em
+    // Bare/inline code gets a soft chip; code nested inside pre keeps the
+    // block's own background so it doesn't double-paint.
+    color: var(--bs-body-color)
+    background-color: var(--bs-secondary-bg)
+    border-radius: .25rem
+    padding: .1em .3em
+
+  pre code
+    padding: 0
+    background-color: transparent
+    color: inherit
+
+  table
+    margin: .5rem 0
+    border-collapse: collapse
+    max-width: 100%
+    display: block
+    overflow-x: auto
+
+  th, td
+    border: var(--bs-border-width) solid var(--bs-border-color)
+    padding: .25rem .5rem
+
+  th
+    font-weight: 600
