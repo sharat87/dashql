@@ -153,7 +153,7 @@ function MessageBubble({ msg }: { msg: ChatMessage }) {
 	// assistant
 	const toolCalls = msg.tool_calls ?? []
 	return (
-		<div class="vstack gap-1 align-items-start">
+		<div class="d-flex flex-column gap-1">
 			{msg.content && (
 				<div
 					class="bg-body-secondary rounded px-3 py-2 text-break"

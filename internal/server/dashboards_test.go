@@ -13,10 +13,10 @@ func TestColumnType(t *testing.T) {
 		{pgInt4OID, "number"},
 		{pgInt8OID, "number"},
 		{pgOIDOID, "number"},
-		{pgFloat4OID, "number"},
-		{pgFloat8OID, "number"},
-		{pgMoneyOID, "number"},
-		{pgNumericOID, "number"},
+		{pgFloat4OID, "decimal"},
+		{pgFloat8OID, "decimal"},
+		{pgMoneyOID, "decimal"},
+		{pgNumericOID, "decimal"},
 
 		{pgDateOID, "date"},
 
@@ -59,7 +59,7 @@ func TestColumnTypeAllConstantsCovered(t *testing.T) {
 		pgTimetzOID:   columnType(pgTimetzOID),
 	}
 	// Ensure every category value is a member of the known set.
-	valid := map[string]bool{"number": true, "timestamp": true, "date": true, "bool": true, "text": true, "naive": true}
+	valid := map[string]bool{"number": true, "decimal": true, "timestamp": true, "date": true, "bool": true, "text": true, "naive": true}
 	for oid, cat := range got {
 		if !valid[cat] {
 			t.Errorf("constant oid %d maps to unknown category %q", oid, cat)

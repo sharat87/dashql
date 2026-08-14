@@ -261,6 +261,11 @@ function Results({ result }: { result: RunResult | null }) {
 	// column headers since the cells themselves are in that zone.
 	const tz = tzAbbr()
 
+	// Per decimal column, the widest fractional precision seen in its cells.
+	// formatNumber pads every value in that column to this many decimals so
+	// the decimal points line up down the column (1.8 → 1.80 next to 5.45).
+	const frac = decimalsPerColumn(result)
+
 	return (
 		<div>
 			{result.truncated && (
@@ -277,7 +282,9 @@ function Results({ result }: { result: RunResult | null }) {
 								<th
 									scope="col"
 									key={c}
-									class={result.types[i] === "number" ? "text-end" : undefined}
+									class={
+										isNumericType(result.types[i]) ? "text-end" : undefined
+									}
 								>
 									{c}
 									{result.types[i] === "timestamp" && (
@@ -294,10 +301,10 @@ function Results({ result }: { result: RunResult | null }) {
 									<td
 										key={j}
 										class={
-											result.types[j] === "number" ? "text-end" : undefined
+											isNumericType(result.types[j]) ? "text-end" : undefined
 										}
 									>
-										{cellDisplay(cell, result.types[j])}
+										{cellDisplay(cell, result.types[j], frac[j])}
 									</td>
 								))}
 							</tr>
@@ -307,6 +314,12 @@ function Results({ result }: { result: RunResult | null }) {
 			</div>
 		</div>
 	)
+}
+
+// isNumericType reports whether a column is a numeric display category — the
+// ones we right-align and format with locale grouping.
+function isNumericType(type: string): boolean {
+	return type === "number" || type === "decimal"
 }
 
 // Render a DB cell as escaped plain text, formatted according to its column's
@@ -319,11 +332,17 @@ function Results({ result }: { result: RunResult | null }) {
 //   - "naive" (timestamp/time) and "date" have no timezone; the server emits
 //     them at UTC (the literal stored value), so we render the literal
 //     wall-clock value so it never shifts with the viewer's zone.
+//   - "number"/"decimal" go through formatNumber: grouped with locale commas
+//     (Indian grammar on an en-IN browser), and decimals padded to `frac`
+//     digits so they line up down the column.
 //
 // Everything else stringifies textually as a Preact expression
 // (numbers/bools/strings all render via String()).
-function cellDisplay(cell: unknown, type: string): string {
+function cellDisplay(cell: unknown, type: string, frac = 0): string {
 	if (cell === null || cell === undefined) return "∅"
+	if (type === "number" || type === "decimal") {
+		return formatNumber(cell, type === "decimal" ? frac : 0)
+	}
 	if (type === "timestamp" || type === "naive" || type === "date") {
 		const t = new Date(String(cell))
 		if (!Number.isNaN(t.getTime())) {
@@ -334,6 +353,68 @@ function cellDisplay(cell: unknown, type: string): string {
 		}
 	}
 	return String(cell)
+}
+
+// decimalsPerColumn returns, per result column, the maximum fractional digit
+// count across that column's non-empty cells. Only "decimal" columns matter
+// (integer columns return 0); the value is used to pad decimals so they align.
+function decimalsPerColumn(result: RunResult): number[] {
+	const out = new Array(result.columns.length).fill(0)
+	for (let j = 0; j < result.columns.length; j++) {
+		if (result.types[j] !== "decimal") continue
+		let max = 0
+		for (const row of result.rows) {
+			const d = fracDigits(row[j] as number)
+			if (d > max) max = d
+		}
+		out[j] = max
+	}
+	return out
+}
+
+// fracDigits counts the fractional digits a value actually has (5 → 0,
+// 1.8 → 1, 5.45 → 2), reading the shortest round-tripping JS representation so
+// float noise isn't counted. Handles exponent notation (1e-7 → 7).
+function fracDigits(v: unknown): number {
+	const n = Number(v)
+	if (!Number.isFinite(n) || n === 0) return 0
+	const s = n.toString().toLowerCase()
+	const e = s.indexOf("e")
+	let frac: number
+	let exp = 0
+	if (e === -1) {
+		const dot = s.indexOf(".")
+		frac = dot === -1 ? 0 : s.length - dot - 1
+	} else {
+		frac = s.slice(0, e)
+		exp = parseInt(s.slice(e + 1), 10)
+		const dot = frac.indexOf(".")
+		frac = dot === -1 ? 0 : frac.length - dot - 1
+	}
+	return Math.max(0, frac - exp)
+}
+
+// NumberFormat instances are cached by (frac) so we build each locale+precision
+// combo once per dashboard view rather than once per cell.
+const fmtCache = new Map<number, Intl.NumberFormat>()
+
+// formatNumber renders a numeric cell with the viewer's locale (so the commas
+// follow the browser — Indian grouping on an en-IN browser) and, for decimals,
+// exactly `frac` fraction digits so decimal points line up down a column.
+// A value that can't be parsed as a number (e.g. a money string like
+// "$12,345.67") passes through unchanged rather than mis-formatting.
+function formatNumber(cell: unknown, frac: number): string {
+	const n = Number(cell)
+	if (!Number.isFinite(n)) return String(cell)
+	let fmt = fmtCache.get(frac)
+	if (!fmt) {
+		fmt = new Intl.NumberFormat(undefined, {
+			minimumFractionDigits: frac,
+			maximumFractionDigits: frac,
+		})
+		fmtCache.set(frac, fmt)
+	}
+	return fmt.format(n)
 }
 
 function pad(n: number): string {

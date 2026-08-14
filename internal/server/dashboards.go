@@ -265,7 +265,10 @@ const maxDashboardRows = 100
 // Postgres type OID. It ignores precision/size and buckets types by how the
 // client should render them:
 //
-//   - "number": right-aligned, tabular digits;
+//   - "number": an integer — right-aligned, tabular digits, grouped per the
+//     browser locale;
+//   - "decimal": a fractional numeric (float/numeric/money) — right-aligned,
+//     grouped per locale, decimals padded so they line up across a column;
 //   - "timestamp": a true instant (timestamptz/timetz) — shown in the
 //     viewer's local timezone;
 //   - "naive": a time-of-day / time-without-zone (timestamp, time) — not an
@@ -277,9 +280,10 @@ func columnType(oid uint32) string {
 	switch oid {
 	case pgBoolOID:
 		return "bool"
-	case pgInt8OID, pgInt2OID, pgInt4OID, pgOIDOID, pgFloat4OID,
-		pgFloat8OID, pgMoneyOID, pgNumericOID:
+	case pgInt8OID, pgInt2OID, pgInt4OID, pgOIDOID:
 		return "number"
+	case pgFloat4OID, pgFloat8OID, pgMoneyOID, pgNumericOID:
+		return "decimal"
 	case pgDateOID:
 		return "date"
 	case pgTimestamp, pgTimeOID:
