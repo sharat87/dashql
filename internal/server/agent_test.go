@@ -80,7 +80,55 @@ func insertTestDashboard(t *testing.T, s *Server, dbID int64) int64 {
 	return id
 }
 
-// --- POST /api/agent/chat validation ---------------------------------------
+// --- ephemeral context append -----------------------------------------------
+
+// TestAppendEphemeralContext verifies the snapshot is appended to the last
+// message (whether it's a user message or a mid-turn tool result) on a copy,
+// so neither the caller's slice nor the stored transcript is ever mutated.
+func TestAppendEphemeralContext(t *testing.T) {
+	suffix := "\n\n# DATABASE SCHEMA\n..."
+	userMsg := ChatMessage{Role: "user", Content: ptr("make a level param")}
+	assistantMsg := ChatMessage{
+		Role:      "assistant",
+		Content:   ptr("ok"),
+		ToolCalls: []ChatToolCall{{ID: "call_1", Type: "function", Function: ChatFunction{Name: "set_title", Arguments: `{"title":"X"}`}}},
+	}
+	toolMsg := ChatMessage{Role: "tool", ToolCallID: "call_1", Name: "set_title", Content: ptr("ok")}
+
+	// Last message is a user message.
+	got := appendEphemeralContext([]ChatMessage{userMsg}, suffix)
+	if len(got) != 1 || got[0].Content == nil || *got[0].Content != "make a level param"+suffix {
+		t.Fatalf("user-append wrong: %#v", got)
+	}
+	if *userMsg.Content != "make a level param" {
+		t.Fatalf("input user message was mutated: %q", *userMsg.Content)
+	}
+
+	// Last message is a mid-turn tool result (the common continuation case).
+	turn := []ChatMessage{userMsg, assistantMsg, toolMsg}
+	got = appendEphemeralContext(turn, suffix)
+	if len(got) != 3 {
+		t.Fatalf("length = %d, want 3", len(got))
+	}
+	if got[2].Role != "tool" || *got[2].Content != "ok"+suffix {
+		t.Fatalf("tool-append wrong: %#v", got[2])
+	}
+	// The user and assistant messages are untouched copies.
+	if *got[0].Content != "make a level param" || got[1].ToolCalls[0].ID != "call_1" {
+		t.Fatalf("earlier messages were altered: %#v", got[:2])
+	}
+	// The original slice is untouched.
+	if *toolMsg.Content != "ok" {
+		t.Fatalf("input tool message was mutated: %q", *toolMsg.Content)
+	}
+
+	// Empty transcript is returned as-is.
+	if empty := appendEphemeralContext([]ChatMessage{}, suffix); len(empty) != 0 {
+		t.Fatalf("empty should stay empty, got %d", len(empty))
+	}
+}
+
+func ptr(s string) *string { return &s }
 
 func TestAgentChatValidation(t *testing.T) {
 	s := newTestAgentServer(t)

@@ -111,13 +111,16 @@ type agentChatRequest struct {
 	Form     *agentForm    `json:"form"`
 }
 
-// --- system prompt ---------------------------------------------------------
+// --- prompt & ephemeral context ---------------------------------------------
 
-// buildSystemPrompt assembles the system message from the current form state.
-// When a database is selected it fetches the full schema DDL; if that fails it
-// says so inline rather than failing the request — the model can still answer
-// general questions, it just must not invent tables it can't see.
-func (s *Server) buildSystemPrompt(ctx context.Context, form agentForm) string {
+// systemPrompt is the static system message: identity, the standing rules, and
+// tool guidance. It is constant across every request and every turn — nothing
+// here is stateful. State that changes (the live form, the target schema) is
+// NOT in this message; it is appended to the last message of the transcript via
+// ephemeralContext (below), built fresh from each request's form. Keeping it
+// out of the system message (and out of the stored transcript) means the model
+// never sees stale schema/form state riding an old message.
+func systemPrompt() string {
 	var b strings.Builder
 
 	b.WriteString("You are an assistant embedded in the dashql dashboard editor. ")
@@ -131,20 +134,30 @@ func (s *Server) buildSystemPrompt(ctx context.Context, form agentForm) string {
 	b.WriteString("the SQL's placeholders, and the UI re-derives them after any SQL change.\n")
 	b.WriteString("- Write standard Postgres.\n\n")
 
-	b.WriteString("CURRENT FORM STATE (JSON)\n")
-	state := map[string]any{
-		"title":       form.Title,
-		"description": form.Description,
-		"sql":         form.SQL,
-		"params":      form.Params,
-	}
-	if bs, err := json.Marshal(state); err == nil {
-		b.Write(bs)
-	}
-	b.WriteString("\n\n")
+	b.WriteString("TOOL GUIDANCE\n")
+	b.WriteString("- Prefer replace_in_sql for small, targeted edits: its `old` argument must be an exact substring ")
+	b.WriteString("of the current SQL that occurs exactly once.\n")
+	b.WriteString("- Use set_sql for full rewrites or brand-new queries.\n")
+	b.WriteString("- After any SQL change, params are re-derived automatically from the placeholders.\n")
+	b.WriteString("- Use set_param to set a param's type/required/default after introducing placeholders.\n")
+	b.WriteString("- You cannot change the database — only the user picks it. Never invent tables or columns ")
+	b.WriteString("that aren't in the schema.\n")
 
+	return b.String()
+}
+
+// ephemeralContext renders the volatile part of the context — the current form
+// state and, when a database is selected, the target schema's DDL. It is
+// appended to the tail of the transcript at request time on a copy and is never
+// persisted to llm_messages, so it reflects the live form on every request
+// (including mid-turn tool continuations) without ever being replayed from
+// stale history.
+func (s *Server) ephemeralContext(ctx context.Context, form agentForm) string {
+	var b strings.Builder
+
+	b.WriteString("\n\n# DATABASE SCHEMA\n")
 	if form.DatabaseID > 0 {
-		b.WriteString("SCHEMA (target database " + fmt.Sprintf("%d", form.DatabaseID) + " DDL)\n")
+		b.WriteString("(target database " + fmt.Sprintf("%d", form.DatabaseID) + " DDL)\n")
 		tables, err := s.fetchSchemaDDL(ctx, form.DatabaseID)
 		if err != nil {
 			b.WriteString("Schema lookup failed: " + err.Error() + "\n")
@@ -156,22 +169,51 @@ func (s *Server) buildSystemPrompt(ctx context.Context, form agentForm) string {
 				b.WriteString("\n\n")
 			}
 		}
-		b.WriteString("Base your SQL only on the tables above.\n\n")
+		b.WriteString("Base your SQL only on the tables above.")
 	} else {
-		b.WriteString("The user has not selected a database, so you don't have schema information. ")
-		b.WriteString("Ask the user about this if needed — you can't write SQL unless you have schema information.\n\n")
+		b.WriteString("(no database selected — you don't have schema information. ")
+		b.WriteString("Ask the user about this if needed; you can't write SQL without it.)")
 	}
 
-	b.WriteString("TOOL GUIDANCE\n")
-	b.WriteString("- Prefer replace_in_sql for small, targeted edits: its `old` argument must be an exact substring ")
-	b.WriteString("of the current SQL that occurs exactly once.\n")
-	b.WriteString("- Use set_sql for full rewrites or brand-new queries.\n")
-	b.WriteString("- After any SQL change, params are re-derived automatically from the placeholders.\n")
-	b.WriteString("- Use set_param to set a param's type/required/default after introducing placeholders.\n")
-	b.WriteString("- You cannot change the database — only the user picks it. Never invent tables or columns ")
-	b.WriteString("that aren't in the schema.\n")
+	b.WriteString("\n\n# CURRENT DASHBOARD\n")
+	b.WriteString("The current state of the form fields. Effects of any tool calls earlier in this turn are already applied.\n")
+	state := map[string]any{
+		"title":       form.Title,
+		"description": form.Description,
+		"sql":         form.SQL,
+		"params":      form.Params,
+	}
+	if bs, err := json.Marshal(state); err == nil {
+		b.Write(bs)
+	}
 
 	return b.String()
+}
+
+// appendEphemeralContext returns a copy of the transcript with the ephemeral
+// context appended to its last message. Only the last message carries the
+// snapshot, and the append is done on a copy — the caller's slice and the
+// stored transcript are untouched, so the injected state never accumulates or
+// persists. The injected suffix describes the current form on every request.
+func appendEphemeralContext(messages []ChatMessage, suffix string) []ChatMessage {
+	if len(messages) == 0 {
+		return messages
+	}
+	out := make([]ChatMessage, len(messages))
+	copy(out, messages)
+	last := len(out) - 1
+
+	// Users and tool results both carry plain text content; append to either.
+	switch out[last].Role {
+	case "user", "tool":
+		if out[last].Content == nil {
+			cp := ""
+			out[last].Content = &cp
+		}
+		joined := *out[last].Content + suffix
+		out[last].Content = &joined
+	}
+	return out
 }
 
 // fetchSchemaDDL reuses the existing schema dump (connectDatabase +
@@ -288,9 +330,10 @@ type deepInfraResponse struct {
 }
 
 // agentChat handles POST /api/agent/chat — a stateless proxy. It validates the
-// transcript, prepends the freshly-built system prompt, calls DeepInfra with
-// the tool definitions, and returns the assistant message as-is. Validation
-// failures are returned as 400 before any upstream call.
+// transcript, builds a static system prompt, appends the ephemeral context
+// (live form + schema) to the last message, calls DeepInfra with the tool
+// definitions, and returns the assistant message as-is. Validation failures are
+// returned as 400 before any upstream call.
 func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
@@ -321,11 +364,17 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prompt := s.buildSystemPrompt(r.Context(), *req.Form)
+	// Static system message: identity, rules, tool guidance. The volatile part
+	// of the context (live form + schema) is appended to the last message on a
+	// copy below, so the model always sees current state without it ever being
+	// persisted to the transcript.
+	prompt := systemPrompt()
 	system := ChatMessage{Role: "system", Content: &prompt}
-	messages := make([]ChatMessage, 0, len(req.Messages)+1)
+	withSnapshot := appendEphemeralContext(req.Messages, s.ephemeralContext(r.Context(), *req.Form))
+
+	messages := make([]ChatMessage, 0, len(withSnapshot)+1)
 	messages = append(messages, system)
-	messages = append(messages, req.Messages...)
+	messages = append(messages, withSnapshot...)
 
 	body := deepInfraRequest{
 		Model:      deepInfraModel,
