@@ -147,4 +147,20 @@ func TestValidateDashboardSpec(t *testing.T) {
 			t.Errorf("%s: expected validation error, got none", name)
 		}
 	}
+
+	// A dashboard must never get to run a write: reject a write verb even
+	// though the SQL would otherwise validate. (The guaranteed enforcement is
+	// the read-only transaction at run time — see runDashboard.)
+	writes := []string{
+		"INSERT INTO t (x) VALUES (1)",
+		"update t set x = 2",
+		"DELETE FROM t",
+		"  insert into t (x) values (1)",
+	}
+	for _, sql := range writes {
+		d := &Dashboard{Title: "T", SQL: sql, DatabaseID: &dbID}
+		if err := validateDashboardSpec(d); err == nil {
+			t.Errorf("validateDashboardSpec(%q) should reject a write, got nil", sql)
+		}
+	}
 }

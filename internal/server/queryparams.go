@@ -85,9 +85,19 @@ func validateApiSpec(a *Api) error {
 
 // validateDashboardSpec validates the request shape for create/update of a
 // dashboard before touching the DB. It returns a cleaned spec or a validation
-// error. Dashboards have no `name`; their SQL is typically a SELECT.
+// error. Dashboards have no `name`; their SQL must not be a write — the true
+// guarantee that a dashboard can never mutate or lock rows is the read-only
+// transaction it always runs in, which refuses any write/row-locking statement
+// (including a data-modifying CTE or `SELECT ... FOR UPDATE`) with a clear
+// runtime error even if one slips past this first-keyword check.
 func validateDashboardSpec(d *Dashboard) error {
-	return validateBoundSQL(d.Title, d.SQL, d.DatabaseID, d.Params)
+	if err := validateBoundSQL(d.Title, d.SQL, d.DatabaseID, d.Params); err != nil {
+		return err
+	}
+	if isWriteStatement(d.SQL) {
+		return fmt.Errorf("dashboard SQL must not write to the database (SELECT only)")
+	}
+	return nil
 }
 
 // validateBoundSQL validates the parts dashboards and APIs share: a non-empty

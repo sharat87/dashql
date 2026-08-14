@@ -290,12 +290,13 @@ func columnType(oid uint32) string {
 // runDashboard handles POST /api/dashboards/{id}/run — executes the dashboard's
 // SELECT against its configured database with the supplied bind params.
 func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	id, ok := pathID(r.URL.Path, "/api/dashboards/")
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	d, err := s.fetchDashboard(r.Context(), id)
+	d, err := s.fetchDashboard(ctx, id)
 	if err != nil {
 		handleQueryErr(w, err)
 		return
@@ -320,20 +321,35 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"this dashboard has no database; edit it to choose one"}`, http.StatusBadRequest)
 		return
 	}
-	conn, err := s.connectDatabase(r.Context(), *d.DatabaseID)
+	conn, err := s.connectDatabase(ctx, *d.DatabaseID)
 	if err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	defer conn.Close(r.Context())
+	defer conn.Close(ctx)
 
 	sql, args := buildBoundSQL(d.SQL, binds, orderOf(d.Params))
-	rows, err := conn.Query(r.Context(), sql, args...)
+	// Run the query in a read-only transaction so a dashboard can never write
+	// to or lock rows on the target database — even if a saved SQL body slips
+	// past the validation-time guardrail (a data-modifying CTE, a
+	// side-effecting function, `SELECT ... FOR UPDATE`, …). Postgres refuses
+	// any non-read-only operation in this mode.
+	bg, err := conn.BeginTx(ctx, pgx.TxOptions{
+		AccessMode: pgx.ReadOnly,
+		IsoLevel:   pgx.RepeatableRead,
+	})
 	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	rows, err := bg.Query(ctx, sql, args...)
+	if err != nil {
+		_ = bg.Rollback(ctx)
 		writeRunErr(w, err)
 		return
 	}
 	defer rows.Close()
+	defer bg.Rollback(ctx) // no-op after a successful Commit; safety net otherwise
 
 	cols := rows.FieldDescriptions()
 	columnNames := make([]string, len(cols))
@@ -359,6 +375,10 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := rows.Err(); err != nil {
 		writeRunErr(w, err)
+		return
+	}
+	if err := bg.Commit(ctx); err != nil {
+		writeErr(w, err)
 		return
 	}
 
