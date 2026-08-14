@@ -130,3 +130,11 @@ body
     flex: 0 0 var(--bs-border-width)
     width: var(--bs-border-width)
     margin: 0
+
+// Bootstrap has min-vw-100 / min-vh-100 but no min-height: 0 utility, yet
+// flex children that should scroll (overflow-y: auto) need it to shrink below
+// their content height — otherwise a long thread blows the pane out and pushes
+// the composer off-screen (see the Agent chat tab in DashboardForm). Defining
+// it here keeps the Agent chat layout on Bootstrap's `min-h-0` convention.
+.min-h-0
+  min-height: 0

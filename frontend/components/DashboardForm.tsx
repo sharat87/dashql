@@ -1,17 +1,23 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type {
+	ChatMessage,
+	ChatToolCall,
 	Dashboard,
 	Database,
 	Param,
 	ParamType,
 	SchemaTable,
 } from "../types"
+import { AgentChat } from "./AgentChat"
 import {
+	agentChat,
 	createDashboard,
 	deleteDashboard,
 	getDashboard,
+	getDashboardChat,
 	getSchema,
 	listDatabases,
+	saveDashboardChat,
 	updateDashboard,
 	verifyDashboard,
 } from "./lib/api"
@@ -61,6 +67,108 @@ function detailRoute(id: number, title: string): string {
 	return `/d/${id}/${titleSlug(title)}`
 }
 
+// The agent's workspace: a mutable copy of the dashboard form the chat tools
+// edit before the result is committed to Preact state.
+interface AgentForm {
+	title: string
+	description: string
+	sql: string
+	params: Param[]
+	databaseId: number | ""
+}
+
+function isParamType(v: unknown): v is ParamType {
+	return v === "text" || v === "number" || v === "bool" || v === "date"
+}
+
+// executeTool applies a single tool call to a local AgentForm and returns a
+// one-line result string ("ok" or "error: ...") for the tool-role message. It
+// mutates `form` in place — the caller commits the final copy to state.
+function executeTool(form: AgentForm, call: ChatToolCall): { content: string } {
+	let args: Record<string, unknown>
+	try {
+		args = JSON.parse(call.function.arguments) as Record<string, unknown>
+	} catch {
+		return { content: "error: invalid arguments" }
+	}
+
+	switch (call.function.name) {
+		case "set_title":
+			if (typeof args.title === "string") {
+				form.title = args.title
+				return { content: "ok" }
+			}
+			return { content: "error: missing title" }
+
+		case "set_description":
+			if (typeof args.description === "string") {
+				form.description = args.description
+				return { content: "ok" }
+			}
+			return { content: "error: missing description" }
+
+		case "set_sql":
+			if (typeof args.sql === "string") {
+				form.sql = args.sql
+				form.params = mergeParams(form.sql, form.params)
+				return { content: "ok" }
+			}
+			return { content: "error: missing sql" }
+
+		case "replace_in_sql": {
+			if (typeof args.old !== "string" || typeof args.new !== "string") {
+				return { content: "error: missing old/new" }
+			}
+			let count = 0
+			let idx = -1
+			let from = 0
+			for (;;) {
+				const i = form.sql.indexOf(args.old, from)
+				if (i === -1) break
+				count++
+				idx = i
+				from = i + 1
+			}
+			if (count === 0) return { content: "error: old not found" }
+			if (count > 1) return { content: "error: old appears more than once" }
+			form.sql =
+				form.sql.slice(0, idx) +
+				args.new +
+				form.sql.slice(idx + args.old.length)
+			form.params = mergeParams(form.sql, form.params)
+			return { content: "ok" }
+		}
+
+		case "set_param": {
+			if (typeof args.name !== "string") {
+				return { content: "error: missing name" }
+			}
+			const p = form.params.find((x) => x.name === args.name)
+			if (!p) return { content: `error: no param named $${args.name}` }
+			if (args.type !== undefined) {
+				if (!isParamType(args.type)) return { content: "error: invalid type" }
+				p.type = args.type
+			}
+			if (args.required !== undefined) {
+				if (typeof args.required !== "boolean") {
+					return { content: "error: invalid required" }
+				}
+				p.required = args.required
+			}
+			if (args.default !== undefined) {
+				if (typeof args.default !== "string") {
+					return { content: "error: invalid default" }
+				}
+				p.default = args.default
+			}
+			return { content: "ok" }
+		}
+
+		default:
+			return { content: "error: unknown tool" }
+	}
+}
+
 interface DashboardFormProps {
 	mode: "create" | "edit"
 	// The id of the dashboard being edited. Only present for edit mode.
@@ -98,6 +206,19 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	const [schemaLoading, setSchemaLoading] = useState(false)
 	const [schemaError, setSchemaError] = useState("")
 
+	// Agent chat tab: the transcript, whether a request is in flight, and any
+	// surfaced error. The chat UI lives in AgentChat; the transcript and the
+	// send/tool loop live here so they survive tab switches. In edit mode the
+	// transcript is loaded from and saved to the server; in create mode it just
+	// lives in state until the dashboard is created.
+	const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
+	const [chatSending, setChatSending] = useState(false)
+	const [chatError, setChatError] = useState("")
+	// Which tab of the right-hand pane is showing. Both tab bodies stay mounted
+	// and are toggled with d-none so scroll position and composer text survive
+	// switching.
+	const [activeTab, setActiveTab] = useState<"schema" | "agent">("schema")
+
 	// The first focusable input once the form is ready (not while loading).
 	const firstFieldRef = useRef<HTMLInputElement>(null)
 
@@ -127,18 +248,22 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		}
 	}, [])
 
-	// Load the existing dashboard when editing.
+	// Load the existing dashboard (and its Agent chat transcript) when editing.
+	// Both must resolve before the loading gate is lifted; a failed chat load
+	// surfaces through the same error state as any other load failure. In
+	// create mode there is no chat to load — it lives in state for now.
 	useEffect(() => {
 		if (mode !== "edit" || !editId) return
 		let cancelled = false
-		getDashboard(editId)
-			.then((d: Dashboard) => {
+		Promise.all([getDashboard(editId), getDashboardChat(editId)])
+			.then(([d, msgs]) => {
 				if (cancelled) return
 				setTitle(d.title)
 				setDescription(d.description)
 				setSql(d.sql ?? "")
 				setParams(d.params ?? [])
 				setDatabaseId(d.databaseId ?? "")
+				setChatMessages(msgs)
 				setLoading(false)
 			})
 			.catch((err: unknown) => {
@@ -194,6 +319,102 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		)
 	}
 
+	// sendChat runs one user turn: append the user message, then loop until the
+	// assistant stops calling tools (or a cap is hit), applying each tool call
+	// against a local copy of the form so the transcript stays correct for the
+	// backend to replay.
+	async function sendChat(userText: string) {
+		const text = userText.trim()
+		if (!text || chatSending) return
+		setChatError("")
+		const userMsg: ChatMessage = { role: "user", content: text }
+		let transcript: ChatMessage[] = [...chatMessages, userMsg]
+		setChatMessages(transcript)
+		setChatSending(true)
+
+		try {
+			// A mutable local copy of the form the tools edit. Params are cloned
+			// per-param so mutating a tool target never touches a shared state
+			// object. The loop reads this fresh each agentChat call.
+			let form: AgentForm = {
+				title,
+				description,
+				sql,
+				params: params.map((p) => ({ ...p })),
+				databaseId,
+			}
+
+			let stopped = false
+			for (let i = 0; i < 8 && !stopped; i++) {
+				const assistant = await agentChat({
+					messages: transcript,
+					form: {
+						title: form.title,
+						description: form.description,
+						sql: form.sql,
+						params: form.params,
+						databaseId: form.databaseId,
+					},
+				})
+				transcript = [...transcript, assistant]
+				setChatMessages(transcript)
+
+				// The backend always answers with an assistant message; if that
+				// ever isn't the case, there are no tool calls this turn.
+				const calls =
+					assistant.role === "assistant" ? (assistant.tool_calls ?? []) : []
+				if (calls.length === 0) {
+					stopped = true
+					break
+				}
+
+				// Execute tool calls sequentially against the local copy.
+				for (const call of calls) {
+					const result = executeTool(form, call)
+					transcript = [
+						...transcript,
+						{
+							role: "tool",
+							tool_call_id: call.id,
+							name: call.function.name,
+							content: result.content,
+						},
+					]
+					setChatMessages(transcript)
+				}
+
+				// Apply the final local copy to the form in one go.
+				setTitle(form.title)
+				setDescription(form.description)
+				setSql(form.sql)
+				setParams(form.params)
+				setDatabaseId(form.databaseId)
+			}
+
+			if (!stopped) {
+				setChatError("agent stopped after too many steps")
+			}
+
+			// In edit mode, persist the whole transcript after the turn ends.
+			// A failed save is surfaced as an inline chat error, never thrown.
+			if (mode === "edit" && editId) {
+				try {
+					await saveDashboardChat(editId, transcript)
+				} catch (err) {
+					setChatError(
+						err instanceof Error ? err.message : "Failed to save chat",
+					)
+				}
+			}
+		} catch (err) {
+			// An agentChat request failed: surface inline and keep the transcript
+			// as-is (the user message stays).
+			setChatError(err instanceof Error ? err.message : "Agent request failed")
+		} finally {
+			setChatSending(false)
+		}
+	}
+
 	async function handleVerify() {
 		setError("")
 		setVerifyOutcome(null)
@@ -243,6 +464,15 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		try {
 			if (mode === "create") {
 				const res = await createDashboard(spec)
+				// Persist any Agent chat transcript before leaving. A failure
+				// here must NOT block navigation — log and move on.
+				if (chatMessages.length > 0) {
+					try {
+						await saveDashboardChat(String(res.dashboard.id), chatMessages)
+					} catch (err) {
+						console.error("Failed to save agent chat", err)
+					}
+				}
 				window.location.assign(
 					detailRoute(res.dashboard.id, res.dashboard.title),
 				)
@@ -524,8 +754,32 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 				<div class="query-form-divider" aria-hidden="true" />
 
 				{/* Right: schema of the selected database. */}
-				<div class="query-form-pane">
-					<div class="container py-4">
+				{/* Right: schema of the selected database, plus the Agent chat.
+							The pane is a flex column so the active tab fills it: only the
+							tab content scrolls, the tabs themselves stay put. Both tab
+							bodies stay mounted (toggled with d-none) so scroll position
+							and composer text survive switching. */}
+				<div class="query-form-pane d-flex flex-column">
+					<nav class="nav nav-tabs flex-shrink-0" aria-label="Detail tabs">
+						<button
+							type="button"
+							class={`nav-link${activeTab === "schema" ? " active" : ""}`}
+							onClick={() => setActiveTab("schema")}
+						>
+							Schema
+						</button>
+						<button
+							type="button"
+							class={`nav-link${activeTab === "agent" ? " active" : ""}`}
+							onClick={() => setActiveTab("agent")}
+						>
+							Agent
+						</button>
+					</nav>
+
+					<div
+						class={`container py-4 flex-grow-1 min-h-0${activeTab === "schema" ? "" : " d-none"}`}
+					>
 						<h2 class="h5 mb-3">Schema</h2>
 						{!databaseId && (
 							<div class="text-body-secondary small">
@@ -572,6 +826,17 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 									))}
 								</div>
 							)}
+					</div>
+
+					<div
+						class={`d-flex flex-column flex-grow-1 min-h-0${activeTab === "agent" ? "" : " d-none"}`}
+					>
+						<AgentChat
+							messages={chatMessages}
+							sending={chatSending}
+							error={chatError}
+							onSend={sendChat}
+						/>
 					</div>
 				</div>
 			</div>

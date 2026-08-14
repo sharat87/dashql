@@ -78,6 +78,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/dashboards":
 		s.routeDashboards(w, r)
 
+	case r.URL.Path == "/api/agent/chat":
+		s.agentChat(w, r)
+
 	case r.URL.Path == "/api/dashboards/verify":
 		// Pre-save check: run a dashboard's SQL against its database without
 		// reading any rows, so the form can fail loud before the dashboard

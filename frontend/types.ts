@@ -85,3 +85,25 @@ export interface SchemaTable {
 	name: string
 	ddl: string
 }
+
+// Chat messages for the Agent tab of the dashboard form. These mirror
+// internal/server/agent.go — keep them in sync with the authoritative source.
+// An assistant tool_call carries its `arguments` as a JSON string: the caller
+// JSON.parses it before executing the tool.
+export interface ChatToolCall {
+	id: string
+	type: "function"
+	function: {
+		name: string
+		arguments: string
+	}
+}
+
+export type ChatMessage =
+	| { role: "user"; content: string }
+	| {
+			role: "assistant"
+			content: string | null
+			tool_calls?: ChatToolCall[]
+	  }
+	| { role: "tool"; tool_call_id: string; name?: string; content: string }

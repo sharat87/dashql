@@ -9,6 +9,7 @@
 
 import type {
 	Api,
+	ChatMessage,
 	Dashboard,
 	Database,
 	Param,
@@ -182,6 +183,63 @@ export function verifyDashboard(input: {
 		method: "POST",
 		body: input,
 	}).then(() => undefined)
+}
+
+// --- agent chat ------------------------------------------------------------
+
+// The Agent tab's view of the current form, sent to the backend alongside a
+// chat transcript so the LLM always has the latest field values in context.
+export interface AgentChatForm {
+	title: string
+	description: string
+	sql: string
+	params: Param[]
+	databaseId: number | ""
+}
+
+// AgentChat runs one turn of the Agent conversation: the backend appends an
+// assistant message (possibly with tool_calls) to the given transcript and
+// returns it. When databaseId is "" we send 0 — an empty database is not valid
+// here, and 0 is the backend's sentinel for "no database".
+export async function agentChat(body: {
+	messages: ChatMessage[]
+	form: AgentChatForm
+}): Promise<ChatMessage> {
+	const d = await request<{ message: ChatMessage }>("/api/agent/chat", {
+		method: "POST",
+		body: {
+			messages: body.messages,
+			form: {
+				title: body.form.title,
+				description: body.form.description,
+				sql: body.form.sql,
+				params: body.form.params,
+				databaseId: body.form.databaseId === "" ? 0 : body.form.databaseId,
+			},
+		},
+	})
+	return d.message
+}
+
+// getDashboardChat loads a dashboard's saved Agent chat transcript.
+export async function getDashboardChat(
+	id: number | string,
+): Promise<ChatMessage[]> {
+	const d = await request<{ messages: ChatMessage[] }>(
+		`/api/dashboards/${id}/chat`,
+	)
+	return d.messages
+}
+
+// saveDashboardChat persists a dashboard's Agent chat transcript.
+export async function saveDashboardChat(
+	id: number | string,
+	messages: ChatMessage[],
+): Promise<void> {
+	await request<{ ok: true }>(`/api/dashboards/${id}/chat`, {
+		method: "PUT",
+		body: { messages },
+	})
 }
 
 // --- APIs ------------------------------------------------------------------
