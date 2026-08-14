@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -19,6 +23,11 @@ const (
 	// agentChatTimeout bounds a single upstream LLM call. Chat can take a
 	// while, but it must not hang the request forever.
 	agentChatTimeout = 120 * time.Second
+
+	// agentMaxToolCalls caps how many LLM turns one /api/agent/chat request may
+	// run before we give up. Each iteration is one upstream call plus its tool
+	// executions; a runaway model must not spin forever on a single request.
+	agentMaxToolCalls = 8
 )
 
 // ChatMessage is one OpenAI-format message in a dashboard chat transcript. The
@@ -92,9 +101,10 @@ type agentParam struct {
 }
 
 // agentForm is the client's live dashboard-edit form state, sent on every
-// request. databaseId is omitted/0 when no database is selected. The server is
-// stateless: it holds no draft, only the transcript column; every request
-// re-sends the full form + transcript.
+// agentForm is the dashboard-edit form state. The client sends the full form
+// with every request; the server runs the tool loop against a server-side copy
+// and returns the resulting form. It is stateless across requests — nothing is
+// held between them. databaseId is 0 when no database is selected.
 type agentForm struct {
 	Title       string       `json:"title,omitempty"`
 	Description string       `json:"description,omitempty"`
@@ -139,6 +149,9 @@ func systemPrompt() string {
 	b.WriteString("of the current SQL that occurs exactly once.\n")
 	b.WriteString("- Use set_sql for full rewrites or brand-new queries.\n")
 	b.WriteString("- After any SQL change, params are re-derived automatically from the placeholders.\n")
+	b.WriteString("- Every SQL change (set_sql, replace_in_sql) is verified against the selected database before it is ")
+	b.WriteString("applied. On failure the edit is NOT applied and the tool reports the verification error — fix the SQL ")
+	b.WriteString("and retry. SQL edits also require a database to be selected; pick a database or ask the user to.\n")
 	b.WriteString("- Use set_param to set a param's type/required/default after introducing placeholders.\n")
 	b.WriteString("- You cannot change the database — only the user picks it. Never invent tables or columns ")
 	b.WriteString("that aren't in the schema.\n")
@@ -236,10 +249,10 @@ func (s *Server) fetchSchemaDDL(ctx context.Context, id int64) ([]schemaTable, e
 	return renderSchema(tables), nil
 }
 
-// --- tools (server-defined, executed client-side) --------------------------
+// --- tools (server-defined, executed server-side) --------------------------
 
 // chatTool is an OpenAI-format function tool declaration sent to the LLM. The
-// client actually executes these against the live form draft.
+// server executes these against its working copy of the form on every turn.
 type chatTool struct {
 	Type     string       `json:"type"`
 	Function chatToolFunc `json:"function"`
@@ -299,10 +312,210 @@ func agentTools() []chatTool {
 			Type: "function",
 			Function: chatToolFunc{
 				Name:        "set_param",
-				Description: "Update metadata (type/required/default) of an existing param — a $placeholder currently present in the SQL. Unknown names fail client-side.",
+				Description: "Update metadata (type/required/default) of an existing param — a $placeholder currently present in the SQL. Unknown names fail.",
 				Parameters:  rawJSON(`{"type":"object","properties":` + paramProps + `,"required":["name"]}`),
 			},
 		},
+	}
+}
+
+// --- tool execution (server-side) ------------------------------------------
+
+// agentParamByName preserves existing param metadata when a SQL change
+// re-derives the placeholder set: params survive by name, new placeholders
+// start as optional text params, and placeholders that disappear are dropped.
+// The returned set is always exactly the placeholder set. This mirrors the
+// client's old mergeParams so server-side execution produces identical results.
+func parseAgentParamNames(sql string) []string {
+	var names []string
+	seen := map[string]bool{}
+	re := regexp.MustCompile(`\$([A-Za-z_][A-Za-z0-9_]*)`)
+	for _, m := range re.FindAllStringSubmatch(sql, -1) {
+		name := m[1]
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func mergeAgentParams(sql string, existing []agentParam) []agentParam {
+	byName := map[string]agentParam{}
+	for _, p := range existing {
+		byName[p.Name] = p
+	}
+	names := parseAgentParamNames(sql)
+	out := make([]agentParam, 0, len(names))
+	for _, name := range names {
+		if prev, ok := byName[name]; ok {
+			out = append(out, prev)
+		} else {
+			out = append(out, agentParam{Name: name, Type: "text"})
+		}
+	}
+	return out
+}
+
+// userQueryError turns an error from executing a user's SQL into the message
+// to surface back to the model. A Postgres error is the query's own fault — a
+// missing table, a bad column, a typo — so its message is surfaced verbatim.
+func userQueryError(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Message
+	}
+	return err.Error()
+}
+
+// verifyFormSQL runs a would-be SQL body against a database in a read-only
+// transaction (never reading any rows) and returns a user-facing error string,
+// "" on success. Params are bound loose with their declared defaults, mirroring
+// how the form verifies before save. Used by the SQL-editing tools to confirm
+// a query runs before it is applied.
+func (s *Server) verifyFormSQL(ctx context.Context, databaseID int64, sql string, params []agentParam) string {
+	binds := make([]BindParam, len(params))
+	values := map[string]any{}
+	for i, p := range params {
+		binds[i] = BindParam{Name: p.Name, Type: p.Type, Required: p.Required, Default: p.Default}
+		if p.Default != "" {
+			values[p.Name] = p.Default
+		}
+	}
+	if err := s.verifySQL(ctx, databaseID, sql, binds, values); err != nil {
+		return userQueryError(err)
+	}
+	return ""
+}
+
+// executeTool applies a single assistant tool call to a server-side working
+// copy of the form and returns the one-line result ("ok" or "error: ...") that
+// becomes the tool-role message content. It mutates form in place; the caller
+// commits the final copy back to the response. SQL-changing tools (set_sql,
+// replace_in_sql) verify the new SQL against the configured database before
+// applying: on failure (or with no database selected) the edit is NOT applied
+// and the verification error is returned so the model can correct and retry.
+func (s *Server) executeTool(ctx context.Context, form *agentForm, call ChatToolCall) string {
+	var args map[string]any
+	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
+		return "error: invalid arguments"
+	}
+	str := func(k string) (string, bool) {
+		v, ok := args[k].(string)
+		return v, ok
+	}
+
+	switch call.Function.Name {
+	case "set_title":
+		if v, ok := str("title"); ok {
+			form.Title = v
+			return "ok"
+		}
+		return "error: missing title"
+
+	case "set_description":
+		if v, ok := str("description"); ok {
+			form.Description = v
+			return "ok"
+		}
+		return "error: missing description"
+
+	case "set_sql":
+		newSQL, ok := str("sql")
+		if !ok {
+			return "error: missing sql"
+		}
+		newParams := mergeAgentParams(newSQL, form.Params)
+		if form.DatabaseID <= 0 {
+			return "error: no database selected, can't verify SQL"
+		}
+		if msg := s.verifyFormSQL(ctx, form.DatabaseID, newSQL, newParams); msg != "" {
+			return "error: verification failed: " + msg
+		}
+		form.SQL = newSQL
+		form.Params = newParams
+		return "ok"
+
+	case "replace_in_sql":
+		old, ok1 := str("old")
+		new, ok2 := str("new")
+		if !ok1 || !ok2 {
+			return "error: missing old/new"
+		}
+		idx := -1
+		count := 0
+		from := 0
+		for {
+			i := strings.Index(form.SQL[from:], old)
+			if i == -1 {
+				break
+			}
+			count++
+			idx = from + i
+			from = idx + 1
+			if count > 1 {
+				break
+			}
+		}
+		if count == 0 {
+			return "error: old not found"
+		}
+		if count > 1 {
+			return "error: old appears more than once"
+		}
+		newSQL := form.SQL[:idx] + new + form.SQL[idx+len(old):]
+		newParams := mergeAgentParams(newSQL, form.Params)
+		if form.DatabaseID <= 0 {
+			return "error: no database selected, can't verify SQL"
+		}
+		if msg := s.verifyFormSQL(ctx, form.DatabaseID, newSQL, newParams); msg != "" {
+			return "error: verification failed: " + msg
+		}
+		form.SQL = newSQL
+		form.Params = newParams
+		return "ok"
+
+	case "set_param":
+		name, ok := str("name")
+		if !ok {
+			return "error: missing name"
+		}
+		idx := -1
+		for i := range form.Params {
+			if form.Params[i].Name == name {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return "error: no param named $" + name
+		}
+		p := &form.Params[idx]
+		if v, present := args["type"]; present {
+			t, ok := v.(string)
+			if !ok || !paramTypes[t] {
+				return "error: invalid type"
+			}
+			p.Type = t
+		}
+		if v, present := args["required"]; present {
+			b, ok := v.(bool)
+			if !ok {
+				return "error: invalid required"
+			}
+			p.Required = b
+		}
+		if v, present := args["default"]; present {
+			d, ok := v.(string)
+			if !ok {
+				return "error: invalid default"
+			}
+			p.Default = d
+		}
+		return "ok"
+
+	default:
+		return "error: unknown tool"
 	}
 }
 
@@ -329,11 +542,74 @@ type deepInfraResponse struct {
 	} `json:"error"`
 }
 
-// agentChat handles POST /api/agent/chat — a stateless proxy. It validates the
-// transcript, builds a static system prompt, appends the ephemeral context
-// (live form + schema) to the last message, calls DeepInfra with the tool
-// definitions, and returns the assistant message as-is. Validation failures are
-// returned as 400 before any upstream call.
+// callDeepInfra runs one upstream LLM call: it prepends the static system
+// message, sends the given transcript (already carrying the ephemeral
+// context snapshot on its last message) with the tool definitions, and returns
+// the assistant message verbatim. The caller owns orchestration across calls.
+func (s *Server) callDeepInfra(ctx context.Context, apiKey string, messages []ChatMessage) (ChatMessage, error) {
+	prompt := systemPrompt()
+	system := ChatMessage{Role: "system", Content: &prompt}
+	msgs := make([]ChatMessage, 0, len(messages)+1)
+	msgs = append(msgs, system)
+	msgs = append(msgs, messages...)
+
+	body := deepInfraRequest{
+		Model:      deepInfraModel,
+		Messages:   msgs,
+		Tools:      agentTools(),
+		ToolChoice: "auto",
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return ChatMessage{}, err
+	}
+
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, deepInfraURL, bytes.NewReader(payload))
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	upReq.Header.Set("Content-Type", "application/json")
+	upReq.Header.Set("Authorization", "Bearer "+apiKey)
+
+	client := &http.Client{Timeout: agentChatTimeout}
+	resp, err := client.Do(upReq)
+	if err != nil {
+		return ChatMessage{}, fmt.Errorf("upstream request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return ChatMessage{}, fmt.Errorf("reading upstream response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		snippet := string(respBody)
+		if len(snippet) > 300 {
+			snippet = snippet[:300]
+		}
+		return ChatMessage{}, fmt.Errorf("upstream returned %d: %s", resp.StatusCode, snippet)
+	}
+
+	var dr deepInfraResponse
+	if err := json.Unmarshal(respBody, &dr); err != nil {
+		return ChatMessage{}, fmt.Errorf("parsing upstream response: %w", err)
+	}
+	if len(dr.Choices) == 0 {
+		return ChatMessage{}, errors.New("upstream returned no choices")
+	}
+	return dr.Choices[0].Message, nil
+}
+
+// agentChat handles POST /api/agent/chat — the server owns the whole tool loop.
+// It validates the transcript and form, then runs the agent loop against a
+// server-side working copy of the form: each iteration appends the ephemeral
+// context snapshot (live form + schema) to the last message, calls DeepInfra,
+// and executes any tool call server-side against the working copy. SQL-editing
+// tools verify the new SQL against the selected database before applying (see
+// executeTool). The turn ends when the model stops calling tools or the cap is
+// hit, and the complete transcript plus the resulting form are returned so the
+// client can commit them wholesale. Validation failures are 400 before any
+// upstream call.
 func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
@@ -364,70 +640,51 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Static system message: identity, rules, tool guidance. The volatile part
-	// of the context (live form + schema) is appended to the last message on a
-	// copy below, so the model always sees current state without it ever being
-	// persisted to the transcript.
-	prompt := systemPrompt()
-	system := ChatMessage{Role: "system", Content: &prompt}
-	withSnapshot := appendEphemeralContext(req.Messages, s.ephemeralContext(r.Context(), *req.Form))
-
-	messages := make([]ChatMessage, 0, len(withSnapshot)+1)
-	messages = append(messages, system)
-	messages = append(messages, withSnapshot...)
-
-	body := deepInfraRequest{
-		Model:      deepInfraModel,
-		Messages:   messages,
-		Tools:      agentTools(),
-		ToolChoice: "auto",
-	}
-	payload, err := json.Marshal(body)
-	if err != nil {
-		http.Error(w, jsonError(err), http.StatusInternalServerError)
-		return
+	// A server-owned working copy of the form the tools mutate. The client
+	// re-sends the full form every request; nothing is held between requests.
+	form := *req.Form
+	if form.Params == nil {
+		form.Params = []agentParam{}
 	}
 
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, deepInfraURL, bytes.NewReader(payload))
-	if err != nil {
-		http.Error(w, jsonError(err), http.StatusInternalServerError)
-		return
-	}
-	upReq.Header.Set("Content-Type", "application/json")
-	upReq.Header.Set("Authorization", "Bearer "+apiKey)
+	// transcript grows with each assistant + tool message; the client re-sends
+	// the full history each turn, so we start from it.
+	transcript := req.Messages
+	stopped := false
 
-	client := &http.Client{Timeout: agentChatTimeout}
-	resp, err := client.Do(upReq)
-	if err != nil {
-		http.Error(w, jsonError(fmt.Errorf("upstream request failed: %v", err)), http.StatusBadGateway)
-		return
-	}
-	defer resp.Body.Close()
+	for i := 0; i < agentMaxToolCalls; i++ {
+		// Fresh snapshot of the live form + schema on the last message, on a
+		// copy — never persisted, never replayed stale.
+		withSnapshot := appendEphemeralContext(transcript, s.ephemeralContext(r.Context(), form))
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		http.Error(w, jsonError(fmt.Errorf("reading upstream response: %v", err)), http.StatusBadGateway)
-		return
-	}
-	if resp.StatusCode != http.StatusOK {
-		snippet := string(respBody)
-		if len(snippet) > 300 {
-			snippet = snippet[:300]
+		assistant, err := s.callDeepInfra(r.Context(), apiKey, withSnapshot)
+		if err != nil {
+			http.Error(w, jsonError(err), http.StatusBadGateway)
+			return
 		}
-		http.Error(w, jsonError(fmt.Errorf("upstream returned %d: %s", resp.StatusCode, snippet)), http.StatusBadGateway)
-		return
+		transcript = append(transcript, assistant)
+
+		calls := assistant.ToolCalls
+		if len(calls) == 0 {
+			stopped = true
+			break
+		}
+		for _, call := range calls {
+			result := s.executeTool(r.Context(), &form, call)
+			transcript = append(transcript, ChatMessage{
+				Role:       "tool",
+				ToolCallID: call.ID,
+				Name:       call.Function.Name,
+				Content:    &result,
+			})
+		}
 	}
 
-	var dr deepInfraResponse
-	if err := json.Unmarshal(respBody, &dr); err != nil {
-		http.Error(w, jsonError(fmt.Errorf("parsing upstream response: %v", err)), http.StatusBadGateway)
-		return
-	}
-	if len(dr.Choices) == 0 {
-		http.Error(w, `{"error":"upstream returned no choices"}`, http.StatusBadGateway)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"message": dr.Choices[0].Message})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"messages": transcript,
+		"form":     form,
+		"stopped":  stopped,
+	})
 }
 
 // --- GET/PUT /api/dashboards/{id}/chat --------------------------------------

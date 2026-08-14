@@ -197,15 +197,25 @@ export interface AgentChatForm {
 	databaseId: number | ""
 }
 
-// AgentChat runs one turn of the Agent conversation: the backend appends an
-// assistant message (possibly with tool_calls) to the given transcript and
-// returns it. When databaseId is "" we send 0 — an empty database is not valid
-// here, and 0 is the backend's sentinel for "no database".
+// AgentChat runs one turn of the Agent conversation. The server owns the whole
+// tool loop: it executes every tool call against its own working copy of the
+// form (verifying SQL edits before applying) and returns the complete updated
+// transcript plus the resulting form, so the client just commits them. When
+// databaseId is "" we send 0 — an empty database is not valid here, and 0 is
+// the backend's sentinel for "no database".
+export interface AgentChatResult {
+	messages: ChatMessage[]
+	form: AgentChatForm
+	// stopped is true when the turn ended because the model stopped calling
+	// tools; false means the server hit its tool-call cap.
+	stopped: boolean
+}
+
 export async function agentChat(body: {
 	messages: ChatMessage[]
 	form: AgentChatForm
-}): Promise<ChatMessage> {
-	const d = await request<{ message: ChatMessage }>("/api/agent/chat", {
+}): Promise<AgentChatResult> {
+	return request<AgentChatResult>("/api/agent/chat", {
 		method: "POST",
 		body: {
 			messages: body.messages,
@@ -218,7 +228,6 @@ export async function agentChat(body: {
 			},
 		},
 	})
-	return d.message
 }
 
 // getDashboardChat loads a dashboard's saved Agent chat transcript.

@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type {
 	ChatMessage,
-	ChatToolCall,
-	Dashboard,
 	Database,
 	Param,
 	ParamType,
@@ -67,107 +65,9 @@ function detailRoute(id: number, title: string): string {
 	return `/d/${id}/${titleSlug(title)}`
 }
 
-// The agent's workspace: a mutable copy of the dashboard form the chat tools
-// edit before the result is committed to Preact state.
-interface AgentForm {
-	title: string
-	description: string
-	sql: string
-	params: Param[]
-	databaseId: number | ""
-}
-
-function isParamType(v: unknown): v is ParamType {
-	return v === "text" || v === "number" || v === "bool" || v === "date"
-}
-
-// executeTool applies a single tool call to a local AgentForm and returns a
-// one-line result string ("ok" or "error: ...") for the tool-role message. It
-// mutates `form` in place — the caller commits the final copy to state.
-function executeTool(form: AgentForm, call: ChatToolCall): { content: string } {
-	let args: Record<string, unknown>
-	try {
-		args = JSON.parse(call.function.arguments) as Record<string, unknown>
-	} catch {
-		return { content: "error: invalid arguments" }
-	}
-
-	switch (call.function.name) {
-		case "set_title":
-			if (typeof args.title === "string") {
-				form.title = args.title
-				return { content: "ok" }
-			}
-			return { content: "error: missing title" }
-
-		case "set_description":
-			if (typeof args.description === "string") {
-				form.description = args.description
-				return { content: "ok" }
-			}
-			return { content: "error: missing description" }
-
-		case "set_sql":
-			if (typeof args.sql === "string") {
-				form.sql = args.sql
-				form.params = mergeParams(form.sql, form.params)
-				return { content: "ok" }
-			}
-			return { content: "error: missing sql" }
-
-		case "replace_in_sql": {
-			if (typeof args.old !== "string" || typeof args.new !== "string") {
-				return { content: "error: missing old/new" }
-			}
-			let count = 0
-			let idx = -1
-			let from = 0
-			for (;;) {
-				const i = form.sql.indexOf(args.old, from)
-				if (i === -1) break
-				count++
-				idx = i
-				from = i + 1
-			}
-			if (count === 0) return { content: "error: old not found" }
-			if (count > 1) return { content: "error: old appears more than once" }
-			form.sql =
-				form.sql.slice(0, idx) +
-				args.new +
-				form.sql.slice(idx + args.old.length)
-			form.params = mergeParams(form.sql, form.params)
-			return { content: "ok" }
-		}
-
-		case "set_param": {
-			if (typeof args.name !== "string") {
-				return { content: "error: missing name" }
-			}
-			const p = form.params.find((x) => x.name === args.name)
-			if (!p) return { content: `error: no param named $${args.name}` }
-			if (args.type !== undefined) {
-				if (!isParamType(args.type)) return { content: "error: invalid type" }
-				p.type = args.type
-			}
-			if (args.required !== undefined) {
-				if (typeof args.required !== "boolean") {
-					return { content: "error: invalid required" }
-				}
-				p.required = args.required
-			}
-			if (args.default !== undefined) {
-				if (typeof args.default !== "string") {
-					return { content: "error: invalid default" }
-				}
-				p.default = args.default
-			}
-			return { content: "ok" }
-		}
-
-		default:
-			return { content: "error: unknown tool" }
-	}
-}
+// The Agent tab's form is committed by the server after it runs the tool loop;
+// the client no longer executes tools. This file owns only the manual form
+// editing (the SQL textarea re-derives params via mergeParams below).
 
 interface DashboardFormProps {
 	mode: "create" | "edit"
@@ -319,79 +219,36 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		)
 	}
 
-	// sendChat runs one user turn: append the user message, then loop until the
-	// assistant stops calling tools (or a cap is hit), applying each tool call
-	// against a local copy of the form so the transcript stays correct for the
-	// backend to replay.
+	// sendChat runs one user turn. The server owns the whole tool loop: it
+	// executes every tool call against its own working copy of the form
+	// (verifying SQL edits against the selected database before applying) and
+	// returns the complete updated transcript plus the resulting form. The
+	// client just commits them wholesale — no local mutation of tools here.
 	async function sendChat(userText: string) {
 		const text = userText.trim()
 		if (!text || chatSending) return
 		setChatError("")
 		const userMsg: ChatMessage = { role: "user", content: text }
-		let transcript: ChatMessage[] = [...chatMessages, userMsg]
+		const transcript: ChatMessage[] = [...chatMessages, userMsg]
 		setChatMessages(transcript)
 		setChatSending(true)
 
 		try {
-			// A mutable local copy of the form the tools edit. Params are cloned
-			// per-param so mutating a tool target never touches a shared state
-			// object. The loop reads this fresh each agentChat call.
-			let form: AgentForm = {
-				title,
-				description,
-				sql,
-				params: params.map((p) => ({ ...p })),
-				databaseId,
-			}
+			const res = await agentChat({
+				messages: transcript,
+				form: { title, description, sql, params, databaseId },
+			})
 
-			let stopped = false
-			for (let i = 0; i < 8 && !stopped; i++) {
-				const assistant = await agentChat({
-					messages: transcript,
-					form: {
-						title: form.title,
-						description: form.description,
-						sql: form.sql,
-						params: form.params,
-						databaseId: form.databaseId,
-					},
-				})
-				transcript = [...transcript, assistant]
-				setChatMessages(transcript)
+			// Commit the server's full transcript and resulting form.
+			setChatMessages(res.messages)
+			setTitle(res.form.title ?? "")
+			setDescription(res.form.description ?? "")
+			setSql(res.form.sql ?? "")
+			setParams(res.form.params ?? [])
+			// The backend uses 0 for "no database"; keep the client's "" sentinel.
+			setDatabaseId(res.form.databaseId ? res.form.databaseId : "")
 
-				// The backend always answers with an assistant message; if that
-				// ever isn't the case, there are no tool calls this turn.
-				const calls =
-					assistant.role === "assistant" ? (assistant.tool_calls ?? []) : []
-				if (calls.length === 0) {
-					stopped = true
-					break
-				}
-
-				// Execute tool calls sequentially against the local copy.
-				for (const call of calls) {
-					const result = executeTool(form, call)
-					transcript = [
-						...transcript,
-						{
-							role: "tool",
-							tool_call_id: call.id,
-							name: call.function.name,
-							content: result.content,
-						},
-					]
-					setChatMessages(transcript)
-				}
-
-				// Apply the final local copy to the form in one go.
-				setTitle(form.title)
-				setDescription(form.description)
-				setSql(form.sql)
-				setParams(form.params)
-				setDatabaseId(form.databaseId)
-			}
-
-			if (!stopped) {
+			if (!res.stopped) {
 				setChatError("agent stopped after too many steps")
 			}
 
@@ -399,7 +256,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			// A failed save is surfaced as an inline chat error, never thrown.
 			if (mode === "edit" && editId) {
 				try {
-					await saveDashboardChat(editId, transcript)
+					await saveDashboardChat(editId, res.messages)
 				} catch (err) {
 					setChatError(
 						err instanceof Error ? err.message : "Failed to save chat",

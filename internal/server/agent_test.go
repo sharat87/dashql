@@ -130,6 +130,130 @@ func TestAppendEphemeralContext(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
+// --- tool execution (pure, no DB needed) -----------------------------------
+
+// TestMergeAgentParams verifies placeholder re-derivation preserves param
+// metadata by name: new placeholders become optional text, surviving params
+// keep their type/required/default, and dropped placeholders disappear.
+func TestMergeAgentParams(t *testing.T) {
+	existing := []agentParam{
+		{Name: "level", Type: "number", Required: true, Default: "3"},
+		{Name: "gone", Type: "text"},
+	}
+	got := mergeAgentParams("SELECT * FROM t WHERE level = $level AND name = $name", existing)
+	want := []agentParam{
+		{Name: "level", Type: "number", Required: true, Default: "3"},
+		{Name: "name", Type: "text"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("len = %d, want %d; got %#v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("param %d: got %#v, want %#v", i, got[i], want[i])
+		}
+	}
+}
+
+// newToolCall builds a ChatToolCall for a named tool with a JSON argument body.
+func newToolCall(name, argsJSON string) ChatToolCall {
+	return ChatToolCall{
+		ID:   "call_1",
+		Type: "function",
+		Function: ChatFunction{
+			Name:      name,
+			Arguments: argsJSON,
+		},
+	}
+}
+
+// TestExecuteToolNoDatabaseRefusesSQLEdits verifies the decision-1b behavior:
+// with no database selected, set_sql and replace_in_sql refuse to apply and
+// report a clear error, and the form's SQL is left untouched. No DB is needed
+// because the check happens before any verification.
+func TestExecuteToolNoDatabaseRefusesSQLEdits(t *testing.T) {
+	s := &Server{} // no db — the no-database path never touches it
+
+	form := &agentForm{SQL: "SELECT 1", DatabaseID: 0}
+
+	res := s.executeTool(context.Background(), form, newToolCall("set_sql", `{"sql":"SELECT * FROM nope"}`))
+	if !strings.Contains(res, "no database selected") {
+		t.Fatalf("set_sql no-DB: got %q", res)
+	}
+	if form.SQL != "SELECT 1" {
+		t.Fatalf("set_sql should not have applied, SQL = %q", form.SQL)
+	}
+
+	form = &agentForm{SQL: "SELECT 1", DatabaseID: 0}
+	res = s.executeTool(context.Background(), form, newToolCall("replace_in_sql", `{"old":"1","new":"42"}`))
+	if !strings.Contains(res, "no database selected") {
+		t.Fatalf("replace_in_sql no-DB: got %q", res)
+	}
+	if form.SQL != "SELECT 1" {
+		t.Fatalf("replace_in_sql should not have applied, SQL = %q", form.SQL)
+	}
+}
+
+// TestExecuteToolNonSQL verifies the tools that don't touch a database apply to
+// the form and return "ok": title, description, and param metadata.
+func TestExecuteToolNonSQL(t *testing.T) {
+	s := &Server{}
+	form := &agentForm{
+		Title:       "",
+		Description: "",
+		Params:      []agentParam{{Name: "level", Type: "text"}},
+	}
+
+	if res := s.executeTool(context.Background(), form, newToolCall("set_title", `{"title":"My dash"}`)); res != "ok" {
+		t.Fatalf("set_title: %q", res)
+	}
+	if form.Title != "My dash" {
+		t.Fatalf("title = %q", form.Title)
+	}
+
+	if res := s.executeTool(context.Background(), form, newToolCall("set_description", `{"description":"desc"}`)); res != "ok" {
+		t.Fatalf("set_description: %q", res)
+	}
+	if form.Description != "desc" {
+		t.Fatalf("description = %q", form.Description)
+	}
+
+	if res := s.executeTool(context.Background(), form, newToolCall("set_param", `{"name":"level","type":"number","required":true,"default":"7"}`)); res != "ok" {
+		t.Fatalf("set_param: %q", res)
+	}
+	if form.Params[0].Type != "number" || !form.Params[0].Required || form.Params[0].Default != "7" {
+		t.Fatalf("param not updated: %#v", form.Params[0])
+	}
+
+	if res := s.executeTool(context.Background(), form, newToolCall("set_param", `{"name":"missing","type":"text"}`)); !strings.Contains(res, "no param named") {
+		t.Fatalf("set_param unknown: %q", res)
+	}
+}
+
+// TestExecuteToolErrors verifies the tool rejection paths that don't need a DB:
+// malformed args, unknown tools, and replace_in_sql's exact-once guarantee.
+func TestExecuteToolErrors(t *testing.T) {
+	s := &Server{}
+	form := &agentForm{SQL: "SELECT a, a FROM t", DatabaseID: 1}
+
+	if res := s.executeTool(context.Background(), form, newToolCall("set_sql", `not json`)); !strings.Contains(res, "invalid arguments") {
+		t.Fatalf("malformed args: %q", res)
+	}
+	if res := s.executeTool(context.Background(), form, newToolCall("bogus_tool", `{}`)); !strings.Contains(res, "unknown tool") {
+		t.Fatalf("unknown tool: %q", res)
+	}
+	if res := s.executeTool(context.Background(), form, newToolCall("replace_in_sql", `{"old":"a","new":"b"}`)); !strings.Contains(res, "appears more than once") {
+		t.Fatalf("replace multi-match: %q", res)
+	}
+	if res := s.executeTool(context.Background(), form, newToolCall("replace_in_sql", `{"old":"zzz","new":"b"}`)); !strings.Contains(res, "not found") {
+		t.Fatalf("replace no-match: %q", res)
+	}
+	// SQL untouched by all the above.
+	if form.SQL != "SELECT a, a FROM t" {
+		t.Fatalf("SQL should be untouched, got %q", form.SQL)
+	}
+}
+
 func TestAgentChatValidation(t *testing.T) {
 	s := newTestAgentServer(t)
 

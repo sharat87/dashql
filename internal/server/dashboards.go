@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Dashboard is a browsable SELECT against a configured database. It has no
@@ -337,6 +338,48 @@ func validateVerifySpec(v *verifyRequest) error {
 	return nil
 }
 
+// verifySQL runs a SQL body against a database in a read-only transaction and
+// confirms it executes without error, without reading any rows. It returns nil
+// on success or the raw error — a Postgres error is the query's own fault, so
+// it is surfaced verbatim rather than masked. Shared by the pre-save
+// verification endpoint and the agent's SQL-editing tools so both verify
+// identically. Same guarantee as runDashboard: AccessMode ReadOnly + Repeatable
+// Read, so a write / data-modifying CTE / `SELECT ... FOR UPDATE` is refused.
+func (s *Server) verifySQL(ctx context.Context, databaseID int64, sql string, params []BindParam, values map[string]any) error {
+	conn, err := s.connectDatabase(ctx, databaseID)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+
+	binds, err := bindParamsLoose(params, values)
+	if err != nil {
+		return err
+	}
+
+	bg, err := conn.BeginTx(ctx, pgx.TxOptions{
+		AccessMode: pgx.ReadOnly,
+		IsoLevel:   pgx.RepeatableRead,
+	})
+	if err != nil {
+		return err
+	}
+	defer bg.Rollback(ctx) // no-op after a successful Commit
+
+	sql, args := buildBoundSQL(sql, binds, orderOf(params))
+	rows, err := bg.Query(ctx, sql, args...)
+	if err != nil {
+		return err
+	}
+	// Execute already happened (any bad table/column/write surfaced above).
+	// Close without reading any rows — we only want "did it run?", not the data.
+	rows.Close()
+	if err := bg.Commit(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
 // verifyDashboard handles POST /api/dashboards/verify — a pre-save check that
 // runs a dashboard's SELECT against its configured database and only confirms
 // that it executes without error. It deliberately does NOT read any rows: it
@@ -355,42 +398,17 @@ func (s *Server) verifyDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, err := s.connectDatabase(r.Context(), v.DatabaseID)
-	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
-		return
-	}
-	defer conn.Close(r.Context())
-
-	binds, err := bindParamsLoose(v.Params, v.Values)
-	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
-		return
-	}
-
-	// Read-only transaction: same guarantee as runDashboard — a dashboard must
-	// never write to or lock rows on the target database.
-	bg, err := conn.BeginTx(r.Context(), pgx.TxOptions{
-		AccessMode: pgx.ReadOnly,
-		IsoLevel:   pgx.RepeatableRead,
-	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	defer bg.Rollback(r.Context()) // no-op after a successful Commit
-
-	sql, args := buildBoundSQL(v.SQL, binds, orderOf(v.Params))
-	rows, err := bg.Query(r.Context(), sql, args...)
-	if err != nil {
+	if err := s.verifySQL(r.Context(), v.DatabaseID, v.SQL, v.Params, v.Values); err != nil {
+		// A failure to connect to the configured database (it's down or mis-
+		// configured) is the caller's problem to fix, so surface it verbatim as
+		// a 400 (the caller's database, not the app's). Anything else — a bad
+		// table/column/typo in their SQL — also surfaces, via writeRunErr.
+		var ce *pgconn.ConnectError
+		if errors.As(err, &ce) {
+			http.Error(w, jsonError(err), http.StatusBadRequest)
+			return
+		}
 		writeRunErr(w, err)
-		return
-	}
-	// Execute already happened (any bad table/column/write surfaced above).
-	// Close without reading any rows — we only want "did it run?", not the data.
-	rows.Close()
-	if err := bg.Commit(r.Context()); err != nil {
-		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
