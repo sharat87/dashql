@@ -255,7 +255,7 @@ const (
 // computing the full result set (see AGENTS.md: pick the guard that genuinely
 // protects the thing you care about). If the concern ever shifts to database
 // load, the fix is a statement_timeout, not a bigger row count here.
-const maxDashboardRows = 1000
+const maxDashboardRows = 100
 
 // columnTypeInfers a coarse display category for a result column from its
 // Postgres type OID. It ignores precision/size and buckets types by how the
