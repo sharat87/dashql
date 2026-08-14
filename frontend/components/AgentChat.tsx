@@ -21,6 +21,12 @@ export function AgentChat({
 	const textareaRef = useRef<HTMLTextAreaElement>(null)
 	const threadRef = useRef<HTMLDivElement>(null)
 
+	// Autofocus the prompt input when the Agent tab opens (it is the default
+	// tab of the dashboard form and stays mounted while the pane is visible).
+	useEffect(() => {
+		textareaRef.current?.focus()
+	}, [])
+
 	// Keep the thread pinned to its latest message: on every new message (or
 	// the Thinking… indicator appearing), scroll the thread to the bottom.
 	useEffect(() => {
