@@ -194,11 +194,11 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	const [saving, setSaving] = useState(false)
 	const [deleting, setDeleting] = useState(false)
 	const [verifying, setVerifying] = useState(false)
-	// Pre-save verify outcome: null = not run yet, true = it ran clean, or a
-	// string = the query error the server surfaced.
-	const [verifyOutcome, setVerifyOutcome] = useState<boolean | string | null>(
-		null,
-	)
+	// Pre-save verify error: null = not run yet / passed, or a string = the
+	// query error the server surfaced. Verify runs before save and proceeds
+	// straight to save (and navigation) on success, so there is no success
+	// state to surface — only failures are shown.
+	const [verifyOutcome, setVerifyOutcome] = useState<string | null>(null)
 	const [error, setError] = useState("")
 
 	// Schema of the database currently selected in the Database dropdown.
@@ -415,37 +415,10 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		}
 	}
 
-	async function handleVerify() {
-		setError("")
-		setVerifyOutcome(null)
-
-		if (databaseId === "") {
-			setDatabaseTouched(true)
-			setError("Choose a database to verify this query against")
-			return
-		}
-		// Verify runs the query the way it'll run, but with unbound params
-		// left as NULL — so the author can check the SQL before filling in
-		// every required value. Use each param's declared default as a stand-in
-		// where one exists.
-		const values: Record<string, unknown> = {}
-		for (const p of params) {
-			if (p.default) values[p.name] = p.default
-		}
-		setVerifying(true)
-		try {
-			await verifyDashboard({ databaseId, sql, params, values })
-			setVerifyOutcome(true)
-		} catch (err) {
-			setVerifyOutcome(err instanceof Error ? err.message : "Verify failed")
-		} finally {
-			setVerifying(false)
-		}
-	}
-
-	async function handleSubmit(e: Event) {
+	async function handleVerifyAndSave(e: Event) {
 		e.preventDefault()
 		setError("")
+		setVerifyOutcome(null)
 
 		if (databaseId === "") {
 			setDatabaseTouched(true)
@@ -453,6 +426,26 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			return
 		}
 
+		// Verify first: run the query the way it'll run, but with unbound params
+		// left as NULL — so the author can check the SQL before filling in every
+		// required value. Use each param's declared default as a stand-in where
+		// one exists. If verify fails, surface the query error and stop — never
+		// save a query that doesn't run.
+		const values: Record<string, unknown> = {}
+		for (const p of params) {
+			if (p.default) values[p.name] = p.default
+		}
+		setVerifying(true)
+		try {
+			await verifyDashboard({ databaseId, sql, params, values })
+		} catch (err) {
+			setVerifyOutcome(err instanceof Error ? err.message : "Verify failed")
+			setVerifying(false)
+			return
+		}
+		setVerifying(false)
+
+		// Verify passed — save.
 		const spec = {
 			title,
 			description,
@@ -521,15 +514,9 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 							{mode === "create" ? "New dashboard" : "Edit dashboard"}
 						</h1>
 
-						<form onSubmit={handleSubmit} class="vstack gap-4">
+						<form onSubmit={handleVerifyAndSave} class="vstack gap-4">
 							{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
-							{verifyOutcome === true && (
-								<div class="alert alert-success py-2 mb-0">
-									<i class="bi bi-check-circle me-1" />
-									Query ran without errors.
-								</div>
-							)}
-							{typeof verifyOutcome === "string" && (
+							{verifyOutcome && (
 								<div class="alert alert-danger py-2 mb-0">
 									<i class="bi bi-x-circle me-1" />
 									{verifyOutcome}
@@ -703,24 +690,15 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 
 							<div class="d-flex flex-wrap gap-2 align-items-center">
 								<button
-									type="button"
-									class="btn btn-outline-primary"
-									disabled={verifying || saving}
-									onClick={() => void handleVerify()}
-								>
-									<i class="bi bi-play-circle me-1" />
-									{verifying ? "Verifying…" : "Verify"}
-								</button>
-								<button
 									type="submit"
 									class="btn btn-primary"
-									disabled={saving || verifying}
+									disabled={verifying || saving}
 								>
-									{saving
-										? "Saving…"
-										: mode === "create"
-											? "Create dashboard"
-											: "Save changes"}
+									{verifying
+										? "Verifying…"
+										: saving
+											? "Saving…"
+											: "Verify & save"}
 								</button>
 								<a
 									class="btn btn-outline-secondary"
