@@ -760,7 +760,10 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 							bodies stay mounted (toggled with d-none) so scroll position
 							and composer text survive switching. */}
 				<div class="query-form-pane d-flex flex-column">
-					<nav class="nav nav-tabs flex-shrink-0" aria-label="Detail tabs">
+					<nav
+						class="nav nav-tabs flex-shrink-0 pt-1 px-1 gap-1"
+						aria-label="Detail tabs"
+					>
 						<button
 							type="button"
 							class={`nav-link${activeTab === "schema" ? " active" : ""}`}
@@ -780,7 +783,6 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 					<div
 						class={`container py-4 flex-grow-1 min-h-0${activeTab === "schema" ? "" : " d-none"}`}
 					>
-						<h2 class="h5 mb-3">Schema</h2>
 						{!databaseId && (
 							<div class="text-body-secondary small">
 								Choose a database to see its schema here.
