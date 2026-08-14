@@ -4,15 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -398,32 +395,81 @@ func (s *Server) routeDashboardChat(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// dashboardExists reports whether a dashboard row exists — the get/put chat
+// handlers need it to tell a missing dashboard (404) apart from a present one
+// with no messages yet (200 with []).
+func (s *Server) dashboardExists(ctx context.Context, id int64) (bool, error) {
+	var exists bool
+	err := s.db.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM dashboards WHERE id = $1)`, id).Scan(&exists)
+	return exists, err
+}
+
 // getDashboardChat handles GET /api/dashboards/{id}/chat — reads the stored
-// transcript. Missing dashboard -> 404 (via handleQueryErr).
+// transcript (one llm_messages row per message, ordered by seq). Missing
+// dashboard -> 404.
 func (s *Server) getDashboardChat(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r.URL.Path, "/api/dashboards/")
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	var messages []ChatMessage
-	err := s.db.QueryRow(r.Context(),
-		`SELECT chat FROM dashboards WHERE id = $1`, id).Scan(&messages)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = errNotFound
-	}
+	exists, err := s.dashboardExists(r.Context(), id)
 	if err != nil {
 		handleQueryErr(w, err)
 		return
 	}
-	if messages == nil {
-		messages = []ChatMessage{}
+	if !exists {
+		handleQueryErr(w, errNotFound)
+		return
+	}
+
+	rows, err := s.db.Query(r.Context(), `
+		SELECT role, content, tool_calls, tool_call_id, name
+		FROM llm_messages WHERE dashboard_id = $1 ORDER BY seq`, id)
+	if err != nil {
+		handleQueryErr(w, err)
+		return
+	}
+	defer rows.Close()
+
+	messages := []ChatMessage{}
+	for rows.Next() {
+		var m ChatMessage
+		// Nullable columns scan into optionals: tool_calls is re-marshaled
+		// from its jsonb storage, content/tool_call_id/name stay NULL when
+		// the message shape doesn't use them.
+		var toolCalls json.RawMessage
+		var toolCallID, name *string
+		if err := rows.Scan(&m.Role, &m.Content, &toolCalls, &toolCallID, &name); err != nil {
+			handleQueryErr(w, err)
+			return
+		}
+		if toolCalls != nil {
+			if err := json.Unmarshal(toolCalls, &m.ToolCalls); err != nil {
+				handleQueryErr(w, err)
+				return
+			}
+		}
+		if toolCallID != nil {
+			m.ToolCallID = *toolCallID
+		}
+		if name != nil {
+			m.Name = *name
+		}
+		messages = append(messages, m)
+	}
+	if err := rows.Err(); err != nil {
+		handleQueryErr(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": messages})
 }
 
 // putDashboardChat handles PUT /api/dashboards/{id}/chat — validates and stores
-// the transcript. Missing dashboard -> 404.
+// the transcript by atomically replacing the dashboard's llm_messages rows:
+// the client owns the whole thread, so a save is DELETE + INSERT in one
+// transaction with seq equal to the array index. Missing dashboard -> 404.
 func (s *Server) putDashboardChat(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r.URL.Path, "/api/dashboards/")
 	if !ok {
@@ -441,17 +487,56 @@ func (s *Server) putDashboardChat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	if req.Messages == nil {
-		req.Messages = []ChatMessage{}
-	}
-	tag, err := s.db.Exec(r.Context(),
-		`UPDATE dashboards SET chat = $1 WHERE id = $2`, req.Messages, id)
+
+	tx, err := s.db.Begin(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	if tag.RowsAffected() == 0 {
+	defer tx.Rollback(r.Context())
+
+	var exists bool
+	if err := tx.QueryRow(r.Context(),
+		`SELECT EXISTS(SELECT 1 FROM dashboards WHERE id = $1)`, id).Scan(&exists); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !exists {
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		return
+	}
+
+	if _, err := tx.Exec(r.Context(),
+		`DELETE FROM llm_messages WHERE dashboard_id = $1`, id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	for i, m := range req.Messages {
+		var toolCalls json.RawMessage
+		if m.ToolCalls != nil {
+			toolCalls, err = json.Marshal(m.ToolCalls)
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+		var toolCallID, name *string
+		if m.ToolCallID != "" {
+			toolCallID = &m.ToolCallID
+		}
+		if m.Name != "" {
+			name = &m.Name
+		}
+		if _, err := tx.Exec(r.Context(), `
+			INSERT INTO llm_messages (dashboard_id, seq, role, content, tool_calls, tool_call_id, name)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			id, i, m.Role, m.Content, toolCalls, toolCallID, name); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

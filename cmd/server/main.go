@@ -16,6 +16,12 @@ func main() {
 		log.Fatal("DB_URL environment variable is required")
 	}
 
+	// The agent chat proxies to DeepInfra; refuse to boot without its key so a
+	// misconfigured deploy fails loudly here instead of on the first chat.
+	if os.Getenv("DEEPINFRA_API_KEY") == "" {
+		log.Fatal("DEEPINFRA_API_KEY environment variable is required")
+	}
+
 	database, err := db.Connect(dbURL)
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)

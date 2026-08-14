@@ -58,19 +58,19 @@ func insertTestDatabase(t *testing.T, s *Server) int64 {
 	return id
 }
 
-// insertTestDashboard inserts a dashboard with an optional stored chat JSON.
-// The row is deleted on test cleanup. The dashboards table has no ON DELETE
-// CASCADE to its database, so this must run before the database's cleanup —
-// registering it here (after insertTestDatabase) does exactly that, since
-// t.Cleanup runs LIFO.
-func insertTestDashboard(t *testing.T, s *Server, dbID int64, chatJSON string) int64 {
+// insertTestDashboard inserts a throwaway dashboard (no transcript — its
+// llm_messages rows cascade away with it). The row is deleted on test cleanup.
+// The dashboards table has no ON DELETE CASCADE to its database, so this must
+// run before the database's cleanup — registering it here (after
+// insertTestDatabase) does exactly that, since t.Cleanup runs LIFO.
+func insertTestDashboard(t *testing.T, s *Server, dbID int64) int64 {
 	t.Helper()
 	var id int64
 	err := s.db.QueryRow(context.Background(), `
-		INSERT INTO dashboards (title, description, sql, params, database_id, chat)
-		VALUES ('Agent test', '', 'SELECT 1', '[]'::jsonb, $1, $2::jsonb)
+		INSERT INTO dashboards (title, description, sql, params, database_id)
+		VALUES ('Agent test', '', 'SELECT 1', '[]'::jsonb, $1)
 		RETURNING id
-	`, dbID, chatJSON).Scan(&id)
+	`, dbID).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert dashboard: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestAgentChatFormWithoutDatabaseIsValid(t *testing.T) {
 func TestChatRoundtrip(t *testing.T) {
 	s := newTestAgentServer(t)
 	dbID := insertTestDatabase(t, s)
-	id := insertTestDashboard(t, s, dbID, `[]`)
+	id := insertTestDashboard(t, s, dbID)
 
 	transcript := `[
 		{"role":"user","content":"add a level param"},
@@ -182,7 +182,7 @@ func TestChatRoundtrip(t *testing.T) {
 	}
 
 	// A dashboard with no transcript returns [] (not null).
-	empty := insertTestDashboard(t, s, dbID, `[]`)
+	empty := insertTestDashboard(t, s, dbID)
 	erec := httptest.NewRecorder()
 	ereq := httptest.NewRequest(http.MethodGet, "/api/dashboards/"+strconv.FormatInt(empty, 10)+"/chat", nil)
 	s.getDashboardChat(erec, ereq)
@@ -224,12 +224,25 @@ func TestChatGetMissingDashboard(t *testing.T) {
 // --- chat column isolation -------------------------------------------------
 
 // TestChatNotClobberedByUpdate verifies updateDashboard leaves the stored chat
-// column untouched: an edit to the dashboard's form must not wipe its history.
+// transcript untouched: an edit to the dashboard's form must not wipe its
+// history. History now lives in llm_messages (a separate table), so this also
+// confirms dashboard updates never touch it.
 func TestChatNotClobberedByUpdate(t *testing.T) {
 	s := newTestAgentServer(t)
 	dbID := insertTestDatabase(t, s)
-	transcript := `[{"role":"user","content":"original transcript"}]`
-	id := insertTestDashboard(t, s, dbID, transcript)
+	id := insertTestDashboard(t, s, dbID)
+
+	// Seed a transcript through the PUT endpoint, then update the dashboard's
+	// form fields, and verify the transcript still reads back intact.
+	transcript := `{"messages":[{"role":"user","content":"original transcript"}]}`
+	preq := httptest.NewRequest(http.MethodPut,
+		"/api/dashboards/"+strconv.FormatInt(id, 10)+"/chat",
+		strings.NewReader(transcript))
+	prec := httptest.NewRecorder()
+	s.putDashboardChat(prec, preq)
+	if prec.Code != http.StatusOK {
+		t.Fatalf("seed PUT code = %d, want 200; body=%s", prec.Code, prec.Body.String())
+	}
 
 	rec := httptest.NewRecorder()
 	body := fmt.Sprintf(`{"title":"New title","description":"","sql":"SELECT 42","params":[],"databaseId":%d}`, dbID)
@@ -239,13 +252,60 @@ func TestChatNotClobberedByUpdate(t *testing.T) {
 		t.Fatalf("update code = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
 
-	var chat []ChatMessage
-	err := s.db.QueryRow(context.Background(),
-		`SELECT chat FROM dashboards WHERE id = $1`, id).Scan(&chat)
-	if err != nil {
-		t.Fatalf("read chat: %v", err)
+	grec := httptest.NewRecorder()
+	greq := httptest.NewRequest(http.MethodGet,
+		"/api/dashboards/"+strconv.FormatInt(id, 10)+"/chat", nil)
+	s.getDashboardChat(grec, greq)
+	if grec.Code != http.StatusOK {
+		t.Fatalf("GET code = %d; body=%s", grec.Code, grec.Body.String())
 	}
-	if len(chat) != 1 || chat[0].Role != "user" || chat[0].Content == nil || *chat[0].Content != "original transcript" {
-		t.Errorf("chat was clobbered by updateDashboard: %#v", chat)
+	var got struct {
+		Messages []ChatMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(grec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(got.Messages) != 1 ||
+		got.Messages[0].Role != "user" ||
+		got.Messages[0].Content == nil ||
+		*got.Messages[0].Content != "original transcript" {
+		t.Errorf("chat was clobbered by updateDashboard: %#v", got.Messages)
+	}
+}
+
+// TestChatMessagesCascadeDelete verifies deleting a dashboard removes its
+// llm_messages rows via the ON DELETE CASCADE FK — so no orphan transcript
+// survives a dashboard.
+func TestChatMessagesCascadeDelete(t *testing.T) {
+	s := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s)
+	id := insertTestDashboard(t, s, dbID)
+
+	transcript := `{"messages":[{"role":"user","content":"a"},{"role":"assistant","content":"b"}]}`
+	preq := httptest.NewRequest(http.MethodPut,
+		"/api/dashboards/"+strconv.FormatInt(id, 10)+"/chat",
+		strings.NewReader(transcript))
+	prec := httptest.NewRecorder()
+	s.putDashboardChat(prec, preq)
+	if prec.Code != http.StatusOK {
+		t.Fatalf("seed PUT code = %d; body=%s", prec.Code, prec.Body.String())
+	}
+
+	dreq := httptest.NewRequest(http.MethodDelete,
+		"/api/dashboards/"+strconv.FormatInt(id, 10), nil)
+	drec := httptest.NewRecorder()
+	s.deleteDashboard(drec, dreq)
+	if drec.Code != http.StatusOK {
+		t.Fatalf("delete code = %d; body=%s", drec.Code, drec.Body.String())
+	}
+
+	var n int
+	err := s.db.QueryRow(context.Background(),
+		`SELECT count(*) FROM llm_messages WHERE dashboard_id = $1`, id).Scan(&n)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("expected 0 orphaned llm_messages after delete, got %d", n)
 	}
 }
