@@ -150,7 +150,14 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 			/>
 
 			{params.length > 0 && (
-				<div class="px-3">
+				<form
+					class="px-3"
+					onSubmit={(e) => {
+						e.preventDefault()
+						setOffset(0)
+						void run({ offset: 0 })
+					}}
+				>
 					<table class="table table-borderless align-middle mb-0">
 						<tbody>
 							{params.map((p) => (
@@ -172,7 +179,16 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 							))}
 						</tbody>
 					</table>
-				</div>
+					<div class="d-flex justify-content-end py-2">
+						<button
+							type="submit"
+							class="btn btn-primary btn-sm"
+							disabled={running}
+						>
+							{running ? "Running…" : "Run"}
+						</button>
+					</div>
+				</form>
 			)}
 
 			<div class="flex-fill overflow-auto pt-3" style={{ minHeight: 0 }}>
