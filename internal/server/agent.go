@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -335,42 +334,6 @@ func agentTools() []chatTool {
 
 // --- tool execution (server-side) ------------------------------------------
 
-// agentParamByName preserves existing param metadata when a SQL change
-// re-derives the placeholder set: params survive by name, new placeholders
-// start as optional text params, and placeholders that disappear are dropped.
-// The returned set is always exactly the placeholder set. This mirrors the
-// client's old mergeParams so server-side execution produces identical results.
-func parseAgentParamNames(sql string) []string {
-	var names []string
-	seen := map[string]bool{}
-	re := regexp.MustCompile(`\$([A-Za-z_][A-Za-z0-9_]*)`)
-	for _, m := range re.FindAllStringSubmatch(sql, -1) {
-		name := m[1]
-		if !seen[name] {
-			seen[name] = true
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
-func mergeAgentParams(sql string, existing []BindParam) []BindParam {
-	byName := map[string]BindParam{}
-	for _, p := range existing {
-		byName[p.Name] = p
-	}
-	names := parseAgentParamNames(sql)
-	out := make([]BindParam, 0, len(names))
-	for _, name := range names {
-		if prev, ok := byName[name]; ok {
-			out = append(out, prev)
-		} else {
-			out = append(out, BindParam{Name: name, Type: "text"})
-		}
-	}
-	return out
-}
-
 // userQueryError turns an error from executing a user's SQL into the message
 // to surface back to the model. A Postgres error is the query's own fault — a
 // missing table, a bad column, a typo — so its message is surfaced verbatim.
@@ -470,7 +433,7 @@ func (s *Server) executeTool(ctx context.Context, dash *Dashboard, call ChatTool
 		if !ok {
 			return "error: missing sql", false
 		}
-		newParams := mergeAgentParams(newSQL, dash.Params)
+		newParams := mergeParams(newSQL, dash.Params)
 		if dbID <= 0 {
 			return "error: no database selected, can't verify SQL", false
 		}
@@ -509,7 +472,7 @@ func (s *Server) executeTool(ctx context.Context, dash *Dashboard, call ChatTool
 			return "error: old appears more than once", false
 		}
 		newSQL := dash.SQL[:idx] + new + dash.SQL[idx+len(old):]
-		newParams := mergeAgentParams(newSQL, dash.Params)
+		newParams := mergeParams(newSQL, dash.Params)
 		if dbID <= 0 {
 			return "error: no database selected, can't verify SQL", false
 		}

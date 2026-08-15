@@ -1,11 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type {
-	ChatMessage,
-	Database,
-	Param,
-	ParamType,
-	SchemaTable,
-} from "../types"
+import type { ChatMessage, Database, Param, SchemaTable } from "../types"
 import { AgentChat } from "./AgentChat"
 import {
 	agentChat,
@@ -20,45 +14,9 @@ import {
 	verifyDashboard,
 } from "./lib/api"
 import { autoResize } from "./lib/autoResize"
+import { mergeParams, paramMeta } from "./lib/params"
 import { titleSlug } from "./lib/slug"
 import { submitSqlForm } from "./lib/sqlShortcut"
-
-const paramTypes: ParamType[] = ["text", "number", "bool", "date"]
-
-// parseParamNames extracts the bind-param names in a SQL template, in
-// first-seen order and deduped. It mirrors internal/server/queryparams.go: a
-// bind placeholder is `$` immediately followed by a valid identifier
-// ([A-Za-z_][A-Za-z0-9_]*). Anything else ($1, $, $foo-bar) is not a declared
-// param and is left as literal text by the backend, so it is not declared here
-// either. Keeping this in lockstep with buildBoundSQL is what makes it safe to
-// trust the placeholder set as the "declare params" step.
-function parseParamNames(sql: string): string[] {
-	const names: string[] = []
-	const seen = new Set<string>()
-	const re = /\$([A-Za-z_][A-Za-z0-9_]*)/g
-	for (let m = re.exec(sql); m !== null; m = re.exec(sql)) {
-		const name = m[1]
-		if (!seen.has(name)) {
-			seen.add(name)
-			names.push(name)
-		}
-	}
-	return names
-}
-
-// mergeParams recomputes the declared params from a SQL body, preserving the
-// per-param metadata (type / required / default) of params that survive across
-// edits by name. New placeholders start as optional text params; placeholders
-// that disappear from the SQL are dropped. The returned list is always exactly
-// the placeholder set — there is no way to add or delete a param by hand.
-function mergeParams(sql: string, existing: Param[]): Param[] {
-	const byName = new Map(existing.map((p) => [p.name, p]))
-	return parseParamNames(sql).map((name) => {
-		const prev = byName.get(name)
-		if (prev) return prev
-		return { name, type: "text", required: false, default: "" }
-	})
-}
 
 // Dashboard detail route: /d/{id}/{title-slug} (id is the key; the
 // slug is presentational).
@@ -235,12 +193,6 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		}
 	}, [databaseId])
 
-	function updateParam(index: number, patch: Partial<Param>) {
-		setParams((prev) =>
-			prev.map((p, i) => (i === index ? { ...p, ...patch } : p)),
-		)
-	}
-
 	// sendChat runs one user turn. The server owns the whole tool loop: it
 	// executes every tool call against its own working copy of the form
 	// (verifying SQL edits against the selected database before applying) and
@@ -323,18 +275,13 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			return
 		}
 
-		// Verify first: run the query the way it'll run, but with unbound params
-		// left as NULL — so the author can check the SQL before filling in every
-		// required value. Use each param's declared default as a stand-in where
-		// one exists. If verify fails, surface the query error and stop — never
-		// save a query that doesn't run.
-		const values: Record<string, unknown> = {}
-		for (const p of params) {
-			if (p.default) values[p.name] = p.default
-		}
+		// Verify first: run the SQL the way it'll run, with every param unbound
+		// (NULL) — a structural "does it run?" check before saving. The server
+		// infers the param set from the SQL's $placeholders. If verify fails,
+		// surface the query error and stop — never save a query that doesn't run.
 		setVerifying(true)
 		try {
-			await verifyDashboard({ databaseId, sql, params, values })
+			await verifyDashboard({ databaseId, sql })
 		} catch (err) {
 			setVerifyOutcome(err instanceof Error ? err.message : "Verify failed")
 			setVerifying(false)
@@ -342,13 +289,12 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		}
 		setVerifying(false)
 
-		// Verify passed — save.
+		// Verify passed — save. The server infers the param set from the SQL.
 		const spec = {
 			title,
 			description,
 			databaseId,
 			sql,
-			params,
 		}
 		setSaving(true)
 		try {
@@ -552,57 +498,28 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 									</p>
 								) : (
 									<p class="text-body-secondary small mb-0">
-										Derived automatically from the <code>$placeholders</code> in
-										your SQL. Type, required, and default are yours to set.
+										Derived from the <code>$placeholders</code> in your SQL. Set
+										type, required, and default via the Agent.
 									</p>
 								)}
 
-								{params.map((p, i) => (
-									<div key={p.name} class="border rounded p-2 vstack gap-2">
-										<div class="font-monospace small fw-semibold">
-											${p.name}
-										</div>
-										<div class="d-flex flex-wrap gap-2 align-items-center">
-											<select
-												class="form-select form-select-sm"
-												value={p.type}
-												onChange={(e) =>
-													updateParam(i, {
-														type: (e.target as HTMLSelectElement)
-															.value as ParamType,
-													})
-												}
-											>
-												{paramTypes.map((t) => (
-													<option value={t}>{t}</option>
-												))}
-											</select>
-											<label class="form-check mb-0 text-nowrap">
-												<input
-													class="form-check-input"
-													type="checkbox"
-													checked={p.required}
-													onChange={(e) =>
-														updateParam(i, {
-															required: (e.target as HTMLInputElement).checked,
-														})
-													}
-												/>
-												<span class="form-check-label small">required</span>
-											</label>
-											<input
-												class="form-control form-control-sm"
-												placeholder="default"
-												value={p.default ?? ""}
-												onInput={(e) =>
-													updateParam(i, {
-														default: (e.target as HTMLInputElement).value,
-													})
-												}
-											/>
-										</div>
-									</div>
-								))}
+								<div class="d-flex flex-wrap gap-2">
+									{params.map((p) => (
+										<span
+											key={p.name}
+											class="border rounded px-2 py-1 d-inline-flex align-items-center gap-2"
+										>
+											<span class="font-monospace small fw-semibold">
+												${p.name}
+											</span>
+											{paramMeta(p) && (
+												<span class="text-body-secondary small">
+													{paramMeta(p)}
+												</span>
+											)}
+										</span>
+									))}
+								</div>
 							</section>
 
 							{verifyOutcome && (

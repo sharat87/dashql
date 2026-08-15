@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -176,9 +175,10 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	if d.Params == nil {
-		d.Params = []BindParam{}
-	}
+	// The param set is dictated by the SQL's $placeholders, not the client:
+	// infer it (nothing to preserve on create, so all params start as
+	// optional text).
+	d.Params = mergeParams(d.SQL, nil)
 
 	err := s.db.QueryRow(r.Context(), `
 		INSERT INTO dashboards (title, description, sql, params, database_id)
@@ -258,11 +258,11 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 	d.Title = in.Title
 	d.Description = in.Description
 	d.SQL = in.SQL
-	d.Params = in.Params
-	if d.Params == nil {
-		d.Params = []BindParam{}
-	}
 	d.DatabaseID = in.DatabaseID
+	// The param set is dictated by the SQL's $placeholders, not the client:
+	// infer it from the new SQL, preserving the stored row's metadata
+	// (type/required/default) by name across the edit.
+	d.Params = mergeParams(d.SQL, d.Params)
 
 	err = s.db.QueryRow(r.Context(), `
 		UPDATE dashboards
@@ -383,14 +383,13 @@ func columnType(oid uint32) string {
 //	  "offset": <effective offset>, "limit": <effective limit>,
 //	  "hasMore": true|false }
 //
-// verifyRequest is the payload for POST /api/dashboards/verify — the same
-// shape the form builds for create/update, minus what verification doesn't
-// need. It lets the form check a SQL body before the dashboard exists.
+// verifyRequest is the payload for POST /api/dashboards/verify — just a SQL
+// body and the database to try it against. The param set is inferred from the
+// SQL's $placeholders server-side (see mergeParams), so the client sends no
+// param list and no stand-in values.
 type verifyRequest struct {
-	DatabaseID int64          `json:"databaseId"`
-	SQL        string         `json:"sql"`
-	Params     []BindParam    `json:"params,omitempty"`
-	Values     map[string]any `json:"values,omitempty"`
+	DatabaseID int64  `json:"databaseId"`
+	SQL        string `json:"sql"`
 }
 
 // validateVerifySpec rejects a verify payload that couldn't possibly run even
@@ -405,20 +404,6 @@ func validateVerifySpec(v *verifyRequest) error {
 	}
 	if isWriteStatement(v.SQL) {
 		return fmt.Errorf("dashboard SQL must not write to the database (SELECT only)")
-	}
-	// Type-check the declared params up front (dedupe, valid identifiers).
-	for i := range v.Params {
-		p := &v.Params[i]
-		p.Name = strings.TrimSpace(p.Name)
-		if p.Name == "" {
-			return fmt.Errorf("param %d: name is required", i)
-		}
-		if !regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`).MatchString(p.Name) {
-			return fmt.Errorf("param %q: name must be a valid identifier", p.Name)
-		}
-		if !paramTypes[p.Type] {
-			return fmt.Errorf("param %q: type must be text, number, bool, or date (got %q)", p.Name, p.Type)
-		}
 	}
 	return nil
 }
@@ -483,7 +468,12 @@ func (s *Server) verifyDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.verifySQL(r.Context(), v.DatabaseID, v.SQL, v.Params, v.Values); err != nil {
+	// The param set is inferred from the SQL's $placeholders; verify runs with
+	// every param unbound (NULL), so this is a structural "does it run?" check
+	// that needs no stand-in values. (verifyFormSQL would build values from
+	// declared defaults, but a pre-save verify has no stored defaults yet.)
+	params := mergeParams(v.SQL, nil)
+	if err := s.verifySQL(r.Context(), v.DatabaseID, v.SQL, params, nil); err != nil {
 		// A failure to connect to the configured database (it's down or mis-
 		// configured) is the caller's problem to fix, so surface it verbatim as
 		// a 400 (the caller's database, not the app's). Anything else — a bad

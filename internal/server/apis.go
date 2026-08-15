@@ -163,9 +163,10 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	if a.Params == nil {
-		a.Params = []BindParam{}
-	}
+	// The param set is dictated by the SQL's $placeholders, not the client:
+	// infer it (nothing to preserve on create, so all params start as
+	// optional text).
+	a.Params = mergeParams(a.SQL, nil)
 
 	key, err := newApiKey()
 	if err != nil {
@@ -235,11 +236,11 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 	a.Title = in.Title
 	a.Description = in.Description
 	a.SQL = in.SQL
-	a.Params = in.Params
-	if a.Params == nil {
-		a.Params = []BindParam{}
-	}
 	a.DatabaseID = in.DatabaseID
+	// The param set is dictated by the SQL's $placeholders, not the client:
+	// infer it from the new SQL, preserving the stored row's metadata
+	// (type/required/default) by name across the edit.
+	a.Params = mergeParams(a.SQL, a.Params)
 
 	err = s.db.QueryRow(r.Context(), `
 		UPDATE apis

@@ -74,7 +74,7 @@ func validateApiSpec(a *Api) error {
 	if !regexp.MustCompile(queryNamePattern).MatchString(a.Name) {
 		return fmt.Errorf("name must match ^[a-z0-9][a-z0-9_-]*$")
 	}
-	if err := validateBoundSQL(a.Title, a.SQL, a.DatabaseID, a.Params); err != nil {
+	if err := validateBoundSQL(a.Title, a.SQL, a.DatabaseID); err != nil {
 		return err
 	}
 	if !isWriteStatement(a.SQL) {
@@ -91,7 +91,7 @@ func validateApiSpec(a *Api) error {
 // (including a data-modifying CTE or `SELECT ... FOR UPDATE`) with a clear
 // runtime error even if one slips past this first-keyword check.
 func validateDashboardSpec(d *Dashboard) error {
-	if err := validateBoundSQL(d.Title, d.SQL, d.DatabaseID, d.Params); err != nil {
+	if err := validateBoundSQL(d.Title, d.SQL, d.DatabaseID); err != nil {
 		return err
 	}
 	if isWriteStatement(d.SQL) {
@@ -101,9 +101,12 @@ func validateDashboardSpec(d *Dashboard) error {
 }
 
 // validateBoundSQL validates the parts dashboards and APIs share: a non-empty
-// title, a non-empty SQL body, a required database, and a well-formed bind-param
-// spec (trimmed names, valid identifiers, no dups, known types).
-func validateBoundSQL(title, sql string, databaseID *int64, params []BindParam) error {
+// title, a non-empty SQL body, and a required database. It deliberately does
+// NOT validate a bind-param spec: the param set is inferred from the SQL's
+// $placeholders (see mergeParams), so there is no client-authored list to
+// check. Inferred names are valid identifiers by construction and new params
+// default to type "text", so no param-level validation is needed here.
+func validateBoundSQL(title, sql string, databaseID *int64) error {
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return fmt.Errorf("title is required")
@@ -113,25 +116,6 @@ func validateBoundSQL(title, sql string, databaseID *int64, params []BindParam) 
 	}
 	if databaseID == nil || *databaseID <= 0 {
 		return fmt.Errorf("a database is required")
-	}
-
-	seen := map[string]bool{}
-	for i := range params {
-		p := &params[i]
-		p.Name = strings.TrimSpace(p.Name)
-		if p.Name == "" {
-			return fmt.Errorf("param %d: name is required", i)
-		}
-		if !regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`).MatchString(p.Name) {
-			return fmt.Errorf("param %q: name must be a valid identifier", p.Name)
-		}
-		if seen[p.Name] {
-			return fmt.Errorf("duplicate param %q", p.Name)
-		}
-		seen[p.Name] = true
-		if !paramTypes[p.Type] {
-			return fmt.Errorf("param %q: type must be text, number, bool, or date (got %q)", p.Name, p.Type)
-		}
 	}
 	return nil
 }
@@ -278,6 +262,57 @@ func convertParam(raw any, typ, name string) (any, error) {
 	default:
 		return nil, fmt.Errorf("param %q: unknown type %q", name, typ)
 	}
+}
+
+// parseParamNames extracts the bind-parameter names declared in a SQL template,
+// in first-seen order and deduped. A bind placeholder is `$` immediately
+// followed by a valid identifier ([A-Za-z_][A-Za-z0-9_]*); anything else ($1,
+// $, $foo-bar) is not a declared param and is left as literal text by
+// buildBoundSQL, so it is not a name here either. Keeping this in lockstep with
+// buildBoundSQL is what makes it safe to treat the placeholder set as the
+// declared param set.
+//
+// This is the single source of truth for "which params does this query have":
+// the manual create/update endpoints, the pre-save verify check, and the
+// agent's SQL-editing tools all derive the param set from here, so a query's
+// params are always exactly its placeholders — never a hand-authored list.
+func parseParamNames(sql string) []string {
+	var names []string
+	seen := map[string]bool{}
+	re := regexp.MustCompile(`\$([A-Za-z_][A-Za-z0-9_]*)`)
+	for _, m := range re.FindAllStringSubmatch(sql, -1) {
+		name := m[1]
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// mergeParams recomputes the declared params from a SQL body, preserving the
+// per-param metadata (type / required / default) of params that survive across
+// edits by name. New placeholders start as optional text params; placeholders
+// that disappear from the SQL are dropped. The returned set is always exactly
+// the placeholder set — there is no way to add or delete a param by hand. The
+// `existing` set is the stored row's params for the create/update endpoints
+// and the working dashboard's params for the agent's tools; the frontend
+// mirrors this for live display.
+func mergeParams(sql string, existing []BindParam) []BindParam {
+	byName := map[string]BindParam{}
+	for _, p := range existing {
+		byName[p.Name] = p
+	}
+	names := parseParamNames(sql)
+	out := make([]BindParam, 0, len(names))
+	for _, name := range names {
+		if prev, ok := byName[name]; ok {
+			out = append(out, prev)
+		} else {
+			out = append(out, BindParam{Name: name, Type: "text"})
+		}
+	}
+	return out
 }
 
 // orderOf returns the declared param names in schema order, so buildBoundSQL

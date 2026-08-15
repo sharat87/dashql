@@ -112,13 +112,13 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 // The spec payload shared by create and update. Dashboards carry no name (and
 // no kind) — they are always read-only SELECT views; their URL slug derives
-// from `title`.
+// from `title`. The server infers the param set from the SQL's $placeholders,
+// so the client sends no `params`.
 export interface DashboardSpec {
 	title: string
 	description: string
 	databaseId: number
 	sql: string
-	params: Param[]
 }
 
 export async function listDashboards(): Promise<Dashboard[]> {
@@ -175,12 +175,12 @@ export function runDashboard(
 
 // verifyDashboard runs a dashboard's SQL (before it's saved) against a database
 // and only confirms it executes without error — the server never reads the
-// rows. Returns normally on success and throws the query error on failure.
+// rows. The server infers the param set from the SQL's $placeholders and runs
+// with every param unbound (NULL), so the client sends only the SQL and the
+// database. Returns normally on success and throws the query error on failure.
 export function verifyDashboard(input: {
 	databaseId: number
 	sql: string
-	params: Param[]
-	values: Record<string, unknown>
 }): Promise<void> {
 	return request<{ ok: true }>("/api/dashboards/verify", {
 		method: "POST",
@@ -268,14 +268,14 @@ export async function saveDashboardChat(
 // --- APIs ------------------------------------------------------------------
 
 // The spec payload shared by create and update. `name` is create-only; the
-// server ignores it on update.
+// server ignores it on update. The server infers the param set from the SQL's
+// $placeholders, so the client sends no `params`.
 export interface ApiSpec {
 	name: string
 	title: string
 	description: string
 	databaseId: number
 	sql: string
-	params: Param[]
 }
 
 export async function listApis(): Promise<Api[]> {

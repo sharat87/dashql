@@ -132,15 +132,15 @@ func ptr(s string) *string { return &s }
 
 // --- tool execution (pure, no DB needed) -----------------------------------
 
-// TestMergeAgentParams verifies placeholder re-derivation preserves param
+// TestMergeParams verifies placeholder re-derivation preserves param
 // metadata by name: new placeholders become optional text, surviving params
 // keep their type/required/default, and dropped placeholders disappear.
-func TestMergeAgentParams(t *testing.T) {
+func TestMergeParams(t *testing.T) {
 	existing := []BindParam{
 		{Name: "level", Type: "number", Required: true, Default: "3"},
 		{Name: "gone", Type: "text"},
 	}
-	got := mergeAgentParams("SELECT * FROM t WHERE level = $level AND name = $name", existing)
+	got := mergeParams("SELECT * FROM t WHERE level = $level AND name = $name", existing)
 	want := []BindParam{
 		{Name: "level", Type: "number", Required: true, Default: "3"},
 		{Name: "name", Type: "text"},
@@ -577,5 +577,159 @@ func TestChatMessagesCascadeDelete(t *testing.T) {
 	}
 	if n != 0 {
 		t.Errorf("expected 0 orphaned llm_messages after delete, got %d", n)
+	}
+}
+
+// testSlug makes a unique, valid api-name slug from a test's name so api name
+// uniqueness can't collide across tests or against leftover rows from a prior
+// run. Lowercases and maps any non-[a-z0-9_-] rune to '_'.
+func testSlug(t *testing.T) string {
+	t.Helper()
+	s := strings.ToLower(t.Name())
+	return strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, s)
+}
+
+// TestCreateDashboardInfersParams verifies the manual create endpoint derives
+// the param set from the SQL's $placeholders and ignores any client-sent
+// params: a bogus param not in the SQL is dropped, and a placeholder in the SQL
+// is declared even if the client omitted it.
+func TestCreateDashboardInfersParams(t *testing.T) {
+	s := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s)
+
+	body := fmt.Sprintf(`{"title":"T","description":"","sql":"SELECT * FROM t WHERE level = $level","params":[{"name":"bogus","type":"text"}],"databaseId":%d}`, dbID)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/dashboards", strings.NewReader(body))
+	s.createDashboard(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create code = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Dashboard Dashboard `json:"dashboard"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, got.Dashboard.ID)
+	})
+	want := []BindParam{{Name: "level", Type: "text"}}
+	if len(got.Dashboard.Params) != 1 || got.Dashboard.Params[0] != want[0] {
+		t.Fatalf("params = %#v, want %#v (bogus client param ignored; $level inferred)", got.Dashboard.Params, want)
+	}
+}
+
+// TestUpdateDashboardPreservesInferredParams verifies update re-derives params
+// from the new SQL, preserving stored metadata (type/required/default) by name,
+// and ignores client-sent params.
+func TestUpdateDashboardPreservesInferredParams(t *testing.T) {
+	s := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s)
+
+	var id int64
+	if err := s.db.QueryRow(context.Background(), `
+		INSERT INTO dashboards (title, description, sql, params, database_id)
+		VALUES ('T', '', 'SELECT $level', '[{"name":"level","type":"number","required":true,"default":"3"}]'::jsonb, $1)
+		RETURNING id`, dbID).Scan(&id); err != nil {
+		t.Fatalf("insert dashboard: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id)
+	})
+
+	body := fmt.Sprintf(`{"title":"T","description":"","sql":"SELECT $level, $name","params":[{"name":"bogus","type":"text"}],"databaseId":%d}`, dbID)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/dashboards/"+strconv.FormatInt(id, 10), strings.NewReader(body))
+	s.updateDashboard(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update code = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Dashboard Dashboard `json:"dashboard"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	want := []BindParam{
+		{Name: "level", Type: "number", Required: true, Default: "3"},
+		{Name: "name", Type: "text"},
+	}
+	if len(got.Dashboard.Params) != 2 || got.Dashboard.Params[0] != want[0] || got.Dashboard.Params[1] != want[1] {
+		t.Fatalf("params = %#v, want %#v (level metadata preserved, $name inferred, bogus ignored)", got.Dashboard.Params, want)
+	}
+}
+
+// TestCreateApiInfersParams verifies the api create endpoint derives params from
+// the SQL's $placeholders and ignores client-sent params.
+func TestCreateApiInfersParams(t *testing.T) {
+	s := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s)
+	name := testSlug(t)
+	t.Cleanup(func() {
+		_, _ = s.db.Exec(context.Background(), `DELETE FROM apis WHERE name = $1`, name)
+	})
+
+	body := fmt.Sprintf(`{"name":%q,"title":"T","description":"","sql":"INSERT INTO t (x) VALUES ($x)","params":[{"name":"bogus","type":"text"}],"databaseId":%d}`, name, dbID)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/apis", strings.NewReader(body))
+	s.createApi(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create code = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Api Api `json:"api"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	want := []BindParam{{Name: "x", Type: "text"}}
+	if len(got.Api.Params) != 1 || got.Api.Params[0] != want[0] {
+		t.Fatalf("params = %#v, want %#v (bogus client param ignored; $x inferred)", got.Api.Params, want)
+	}
+}
+
+// TestUpdateApiPreservesInferredParams verifies api update re-derives params
+// from the new SQL, preserving stored metadata by name, and ignores
+// client-sent params.
+func TestUpdateApiPreservesInferredParams(t *testing.T) {
+	s := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s)
+	name := testSlug(t)
+
+	var id int64
+	if err := s.db.QueryRow(context.Background(), `
+		INSERT INTO apis (name, title, description, sql, params, database_id)
+		VALUES ($1, 'T', '', 'INSERT INTO t (x) VALUES ($x)', '[{"name":"x","type":"number","required":true,"default":"7"}]'::jsonb, $2)
+		RETURNING id`, name, dbID).Scan(&id); err != nil {
+		t.Fatalf("insert api: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.db.Exec(context.Background(), `DELETE FROM apis WHERE id = $1`, id)
+	})
+
+	body := fmt.Sprintf(`{"title":"T","description":"","sql":"INSERT INTO t (x, y) VALUES ($x, $y)","params":[{"name":"bogus","type":"text"}],"databaseId":%d}`, dbID)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/apis/"+strconv.FormatInt(id, 10), strings.NewReader(body))
+	s.updateApi(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update code = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Api Api `json:"api"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	want := []BindParam{
+		{Name: "x", Type: "number", Required: true, Default: "7"},
+		{Name: "y", Type: "text"},
+	}
+	if len(got.Api.Params) != 2 || got.Api.Params[0] != want[0] || got.Api.Params[1] != want[1] {
+		t.Fatalf("params = %#v, want %#v (x metadata preserved, $y inferred, bogus ignored)", got.Api.Params, want)
 	}
 }

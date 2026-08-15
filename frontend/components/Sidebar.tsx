@@ -123,7 +123,7 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 			</div>
 
 			{/* Account + logout pinned to the bottom */}
-			<div class="d-flex flex-wrap align-items-center gap-2 border-top p-3">
+			<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 border-top p-3">
 				<a
 					class="small text-body-secondary text-truncate text-decoration-none"
 					style={{ minWidth: 0 }}

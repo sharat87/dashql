@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type { Api, Database, Param, ParamType, SchemaTable } from "../types"
+import type { Api, Database, Param, SchemaTable } from "../types"
 import {
 	createApi,
 	getApi,
@@ -8,10 +8,10 @@ import {
 	updateApi,
 } from "./lib/api"
 import { autoResize } from "./lib/autoResize"
+import { mergeParams, paramMeta } from "./lib/params"
 import { submitSqlForm } from "./lib/sqlShortcut"
 
 const namePattern = /^[a-z0-9][a-z0-9_-]*$/
-const paramTypes: ParamType[] = ["text", "number", "bool", "date"]
 
 interface ApiFormProps {
 	mode: "create" | "edit"
@@ -146,21 +146,6 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 		}
 	}, [databaseId])
 
-	function updateParam(index: number, patch: Partial<Param>) {
-		setParams((prev) =>
-			prev.map((p, i) => (i === index ? { ...p, ...patch } : p)),
-		)
-	}
-	function addParam() {
-		setParams((prev) => [
-			...prev,
-			{ name: "", type: "text", required: false, default: "" },
-		])
-	}
-	function removeParam(index: number) {
-		setParams((prev) => prev.filter((_, i) => i !== index))
-	}
-
 	async function handleSubmit(e: Event) {
 		e.preventDefault()
 		setError("")
@@ -180,7 +165,6 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 			description,
 			databaseId,
 			sql,
-			params,
 		}
 		setSaving(true)
 		try {
@@ -381,7 +365,9 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 									placeholder="INSERT INTO logs (level, message) VALUES ($level, $message)"
 									onInput={(e) => {
 										const el = e.target as HTMLTextAreaElement
-										setSql(el.value)
+										const sql = el.value
+										setSql(sql)
+										setParams((prev) => mergeParams(sql, prev))
 										autoResize(el)
 									}}
 									onKeyDown={(e) => submitSqlForm(e)}
@@ -392,87 +378,38 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 							</div>
 
 							<section class="vstack gap-2">
-								<header class="d-flex flex-wrap align-items-center gap-2">
-									<span class="col-form-label pt-0">Parameters</span>
-									<span class="flex-grow-1" />
-									<button
-										type="button"
-										class="btn btn-outline-secondary btn-sm"
-										onClick={addParam}
-									>
-										Add param
-									</button>
+								<header class="d-flex align-items-center">
+									<span class="col-form-label pt-0 mb-0">Parameters</span>
 								</header>
 
-								{params.length === 0 && (
+								{params.length === 0 ? (
 									<p class="text-body-secondary small mb-0">
-										No parameters. Add one for each $placeholder in your SQL.
+										No parameters yet. Write a <code>$placeholder</code> in your
+										SQL to declare one.
+									</p>
+								) : (
+									<p class="text-body-secondary small mb-0">
+										Derived from the <code>$placeholders</code> in your SQL.
 									</p>
 								)}
 
-								{params.map((p, i) => (
-									<div key={i} class="border rounded p-2 vstack gap-2">
-										<div class="d-flex gap-2">
-											<input
-												class="form-control form-control-sm"
-												placeholder="name"
-												value={p.name}
-												onInput={(e) =>
-													updateParam(i, {
-														name: (e.target as HTMLInputElement).value,
-													})
-												}
-											/>
-											<select
-												class="form-select form-select-sm"
-												value={p.type}
-												onChange={(e) =>
-													updateParam(i, {
-														type: (e.target as HTMLSelectElement)
-															.value as ParamType,
-													})
-												}
-											>
-												{paramTypes.map((t) => (
-													<option value={t}>{t}</option>
-												))}
-											</select>
-											<button
-												type="button"
-												class="btn btn-outline-danger btn-sm"
-												aria-label={`Remove param ${p.name}`}
-												onClick={() => removeParam(i)}
-											>
-												<i class="bi bi-trash" />
-											</button>
-										</div>
-										<div class="d-flex gap-2 align-items-center">
-											<label class="form-check mb-0 text-nowrap">
-												<input
-													class="form-check-input"
-													type="checkbox"
-													checked={p.required}
-													onChange={(e) =>
-														updateParam(i, {
-															required: (e.target as HTMLInputElement).checked,
-														})
-													}
-												/>
-												<span class="form-check-label small">required</span>
-											</label>
-											<input
-												class="form-control form-control-sm"
-												placeholder="default"
-												value={p.default ?? ""}
-												onInput={(e) =>
-													updateParam(i, {
-														default: (e.target as HTMLInputElement).value,
-													})
-												}
-											/>
-										</div>
-									</div>
-								))}
+								<div class="d-flex flex-wrap gap-2">
+									{params.map((p) => (
+										<span
+											key={p.name}
+											class="border rounded px-2 py-1 d-inline-flex align-items-center gap-2"
+										>
+											<span class="font-monospace small fw-semibold">
+												${p.name}
+											</span>
+											{paramMeta(p) && (
+												<span class="text-body-secondary small">
+													{paramMeta(p)}
+												</span>
+											)}
+										</span>
+									))}
+								</div>
 							</section>
 
 							<div class="d-flex gap-2">
