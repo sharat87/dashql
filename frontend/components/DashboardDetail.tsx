@@ -163,17 +163,20 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 			)}
 
 			<div class="flex-fill overflow-auto pt-3" style={{ minHeight: 0 }}>
-				{error && <div class="alert alert-danger py-2 m-3">{error}</div>}
-				<Results
-					result={result}
-					sort={sort}
-					running={running}
-					onToggleSort={toggleSort}
-					onPage={(off) => {
-						setOffset(off)
-						void run({ offset: off })
-					}}
-				/>
+				{error ? (
+					<div class="alert alert-danger py-2 m-3">{error}</div>
+				) : (
+					<Results
+						result={result}
+						sort={sort}
+						running={running}
+						onToggleSort={toggleSort}
+						onPage={(off) => {
+							setOffset(off)
+							void run({ offset: off })
+						}}
+					/>
+				)}
 			</div>
 		</div>
 	)
