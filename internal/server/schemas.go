@@ -30,12 +30,12 @@ type schemaRequest struct {
 }
 
 // resolveSpec resolves the connection to use for a schema request: the stored
-// row when a database id is given, then any spec fields overlaid on top. A
-// blank password means "keep the stored one".
-func (s *Server) resolveSchemaSpec(ctx context.Context, req *schemaRequest) (*databaseSpec, error) {
+// row when a database id is given (scoped to the owning user), then any spec
+// fields overlaid on top. A blank password means "keep the stored one".
+func (s *Server) resolveSchemaSpec(ctx context.Context, userID int64, req *schemaRequest) (*databaseSpec, error) {
 	spec := &databaseSpec{}
 	if req.DatabaseID > 0 {
-		row, err := s.fetchDatabase(ctx, req.DatabaseID)
+		row, err := s.fetchDatabase(ctx, userID, req.DatabaseID)
 		if err != nil {
 			return nil, err
 		}
@@ -263,7 +263,7 @@ func (s *Server) handleSchema(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	spec, err := s.resolveSchemaSpec(r.Context(), &req)
+	spec, err := s.resolveSchemaSpec(r.Context(), currentUser(r).ID, &req)
 	if err != nil {
 		if err == errInvalidSchemaSpec {
 			http.Error(w, `{"error":"a database name is required"}`, http.StatusBadRequest)

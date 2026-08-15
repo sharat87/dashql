@@ -164,7 +164,7 @@ func systemPrompt() string {
 // transcript at request time on a copy and is never persisted to llm_messages,
 // so it reflects the live dashboard on every request (including mid-turn tool
 // continuations) without ever being replayed from stale history.
-func (s *Server) ephemeralContext(ctx context.Context, d *Dashboard) string {
+func (s *Server) ephemeralContext(ctx context.Context, userID int64, d *Dashboard) string {
 	var b strings.Builder
 
 	dbID := int64(0)
@@ -175,7 +175,7 @@ func (s *Server) ephemeralContext(ctx context.Context, d *Dashboard) string {
 	b.WriteString("\n\n# DATABASE SCHEMA\n")
 	if dbID > 0 {
 		b.WriteString("(target database " + fmt.Sprintf("%d", dbID) + " DDL)\n")
-		tables, err := s.fetchSchemaDDL(ctx, dbID)
+		tables, err := s.fetchSchemaDDL(ctx, userID, dbID)
 		if err != nil {
 			b.WriteString("Schema lookup failed: " + err.Error() + "\n")
 		} else if len(tables) == 0 {
@@ -235,9 +235,11 @@ func appendEphemeralContext(messages []ChatMessage, suffix string) []ChatMessage
 
 // fetchSchemaDDL reuses the existing schema dump (connectDatabase +
 // schemaQueryColumns + schemaQueryConstraints + renderSchema) to produce the
-// ordered list of user-table CREATE TABLE statements for database id.
-func (s *Server) fetchSchemaDDL(ctx context.Context, id int64) ([]schemaTable, error) {
-	conn, err := s.connectDatabase(ctx, id)
+// ordered list of user-table CREATE TABLE statements for database id. The
+// fetch is user-scoped so the agent only ever sees the schema of a database
+// the owner controls.
+func (s *Server) fetchSchemaDDL(ctx context.Context, userID, id int64) ([]schemaTable, error) {
+	conn, err := s.connectDatabase(ctx, userID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -336,8 +338,8 @@ func userQueryError(err error) string {
 // change is verified AND its param types re-inferred in one step: on a
 // non-empty msg the edit is not applied and the tool reports the error; on
 // success the inferred params are persisted with the new SQL.
-func (s *Server) verifyFormSQL(ctx context.Context, databaseID int64, sql string) ([]BindParam, string) {
-	ps, err := s.inferParamsForDB(ctx, databaseID, sql)
+func (s *Server) verifyFormSQL(ctx context.Context, userID, databaseID int64, sql string) ([]BindParam, string) {
+	ps, err := s.inferParamsForDB(ctx, userID, databaseID, sql)
 	if err != nil {
 		return paramsFromSQL(sql), userQueryError(err)
 	}
@@ -368,7 +370,7 @@ func dashboardToAgentForm(d *Dashboard) agentForm {
 // database before applying: on failure (or with no database selected) the edit
 // is NOT applied and the verification error is returned so the model can
 // correct and retry.
-func (s *Server) executeTool(ctx context.Context, dash *Dashboard, call ChatToolCall) (string, bool) {
+func (s *Server) executeTool(ctx context.Context, userID int64, dash *Dashboard, call ChatToolCall) (string, bool) {
 	var args map[string]any
 	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
 		return "error: invalid arguments", false
@@ -406,7 +408,7 @@ func (s *Server) executeTool(ctx context.Context, dash *Dashboard, call ChatTool
 		if dbID <= 0 {
 			return "error: no database selected, can't verify SQL", false
 		}
-		newParams, msg := s.verifyFormSQL(ctx, dbID, newSQL)
+		newParams, msg := s.verifyFormSQL(ctx, userID, dbID, newSQL)
 		if msg != "" {
 			return "error: verification failed: " + msg, false
 		}
@@ -445,7 +447,7 @@ func (s *Server) executeTool(ctx context.Context, dash *Dashboard, call ChatTool
 		if dbID <= 0 {
 			return "error: no database selected, can't verify SQL", false
 		}
-		newParams, msg := s.verifyFormSQL(ctx, dbID, newSQL)
+		newParams, msg := s.verifyFormSQL(ctx, userID, dbID, newSQL)
 		if msg != "" {
 			return "error: verification failed: " + msg, false
 		}
@@ -579,6 +581,10 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// All DB work below is scoped to the session user — the agent only ever
+	// sees and edits that user's dashboards and databases.
+	uid := currentUser(r).ID
+
 	form := *req.Form
 	if form.Params == nil {
 		form.Params = []BindParam{}
@@ -593,7 +599,7 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 	// front for creation rather than discovering it mid-turn.
 	var dash *Dashboard
 	if req.DashboardID > 0 {
-		d, err := s.fetchDashboard(r.Context(), req.DashboardID)
+		d, err := s.fetchDashboard(r.Context(), uid, req.DashboardID)
 		if err != nil {
 			if errors.Is(err, errNotFound) {
 				http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
@@ -626,7 +632,7 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 	for i := 0; i < agentMaxToolCalls; i++ {
 		// Fresh snapshot of the live dashboard + schema on the last message, on
 		// a copy — never persisted, never replayed stale.
-		withSnapshot := appendEphemeralContext(transcript, s.ephemeralContext(r.Context(), dash))
+		withSnapshot := appendEphemeralContext(transcript, s.ephemeralContext(r.Context(), uid, dash))
 
 		assistant, err := s.callDeepInfra(r.Context(), apiKey, withSnapshot)
 		if err != nil {
@@ -641,17 +647,17 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		for _, call := range calls {
-			result, changed := s.executeTool(r.Context(), dash, call)
+			result, changed := s.executeTool(r.Context(), uid, dash, call)
 			// A successful tool call mutates the dashboard; persist it so the
 			// edit IS the save. On the first persisted edit in create mode the
 			// row is created here.
 			if changed {
 				if dash.ID == 0 {
-					if err := s.createDashboardRow(r.Context(), dash); err != nil {
+					if err := s.createDashboardRow(r.Context(), uid, dash); err != nil {
 						writeErr(w, err)
 						return
 					}
-				} else if err := s.updateDashboardRow(r.Context(), dash); err != nil {
+				} else if err := s.updateDashboardRow(r.Context(), uid, dash); err != nil {
 					writeErr(w, err)
 					return
 				}
@@ -687,13 +693,13 @@ func (s *Server) routeDashboardChat(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// dashboardExists reports whether a dashboard row exists — the get/put chat
-// handlers need it to tell a missing dashboard (404) apart from a present one
-// with no messages yet (200 with []).
-func (s *Server) dashboardExists(ctx context.Context, id int64) (bool, error) {
+// dashboardExists reports whether a dashboard row exists for the owning user —
+// the get/put chat handlers need it to tell a missing/not-owned dashboard
+// (404) apart from a present one with no messages yet (200 with []).
+func (s *Server) dashboardExists(ctx context.Context, userID, id int64) (bool, error) {
 	var exists bool
 	err := s.db.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM dashboards WHERE id = $1)`, id).Scan(&exists)
+		`SELECT EXISTS(SELECT 1 FROM dashboards WHERE id = $1 AND user_id = $2)`, id, userID).Scan(&exists)
 	return exists, err
 }
 
@@ -706,7 +712,7 @@ func (s *Server) getDashboardChat(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	exists, err := s.dashboardExists(r.Context(), id)
+	exists, err := s.dashboardExists(r.Context(), currentUser(r).ID, id)
 	if err != nil {
 		handleQueryErr(w, err)
 		return
@@ -780,6 +786,7 @@ func (s *Server) putDashboardChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	uid := currentUser(r).ID
 	tx, err := s.db.Begin(r.Context())
 	if err != nil {
 		writeErr(w, err)
@@ -789,7 +796,7 @@ func (s *Server) putDashboardChat(w http.ResponseWriter, r *http.Request) {
 
 	var exists bool
 	if err := tx.QueryRow(r.Context(),
-		`SELECT EXISTS(SELECT 1 FROM dashboards WHERE id = $1)`, id).Scan(&exists); err != nil {
+		`SELECT EXISTS(SELECT 1 FROM dashboards WHERE id = $1 AND user_id = $2)`, id, uid).Scan(&exists); err != nil {
 		writeErr(w, err)
 		return
 	}

@@ -26,6 +26,11 @@ type Api struct {
 	Params      []BindParam `json:"params,omitempty"`
 	CreatedAt   time.Time   `json:"createdAt"`
 	UpdatedAt   time.Time   `json:"updatedAt"`
+
+	// UserID is the owning user. Never serialized — it is internal plumbing so
+	// the public write API (which has no session user) can connect to the api's
+	// database as the api's owner rather than as nobody.
+	UserID int64 `json:"-"`
 }
 
 // apiListRow is the lightweight row shape used by list queries (no SQL body).
@@ -42,17 +47,19 @@ type apiListRow struct {
 
 // --- persistence -----------------------------------------------------------
 
-func (s *Server) fetchApi(ctx context.Context, id int64) (*Api, error) {
+// fetchApi loads an api row, scoped to the owning user. A row that exists but
+// belongs to another user is indistinguishable from a missing one (errNotFound).
+func (s *Server) fetchApi(ctx context.Context, userID, id int64) (*Api, error) {
 	var a Api
 	var stored qParamsJSON
 	err := s.db.QueryRow(ctx, `
 		SELECT id, name, title, description, sql, params, database_id,
 		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
-		       created_at, updated_at
-		FROM apis WHERE id = $1
-	`, id).Scan(
+		       created_at, updated_at, user_id
+		FROM apis WHERE id = $1 AND user_id = $2
+	`, id, userID).Scan(
 		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
-		&stored, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt,
+		&stored, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt, &a.UserID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -65,6 +72,10 @@ func (s *Server) fetchApi(ctx context.Context, id int64) (*Api, error) {
 	return &a, nil
 }
 
+// fetchApiByName is the unscoped public lookup by endpoint slug — the public
+// write API (/api/q/{name}) is authorized by its Bearer key, not a session, so
+// it fetches by name regardless of owner. It returns the owner's user_id so
+// the caller can connect to the api's database as that owner.
 func (s *Server) fetchApiByName(ctx context.Context, name string) (*Api, error) {
 	var a Api
 	var stored qParamsJSON
@@ -72,11 +83,11 @@ func (s *Server) fetchApiByName(ctx context.Context, name string) (*Api, error) 
 	err := s.db.QueryRow(ctx, `
 		SELECT id, name, title, description, sql, params, database_id,
 		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
-		       created_at, updated_at
+		       created_at, updated_at, user_id
 		FROM apis WHERE name = $1
 	`, name).Scan(
 		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
-		&stored, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt,
+		&stored, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt, &a.UserID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -129,8 +140,8 @@ func (s *Server) listApis(w http.ResponseWriter, r *http.Request) {
 		SELECT id, name, title, description, database_id,
 		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
 		       created_at, updated_at
-		FROM apis ORDER BY title
-	`)
+		FROM apis WHERE user_id = $1 ORDER BY title
+	`, currentUser(r).ID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -165,10 +176,12 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
+	uid := currentUser(r).ID
 	// Params: names are pure f(SQL); types are inferred from the target DB's
 	// schema. The inference (Parse) IS the verification — a syntax/column/
-	// table error fails the save here with the Postgres message.
-	params, err := s.inferParamsForDB(r.Context(), *a.DatabaseID, a.SQL)
+	// table error fails the save here with the Postgres message. It also
+	// verifies the selected database belongs to the user.
+	params, err := s.inferParamsForDB(r.Context(), uid, *a.DatabaseID, a.SQL)
 	if err != nil {
 		writeInferErr(w, err)
 		return
@@ -183,11 +196,11 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 	h := apiKeyHash(key)
 
 	err = s.db.QueryRow(r.Context(), `
-		INSERT INTO apis (name, title, description, sql, params, database_id, api_key_hash)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO apis (name, title, description, sql, params, database_id, api_key_hash, user_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING id, created_at, updated_at
 	`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params),
-		a.DatabaseID, h,
+		a.DatabaseID, h, uid,
 	).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -208,7 +221,7 @@ func (s *Server) getApi(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	a, err := s.fetchApi(r.Context(), id)
+	a, err := s.fetchApi(r.Context(), currentUser(r).ID, id)
 	if err != nil {
 		handleQueryErr(w, err)
 		return
@@ -224,7 +237,8 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	a, err := s.fetchApi(r.Context(), id)
+	uid := currentUser(r).ID
+	a, err := s.fetchApi(r.Context(), uid, id)
 	if err != nil {
 		handleQueryErr(w, err)
 		return
@@ -246,8 +260,9 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 	a.DatabaseID = in.DatabaseID
 	// Params: names are pure f(new SQL); types re-inferred from the target
 	// DB's schema. The inference (Parse) IS the verification — a syntax/
-	// column/table error fails the save here with the Postgres message.
-	params, err := s.inferParamsForDB(r.Context(), *a.DatabaseID, a.SQL)
+	// column/table error fails the save here with the Postgres message. It
+	// also re-verifies the selected database belongs to the user.
+	params, err := s.inferParamsForDB(r.Context(), uid, *a.DatabaseID, a.SQL)
 	if err != nil {
 		writeInferErr(w, err)
 		return
@@ -257,9 +272,9 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 	err = s.db.QueryRow(r.Context(), `
 		UPDATE apis
 		SET title = $1, description = $2, sql = $3, params = $4, database_id = $5
-		WHERE id = $6
+		WHERE id = $6 AND user_id = $7
 		RETURNING created_at, updated_at
-	`, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, a.ID,
+	`, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, a.ID, uid,
 	).Scan(&a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		writeErr(w, err)
@@ -275,7 +290,7 @@ func (s *Server) deleteApi(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	tag, err := s.db.Exec(r.Context(), `DELETE FROM apis WHERE id = $1`, id)
+	tag, err := s.db.Exec(r.Context(), `DELETE FROM apis WHERE id = $1 AND user_id = $2`, id, currentUser(r).ID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -295,7 +310,8 @@ func (s *Server) regenerateApiKey(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if _, err := s.fetchApi(r.Context(), id); err != nil {
+	uid := currentUser(r).ID
+	if _, err := s.fetchApi(r.Context(), uid, id); err != nil {
 		handleQueryErr(w, err)
 		return
 	}
@@ -306,7 +322,7 @@ func (s *Server) regenerateApiKey(w http.ResponseWriter, r *http.Request) {
 	}
 	h := apiKeyHash(key)
 	if _, err := s.db.Exec(r.Context(),
-		`UPDATE apis SET api_key_hash = $1 WHERE id = $2`, h, id,
+		`UPDATE apis SET api_key_hash = $1 WHERE id = $2 AND user_id = $3`, h, id, uid,
 	); err != nil {
 		writeErr(w, err)
 		return
@@ -367,7 +383,10 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"this api has no database"}`, http.StatusBadRequest)
 		return
 	}
-	conn, err := s.connectDatabase(r.Context(), *a.DatabaseID)
+	// No session here — the Bearer key authorized the call. Connect to the
+	// api's database as its owner (the api row carries user_id), so the
+	// scoped fetchDatabase inside connectDatabase finds the row.
+	conn, err := s.connectDatabase(r.Context(), a.UserID, *a.DatabaseID)
 	if err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return

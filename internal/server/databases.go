@@ -130,12 +130,17 @@ func scanDatabase(sc pgx.Row) (*databaseRow, error) {
 	return &r, nil
 }
 
-func (s *Server) fetchDatabase(ctx context.Context, id int64) (*databaseRow, error) {
+// fetchDatabase loads a configured database row, scoped to the owning user.
+// A row that exists but belongs to another user is indistinguishable from a
+// missing one (errNotFound) — both 404 — so no account can probe another's
+// database configs by id. userID is the session user for admin handlers, or
+// the api's owner for the public write API path (see apis.go).
+func (s *Server) fetchDatabase(ctx context.Context, userID, id int64) (*databaseRow, error) {
 	return scanDatabase(s.db.QueryRow(ctx, `
 		SELECT id, title, host, port, database, "user", password,
 		       created_at, updated_at
-		FROM databases WHERE id = $1
-	`, id))
+		FROM databases WHERE id = $1 AND user_id = $2
+	`, id, userID))
 }
 
 // --- handlers --------------------------------------------------------------
@@ -171,17 +176,19 @@ func (s *Server) routeDatabaseDetail(w http.ResponseWriter, r *http.Request) {
 // apiCount), so the UI can show a database's usage without an N+1 of detail
 // calls.
 func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
+	uid := currentUser(r).ID
 	rows, err := s.db.Query(r.Context(), `
 		SELECT d.id, d.title, d.host, d.port, d.database, d."user", d.password,
 		       d.created_at, d.updated_at,
 		       count(dash.id)::int AS dashboard_count,
 		       count(api.id)::int AS api_count
 		FROM databases d
-		LEFT JOIN dashboards dash ON dash.database_id = d.id
-		LEFT JOIN apis api ON api.database_id = d.id
+		LEFT JOIN dashboards dash ON dash.database_id = d.id AND dash.user_id = d.user_id
+		LEFT JOIN apis api ON api.database_id = d.id AND api.user_id = d.user_id
+		WHERE d.user_id = $1
 		GROUP BY d.id
 		ORDER BY d.title
-	`)
+	`, uid)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -229,13 +236,14 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	uid := currentUser(r).ID
 	var d Database
 	err := s.db.QueryRow(r.Context(), `
-		INSERT INTO databases (title, host, port, database, "user", password)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO databases (title, host, port, database, "user", password, user_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING id, created_at, updated_at
 	`, spec.Title, normHost(spec.Host), normPort(spec.Port),
-		spec.Database, spec.User, spec.Password,
+		spec.Database, spec.User, spec.Password, uid,
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -259,7 +267,7 @@ func (s *Server) getDatabase(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	row, err := s.fetchDatabase(r.Context(), id)
+	row, err := s.fetchDatabase(r.Context(), currentUser(r).ID, id)
 	if err != nil {
 		handleQueryErr(w, err)
 		return
@@ -278,7 +286,8 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	existing, err := s.fetchDatabase(r.Context(), id)
+	uid := currentUser(r).ID
+	existing, err := s.fetchDatabase(r.Context(), uid, id)
 	if err != nil {
 		handleQueryErr(w, err)
 		return
@@ -304,10 +313,10 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 	err = s.db.QueryRow(r.Context(), `
 		UPDATE databases
 		SET title = $1, host = $2, port = $3, database = $4, "user" = $5, password = $6
-		WHERE id = $7
+		WHERE id = $7 AND user_id = $8
 		RETURNING id, created_at, updated_at
 	`, spec.Title, normHost(spec.Host), normPort(spec.Port), spec.Database,
-		spec.User, spec.Password, id,
+		spec.User, spec.Password, id, uid,
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		writeErr(w, err)
@@ -328,11 +337,12 @@ func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	uid := currentUser(r).ID
 	var refCount int
 	err := s.db.QueryRow(r.Context(), `
-		SELECT (SELECT count(*) FROM dashboards WHERE database_id = $1)
-		     + (SELECT count(*) FROM apis WHERE database_id = $1)
-	`, id).Scan(&refCount)
+		SELECT (SELECT count(*) FROM dashboards WHERE database_id = $1 AND user_id = $2)
+		     + (SELECT count(*) FROM apis WHERE database_id = $1 AND user_id = $2)
+	`, id, uid).Scan(&refCount)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -341,7 +351,7 @@ func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"this database still has dashboards or apis; move or delete them first"}`, http.StatusConflict)
 		return
 	}
-	tag, err := s.db.Exec(r.Context(), `DELETE FROM databases WHERE id = $1`, id)
+	tag, err := s.db.Exec(r.Context(), `DELETE FROM databases WHERE id = $1 AND user_id = $2`, id, uid)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -370,9 +380,11 @@ func normPort(p int) int {
 
 // connectDatabase opens a live connection to database id and returns it. The
 // caller is responsible for closing it. It fails loudly if the database row is
-// missing or the connection cannot be made.
-func (s *Server) connectDatabase(ctx context.Context, id int64) (*pgx.Conn, error) {
-	row, err := s.fetchDatabase(ctx, id)
+// missing/not owned or the connection cannot be made. The userID scopes the
+// fetch: the session user for admin paths, or the api's owner for the public
+// write API path (which has no session).
+func (s *Server) connectDatabase(ctx context.Context, userID, id int64) (*pgx.Conn, error) {
+	row, err := s.fetchDatabase(ctx, userID, id)
 	if err != nil {
 		return nil, err
 	}

@@ -10,7 +10,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,10 +22,17 @@ import (
 
 // --- test setup ------------------------------------------------------------
 
-// newTestAgentServer connects to the config DB (DB_URL), ensures migrations are
-// applied, and returns a Server backed by it. Skips when DB_URL is unset so the
-// package still builds/tests without a database.
-func newTestAgentServer(t *testing.T) *Server {
+// testUserSeq makes throwaway test-user emails unique across tests and runs.
+var testUserSeq int64
+
+// newTestAgentServer connects to the config DB (DB_URL), applies migrations,
+// and returns a Server backed by it plus the id of a throwaway test user it
+// creates. All test fixtures (databases, dashboards, apis) are owned by that
+// user and deleted with it (ON DELETE CASCADE) on cleanup, so tests never
+// pollute the owner's account — the very isolation the ownership model exists
+// to provide. Skips when DB_URL is unset so the package still builds/tests
+// without a database.
+func newTestAgentServer(t *testing.T) (*Server, int64) {
 	t.Helper()
 	url := os.Getenv("DB_URL")
 	if url == "" {
@@ -37,17 +46,38 @@ func newTestAgentServer(t *testing.T) *Server {
 	if err := migrations.Run(pool); err != nil {
 		t.Fatalf("run migrations: %v", err)
 	}
-	return New(pool)
+
+	// Inserted directly (bypassing the signup allowlist) so a test can run
+	// without touching the owner's credentials. Cascade removes its databases,
+	// dashboards, apis, and their llm_messages.
+	seq := atomic.AddInt64(&testUserSeq, 1)
+	var uid int64
+	err = pool.QueryRow(context.Background(), `
+		INSERT INTO users (email, password_hash)
+		VALUES ($1, 'test-hash')
+		RETURNING id
+	`, fmt.Sprintf("test-%d-%d@dashql.local", time.Now().UnixNano(), seq)).Scan(&uid)
+	if err != nil {
+		t.Fatalf("create test user: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, uid)
+	})
+	return New(pool), uid
 }
 
-// insertTestDatabase inserts a throwaway configured database row and returns
-// its id (dashboards require a NOT NULL database_id reference). The row is
-// deleted on test cleanup.
+// withTestUser stamps the test user onto the request context so the auth-gated
+// handlers under test see a logged-in user (the real ServeHTTP middleware
+// would have done this).
+func withTestUser(r *http.Request, userID int64) *http.Request {
+	return withUser(r, &User{ID: userID})
+}
+
 // insertTestDatabase inserts a configured-database row that mirrors DB_URL, so
-// it is actually connectable. Save-time inference now connects to the target
-// database to verify the SQL (the Parse), so a fake/unreachable row would fail
-// every create/update. The row is deleted on test cleanup.
-func insertTestDatabase(t *testing.T, s *Server) int64 {
+// it is actually connectable, owned by userID. Save-time inference connects to
+// the target database to verify the SQL (the Parse), so a fake/unreachable row
+// would fail every create/update. The row is deleted on test cleanup.
+func insertTestDatabase(t *testing.T, s *Server, userID int64) int64 {
 	t.Helper()
 	u, err := url.Parse(os.Getenv("DB_URL"))
 	if err != nil {
@@ -66,10 +96,10 @@ func insertTestDatabase(t *testing.T, s *Server) int64 {
 
 	var id int64
 	err = s.db.QueryRow(context.Background(), `
-		INSERT INTO databases (title, host, port, database, "user", password)
-		VALUES ('Agent test DB', $1, $2, $3, $4, $5)
+		INSERT INTO databases (title, host, port, database, "user", password, user_id)
+		VALUES ('Agent test DB', $1, $2, $3, $4, $5, $6)
 		RETURNING id
-	`, host, port, db, user, pass).Scan(&id)
+	`, host, port, db, user, pass, userID).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert database: %v", err)
 	}
@@ -79,19 +109,19 @@ func insertTestDatabase(t *testing.T, s *Server) int64 {
 	return id
 }
 
-// insertTestDashboard inserts a throwaway dashboard (no transcript — its
-// llm_messages rows cascade away with it). The row is deleted on test cleanup.
-// The dashboards table has no ON DELETE CASCADE to its database, so this must
-// run before the database's cleanup — registering it here (after
-// insertTestDatabase) does exactly that, since t.Cleanup runs LIFO.
-func insertTestDashboard(t *testing.T, s *Server, dbID int64) int64 {
+// insertTestDashboard inserts a throwaway dashboard owned by userID (no
+// transcript — its llm_messages rows cascade away with it). The row is deleted
+// on test cleanup. The dashboards table has no ON DELETE CASCADE to its
+// database, so this must run before the database's cleanup — registering it
+// here (after insertTestDatabase) does exactly that, since t.Cleanup runs LIFO.
+func insertTestDashboard(t *testing.T, s *Server, userID, dbID int64) int64 {
 	t.Helper()
 	var id int64
 	err := s.db.QueryRow(context.Background(), `
-		INSERT INTO dashboards (title, description, sql, database_id)
-		VALUES ('Agent test', '', 'SELECT 1', $1)
+		INSERT INTO dashboards (title, description, sql, database_id, user_id)
+		VALUES ('Agent test', '', 'SELECT 1', $1, $2)
 		RETURNING id
-	`, dbID).Scan(&id)
+	`, dbID, userID).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert dashboard: %v", err)
 	}
@@ -202,7 +232,7 @@ func TestExecuteToolNoDatabaseRefusesSQLEdits(t *testing.T) {
 
 	dash := &Dashboard{SQL: "SELECT 1"}
 
-	res, changed := s.executeTool(context.Background(), dash, newToolCall("set_sql", `{"sql":"SELECT * FROM nope"}`))
+	res, changed := s.executeTool(context.Background(), 0, dash, newToolCall("set_sql", `{"sql":"SELECT * FROM nope"}`))
 	if !strings.Contains(res, "no database selected") {
 		t.Fatalf("set_sql no-DB: got %q", res)
 	}
@@ -214,7 +244,7 @@ func TestExecuteToolNoDatabaseRefusesSQLEdits(t *testing.T) {
 	}
 
 	dash = &Dashboard{SQL: "SELECT 1"}
-	res, changed = s.executeTool(context.Background(), dash, newToolCall("replace_in_sql", `{"old":"1","new":"42"}`))
+	res, changed = s.executeTool(context.Background(), 0, dash, newToolCall("replace_in_sql", `{"old":"1","new":"42"}`))
 	if !strings.Contains(res, "no database selected") {
 		t.Fatalf("replace_in_sql no-DB: got %q", res)
 	}
@@ -235,7 +265,7 @@ func TestExecuteToolNonSQL(t *testing.T) {
 		Params: []BindParam{{Name: "level"}},
 	}
 
-	res, changed := s.executeTool(context.Background(), dash, newToolCall("set_title", `{"title":"My dash"}`))
+	res, changed := s.executeTool(context.Background(), 0, dash, newToolCall("set_title", `{"title":"My dash"}`))
 	if res != "ok" || !changed {
 		t.Fatalf("set_title: %q changed=%v", res, changed)
 	}
@@ -243,7 +273,7 @@ func TestExecuteToolNonSQL(t *testing.T) {
 		t.Fatalf("title = %q", dash.Title)
 	}
 
-	res, changed = s.executeTool(context.Background(), dash, newToolCall("set_description", `{"description":"desc"}`))
+	res, changed = s.executeTool(context.Background(), 0, dash, newToolCall("set_description", `{"description":"desc"}`))
 	if res != "ok" || !changed {
 		t.Fatalf("set_description: %q changed=%v", res, changed)
 	}
@@ -252,7 +282,7 @@ func TestExecuteToolNonSQL(t *testing.T) {
 	}
 
 	// set_param no longer exists — calling it is an unknown tool.
-	res, _ = s.executeTool(context.Background(), dash, newToolCall("set_param", `{"name":"level","type":"number"}`))
+	res, _ = s.executeTool(context.Background(), 0, dash, newToolCall("set_param", `{"name":"level","type":"number"}`))
 	if !strings.Contains(res, "unknown tool") {
 		t.Fatalf("set_param should be unknown now: %q", res)
 	}
@@ -264,19 +294,19 @@ func TestExecuteToolErrors(t *testing.T) {
 	s := &Server{}
 	dash := &Dashboard{SQL: "SELECT a, a FROM t", DatabaseID: dbPtr(1)}
 
-	res, changed := s.executeTool(context.Background(), dash, newToolCall("set_sql", `not json`))
+	res, changed := s.executeTool(context.Background(), 0, dash, newToolCall("set_sql", `not json`))
 	if !strings.Contains(res, "invalid arguments") || changed {
 		t.Fatalf("malformed args: %q changed=%v", res, changed)
 	}
-	res, changed = s.executeTool(context.Background(), dash, newToolCall("bogus_tool", `{}`))
+	res, changed = s.executeTool(context.Background(), 0, dash, newToolCall("bogus_tool", `{}`))
 	if !strings.Contains(res, "unknown tool") || changed {
 		t.Fatalf("unknown tool: %q changed=%v", res, changed)
 	}
-	res, changed = s.executeTool(context.Background(), dash, newToolCall("replace_in_sql", `{"old":"a","new":"b"}`))
+	res, changed = s.executeTool(context.Background(), 0, dash, newToolCall("replace_in_sql", `{"old":"a","new":"b"}`))
 	if !strings.Contains(res, "appears more than once") || changed {
 		t.Fatalf("replace multi-match: %q changed=%v", res, changed)
 	}
-	res, changed = s.executeTool(context.Background(), dash, newToolCall("replace_in_sql", `{"old":"zzz","new":"b"}`))
+	res, changed = s.executeTool(context.Background(), 0, dash, newToolCall("replace_in_sql", `{"old":"zzz","new":"b"}`))
 	if !strings.Contains(res, "not found") || changed {
 		t.Fatalf("replace no-match: %q changed=%v", res, changed)
 	}
@@ -322,6 +352,7 @@ func TestAgentChatCreateRequiresDatabase(t *testing.T) {
 	rec := httptest.NewRecorder()
 	payload := `{"messages":[{"role":"user","content":"build a dashboard"}],"form":{"title":"","databaseId":0},"dashboardId":0}`
 	req := httptest.NewRequest(http.MethodPost, "/api/agent/chat", strings.NewReader(payload))
+	req = withTestUser(req, 1) // any user; the no-database check fires before any DB touch
 	s.agentChat(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("code = %d, want 400; body=%s", rec.Code, rec.Body.String())
@@ -334,8 +365,8 @@ func TestAgentChatCreateRequiresDatabase(t *testing.T) {
 // TestAgentDashboardRowPersistence verifies the agent's row helpers create and
 // update a dashboard row, with the working object keeping its id. DB-backed.
 func TestAgentDashboardRowPersistence(t *testing.T) {
-	s := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s)
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
 	d := &Dashboard{
 		Title:       "Agent built",
 		Description: "",
@@ -343,7 +374,7 @@ func TestAgentDashboardRowPersistence(t *testing.T) {
 		Params:      []BindParam{{Name: "level"}},
 		DatabaseID:  dbPtr(dbID),
 	}
-	if err := s.createDashboardRow(context.Background(), d); err != nil {
+	if err := s.createDashboardRow(context.Background(), uid, d); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	if d.ID == 0 {
@@ -351,11 +382,11 @@ func TestAgentDashboardRowPersistence(t *testing.T) {
 	}
 
 	d.Title = "Renamed"
-	if err := s.updateDashboardRow(context.Background(), d); err != nil {
+	if err := s.updateDashboardRow(context.Background(), uid, d); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 
-	got, err := s.fetchDashboard(context.Background(), d.ID)
+	got, err := s.fetchDashboard(context.Background(), uid, d.ID)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
@@ -368,7 +399,7 @@ func TestAgentDashboardRowPersistence(t *testing.T) {
 }
 
 func TestAgentChatValidation(t *testing.T) {
-	s := newTestAgentServer(t)
+	s, _ := newTestAgentServer(t)
 
 	cases := []struct {
 		name    string
@@ -408,7 +439,7 @@ func TestAgentChatFormWithoutDatabaseIsValid(t *testing.T) {
 	// validation must reach the key check (500) — proving it was not tripped up
 	// by the missing/zero databaseId (which is valid), and no network call was
 	// attempted.
-	s := newTestAgentServer(t)
+	s, _ := newTestAgentServer(t)
 	t.Setenv("DEEPINFRA_API_KEY", "")
 	rec := httptest.NewRecorder()
 	payload := `{"messages":[{"role":"user","content":"hi"}],"form":{"title":"t"}}`
@@ -425,9 +456,9 @@ func TestAgentChatFormWithoutDatabaseIsValid(t *testing.T) {
 // --- GET/PUT chat roundtrip ------------------------------------------------
 
 func TestChatRoundtrip(t *testing.T) {
-	s := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s)
-	id := insertTestDashboard(t, s, dbID)
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
+	id := insertTestDashboard(t, s, uid, dbID)
 
 	transcript := `[
 		{"role":"user","content":"add a level param"},
@@ -439,14 +470,14 @@ func TestChatRoundtrip(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	preq := httptest.NewRequest(http.MethodPut, chatPath, strings.NewReader(`{"messages":`+transcript+`}`))
-	s.putDashboardChat(rec, preq)
+	s.putDashboardChat(rec, withTestUser(preq, uid))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT code = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
 
 	grec := httptest.NewRecorder()
 	greq := httptest.NewRequest(http.MethodGet, chatPath, nil)
-	s.getDashboardChat(grec, greq)
+	s.getDashboardChat(grec, withTestUser(greq, uid))
 	if grec.Code != http.StatusOK {
 		t.Fatalf("GET code = %d, want 200; body=%s", grec.Code, grec.Body.String())
 	}
@@ -467,10 +498,10 @@ func TestChatRoundtrip(t *testing.T) {
 	}
 
 	// A dashboard with no transcript returns [] (not null).
-	empty := insertTestDashboard(t, s, dbID)
+	empty := insertTestDashboard(t, s, uid, dbID)
 	erec := httptest.NewRecorder()
 	ereq := httptest.NewRequest(http.MethodGet, "/api/dashboards/"+strconv.FormatInt(empty, 10)+"/chat", nil)
-	s.getDashboardChat(erec, ereq)
+	s.getDashboardChat(erec, withTestUser(ereq, uid))
 	if erec.Code != http.StatusOK {
 		t.Fatalf("GET empty code = %d", erec.Code)
 	}
@@ -486,21 +517,21 @@ func TestChatRoundtrip(t *testing.T) {
 }
 
 func TestChatPutMissingDashboard(t *testing.T) {
-	s := newTestAgentServer(t)
+	s, uid := newTestAgentServer(t)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/dashboards/99999999/chat",
 		strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
-	s.putDashboardChat(rec, req)
+	s.putDashboardChat(rec, withTestUser(req, uid))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("code = %d, want 404; body=%s", rec.Code, rec.Body.String())
 	}
 }
 
 func TestChatGetMissingDashboard(t *testing.T) {
-	s := newTestAgentServer(t)
+	s, uid := newTestAgentServer(t)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/dashboards/99999999/chat", nil)
-	s.getDashboardChat(rec, req)
+	s.getDashboardChat(rec, withTestUser(req, uid))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("code = %d, want 404; body=%s", rec.Code, rec.Body.String())
 	}
@@ -513,9 +544,9 @@ func TestChatGetMissingDashboard(t *testing.T) {
 // history. History now lives in llm_messages (a separate table), so this also
 // confirms dashboard updates never touch it.
 func TestChatNotClobberedByUpdate(t *testing.T) {
-	s := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s)
-	id := insertTestDashboard(t, s, dbID)
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
+	id := insertTestDashboard(t, s, uid, dbID)
 
 	// Seed a transcript through the PUT endpoint, then update the dashboard's
 	// form fields, and verify the transcript still reads back intact.
@@ -524,7 +555,7 @@ func TestChatNotClobberedByUpdate(t *testing.T) {
 		"/api/dashboards/"+strconv.FormatInt(id, 10)+"/chat",
 		strings.NewReader(transcript))
 	prec := httptest.NewRecorder()
-	s.putDashboardChat(prec, preq)
+	s.putDashboardChat(prec, withTestUser(preq, uid))
 	if prec.Code != http.StatusOK {
 		t.Fatalf("seed PUT code = %d, want 200; body=%s", prec.Code, prec.Body.String())
 	}
@@ -532,7 +563,7 @@ func TestChatNotClobberedByUpdate(t *testing.T) {
 	rec := httptest.NewRecorder()
 	body := fmt.Sprintf(`{"title":"New title","description":"","sql":"SELECT 42","params":[],"databaseId":%d}`, dbID)
 	req := httptest.NewRequest(http.MethodPut, "/api/dashboards/"+strconv.FormatInt(id, 10), strings.NewReader(body))
-	s.updateDashboard(rec, req)
+	s.updateDashboard(rec, withTestUser(req, uid))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update code = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
@@ -540,7 +571,7 @@ func TestChatNotClobberedByUpdate(t *testing.T) {
 	grec := httptest.NewRecorder()
 	greq := httptest.NewRequest(http.MethodGet,
 		"/api/dashboards/"+strconv.FormatInt(id, 10)+"/chat", nil)
-	s.getDashboardChat(grec, greq)
+	s.getDashboardChat(grec, withTestUser(greq, uid))
 	if grec.Code != http.StatusOK {
 		t.Fatalf("GET code = %d; body=%s", grec.Code, grec.Body.String())
 	}
@@ -562,16 +593,16 @@ func TestChatNotClobberedByUpdate(t *testing.T) {
 // llm_messages rows via the ON DELETE CASCADE FK — so no orphan transcript
 // survives a dashboard.
 func TestChatMessagesCascadeDelete(t *testing.T) {
-	s := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s)
-	id := insertTestDashboard(t, s, dbID)
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
+	id := insertTestDashboard(t, s, uid, dbID)
 
 	transcript := `{"messages":[{"role":"user","content":"a"},{"role":"assistant","content":"b"}]}`
 	preq := httptest.NewRequest(http.MethodPut,
 		"/api/dashboards/"+strconv.FormatInt(id, 10)+"/chat",
 		strings.NewReader(transcript))
 	prec := httptest.NewRecorder()
-	s.putDashboardChat(prec, preq)
+	s.putDashboardChat(prec, withTestUser(preq, uid))
 	if prec.Code != http.StatusOK {
 		t.Fatalf("seed PUT code = %d; body=%s", prec.Code, prec.Body.String())
 	}
@@ -579,7 +610,7 @@ func TestChatMessagesCascadeDelete(t *testing.T) {
 	dreq := httptest.NewRequest(http.MethodDelete,
 		"/api/dashboards/"+strconv.FormatInt(id, 10), nil)
 	drec := httptest.NewRecorder()
-	s.deleteDashboard(drec, dreq)
+	s.deleteDashboard(drec, withTestUser(dreq, uid))
 	if drec.Code != http.StatusOK {
 		t.Fatalf("delete code = %d; body=%s", drec.Code, drec.Body.String())
 	}
@@ -614,13 +645,13 @@ func testSlug(t *testing.T) string {
 // from the resolved parameter OIDs) and ignores any client-sent params. $level
 // is compared to `id` (int4), so its inferred type is "number".
 func TestCreateDashboardInfersParams(t *testing.T) {
-	s := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s)
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
 
 	body := fmt.Sprintf(`{"title":"T","description":"","sql":"SELECT * FROM migration_log WHERE id = $level","params":[{"name":"bogus","type":"text"}],"databaseId":%d}`, dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/dashboards", strings.NewReader(body))
-	s.createDashboard(rec, req)
+	s.createDashboard(rec, withTestUser(req, uid))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create code = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -643,14 +674,14 @@ func TestCreateDashboardInfersParams(t *testing.T) {
 // new SQL against the target database and ignores client-sent params. $level
 // (→ id, int4) is "number"; $name (→ migration_name, text) is "text".
 func TestUpdateDashboardDerivesParams(t *testing.T) {
-	s := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s)
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
 
 	var id int64
 	if err := s.db.QueryRow(context.Background(), `
-		INSERT INTO dashboards (title, description, sql, database_id)
-		VALUES ('T', '', 'SELECT $level', $1)
-		RETURNING id`, dbID).Scan(&id); err != nil {
+		INSERT INTO dashboards (title, description, sql, database_id, user_id)
+		VALUES ('T', '', 'SELECT $level', $1, $2)
+		RETURNING id`, dbID, uid).Scan(&id); err != nil {
 		t.Fatalf("insert dashboard: %v", err)
 	}
 	t.Cleanup(func() {
@@ -660,7 +691,7 @@ func TestUpdateDashboardDerivesParams(t *testing.T) {
 	body := fmt.Sprintf(`{"title":"T","description":"","sql":"SELECT * FROM migration_log WHERE id = $level AND migration_name = $name","params":[{"name":"bogus"}],"databaseId":%d}`, dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/dashboards/"+strconv.FormatInt(id, 10), strings.NewReader(body))
-	s.updateDashboard(rec, req)
+	s.updateDashboard(rec, withTestUser(req, uid))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update code = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -680,8 +711,8 @@ func TestUpdateDashboardDerivesParams(t *testing.T) {
 // from the SQL against the target database and ignores client-sent params.
 // $x is inserted into migration_name (text), so its inferred type is "text".
 func TestCreateApiInfersParams(t *testing.T) {
-	s := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s)
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
 	name := testSlug(t)
 	t.Cleanup(func() {
 		_, _ = s.db.Exec(context.Background(), `DELETE FROM apis WHERE name = $1`, name)
@@ -690,7 +721,7 @@ func TestCreateApiInfersParams(t *testing.T) {
 	body := fmt.Sprintf(`{"name":%q,"title":"T","description":"","sql":"INSERT INTO migration_log (migration_name) VALUES ($x)","params":[{"name":"bogus"}],"databaseId":%d}`, name, dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/apis", strings.NewReader(body))
-	s.createApi(rec, req)
+	s.createApi(rec, withTestUser(req, uid))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create code = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -710,15 +741,15 @@ func TestCreateApiInfersParams(t *testing.T) {
 // SQL against the target database and ignores client-sent params. $x (→
 // migration_name, text) is "text"; $y (→ id, int4) is "number".
 func TestUpdateApiDerivesParams(t *testing.T) {
-	s := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s)
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
 	name := testSlug(t)
 
 	var id int64
 	if err := s.db.QueryRow(context.Background(), `
-		INSERT INTO apis (name, title, description, sql, database_id)
-		VALUES ($1, 'T', '', 'INSERT INTO migration_log (migration_name) VALUES ($x)', $2)
-		RETURNING id`, name, dbID).Scan(&id); err != nil {
+		INSERT INTO apis (name, title, description, sql, database_id, user_id)
+		VALUES ($1, 'T', '', 'INSERT INTO migration_log (migration_name) VALUES ($x)', $2, $3)
+		RETURNING id`, name, dbID, uid).Scan(&id); err != nil {
 		t.Fatalf("insert api: %v", err)
 	}
 	t.Cleanup(func() {
@@ -728,7 +759,7 @@ func TestUpdateApiDerivesParams(t *testing.T) {
 	body := fmt.Sprintf(`{"title":"T","description":"","sql":"INSERT INTO migration_log (migration_name, id) VALUES ($x, $y)","params":[{"name":"bogus"}],"databaseId":%d}`, dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/apis/"+strconv.FormatInt(id, 10), strings.NewReader(body))
-	s.updateApi(rec, req)
+	s.updateApi(rec, withTestUser(req, uid))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update code = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -822,8 +853,8 @@ func TestInferParamsDedupes(t *testing.T) {
 // Postgres message rather than silently storing an unverified query. The
 // pre-save verify endpoint is gone — saving is the verify now.
 func TestCreateDashboardBadSQLFailsSave(t *testing.T) {
-	s := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s)
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
 
 	// Defensive cleanup: if a regression lets the save through, don't leak the
 	// row. Registered before the request so it runs even on a fatal.
@@ -836,7 +867,7 @@ func TestCreateDashboardBadSQLFailsSave(t *testing.T) {
 	body := fmt.Sprintf(`{"title":%q,"description":"","sql":"SELECT nonexistent FROM migration_log","databaseId":%d}`, title, dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/dashboards", strings.NewReader(body))
-	s.createDashboard(rec, req)
+	s.createDashboard(rec, withTestUser(req, uid))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("create code = %d, want 400; body=%s", rec.Code, rec.Body.String())
 	}

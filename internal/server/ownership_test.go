@@ -1,0 +1,226 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"dashql/migrations"
+)
+
+// TestOwnershipIsolatesUsers is the core guarantee of the ownership model: a
+// database or dashboard created by one user is invisible and untouchable by
+// another. Listing, fetching, updating, running, and deleting all scope by the
+// logged-in user, and a cross-user id is indistinguishable from a missing one
+// (404, never 403 — so ownership is not leaked by a status distinction). It
+// also confirms a dashboard cannot be saved against another user's database
+// (the save-time inference connects via the scoped fetch). The public write API
+// (/api/q/{name}, API-key auth) is out of scope here.
+func TestOwnershipIsolatesUsers(t *testing.T) {
+	dbURL := os.Getenv("DB_URL")
+	if dbURL == "" {
+		t.Skip("DB_URL not set; skipping DB-backed test")
+	}
+	pool, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if err := migrations.Run(pool); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	// Two throwaway users sharing the one pool. Cascade deletes their data.
+	mkUser := func() int64 {
+		t.Helper()
+		seq := atomic.AddInt64(&testUserSeq, 1)
+		var id int64
+		if err := pool.QueryRow(context.Background(),
+			`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
+			fmt.Sprintf("iso-%d-%d@dashql.local", time.Now().UnixNano(), seq),
+		).Scan(&id); err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, id)
+		})
+		return id
+	}
+	alice := mkUser()
+	bob := mkUser()
+	if alice == bob {
+		t.Fatal("alice and bob must be different users")
+	}
+
+	s := New(pool)
+	// req stamps uid onto a request so the handler sees a logged-in user
+	// (the real ServeHTTP middleware would have done this).
+	req := func(method, path, body string, uid int64) *http.Request {
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		return withTestUser(httptest.NewRequest(method, path, rdr), uid)
+	}
+
+	// Alice creates a connectable database (mirrors DB_URL so inference runs).
+	u, err := url.Parse(dbURL)
+	if err != nil {
+		t.Fatalf("parse DB_URL: %v", err)
+	}
+	host := u.Hostname()
+	port := 5432
+	if p := u.Port(); p != "" {
+		if port, err = strconv.Atoi(p); err != nil {
+			t.Fatalf("parse port: %v", err)
+		}
+	}
+	dbname := strings.TrimPrefix(u.Path, "/")
+	dbuser := u.User.Username()
+	dbpass, _ := u.User.Password()
+
+	var aliceDB int64
+	if err := pool.QueryRow(context.Background(), `
+		INSERT INTO databases (title, host, port, database, "user", password, user_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+		"Alice DB", host, port, dbname, dbuser, dbpass, alice,
+	).Scan(&aliceDB); err != nil {
+		t.Fatalf("insert alice db: %v", err)
+	}
+	dbPath := "/api/databases/" + strconv.FormatInt(aliceDB, 10)
+
+	// Bob's list does not include Alice's database.
+	rec := httptest.NewRecorder()
+	s.listDatabases(rec, req(http.MethodGet, "/api/databases", "", bob))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob list databases: %d %s", rec.Code, rec.Body.String())
+	}
+	var listed struct {
+		Databases []Database `json:"databases"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	for _, d := range listed.Databases {
+		if d.ID == aliceDB {
+			t.Fatalf("bob should not see alice's database %d", aliceDB)
+		}
+	}
+
+	// Bob's GET on Alice's database id → 404 (indistinguishable from missing).
+	rec = httptest.NewRecorder()
+	s.getDatabase(rec, req(http.MethodGet, dbPath, "", bob))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("bob get alice db: %d (want 404) %s", rec.Code, rec.Body.String())
+	}
+
+	// Bob's DELETE on Alice's database id → 404, and the row survives.
+	rec = httptest.NewRecorder()
+	s.deleteDatabase(rec, req(http.MethodDelete, dbPath, "", bob))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("bob delete alice db: %d (want 404) %s", rec.Code, rec.Body.String())
+	}
+	if n := rowCount(t, pool, `SELECT count(*) FROM databases WHERE id = $1`, aliceDB); n != 1 {
+		t.Fatalf("alice's database was deleted by bob; rows=%d", n)
+	}
+
+	// Bob cannot create a dashboard pointing at Alice's database: save-time
+	// inference connects via the scoped fetchDatabase, which 404s for bob, so
+	// the save fails (never 200).
+	body := fmt.Sprintf(`{"title":"spy","description":"","sql":"SELECT 1","databaseId":%d}`, aliceDB)
+	rec = httptest.NewRecorder()
+	s.createDashboard(rec, req(http.MethodPost, "/api/dashboards", body, bob))
+	if rec.Code == http.StatusOK {
+		t.Fatalf("bob created a dashboard against alice's database (should be impossible)")
+	}
+
+	// Alice creates a dashboard against her own database.
+	body = fmt.Sprintf(`{"title":"Alice dash","description":"","sql":"SELECT 1","databaseId":%d}`, aliceDB)
+	rec = httptest.NewRecorder()
+	s.createDashboard(rec, req(http.MethodPost, "/api/dashboards", body, alice))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice create dashboard: %d %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Dashboard Dashboard `json:"dashboard"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	aliceDash := created.Dashboard.ID
+	dashPath := "/api/dashboards/" + strconv.FormatInt(aliceDash, 10)
+
+	// Bob's dashboard list excludes it.
+	rec = httptest.NewRecorder()
+	s.listDashboards(rec, req(http.MethodGet, "/api/dashboards", "", bob))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob list dashboards: %d %s", rec.Code, rec.Body.String())
+	}
+	var dlist struct {
+		Dashboards []dashboardListRow `json:"dashboards"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &dlist); err != nil {
+		t.Fatalf("decode dashboard list: %v", err)
+	}
+	for _, d := range dlist.Dashboards {
+		if d.ID == aliceDash {
+			t.Fatalf("bob should not see alice's dashboard %d", aliceDash)
+		}
+	}
+
+	// Bob GET → 404.
+	rec = httptest.NewRecorder()
+	s.getDashboard(rec, req(http.MethodGet, dashPath, "", bob))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("bob get alice dash: %d (want 404) %s", rec.Code, rec.Body.String())
+	}
+	// Bob DELETE → 404; row survives.
+	rec = httptest.NewRecorder()
+	s.deleteDashboard(rec, req(http.MethodDelete, dashPath, "", bob))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("bob delete alice dash: %d (want 404) %s", rec.Code, rec.Body.String())
+	}
+	if n := rowCount(t, pool, `SELECT count(*) FROM dashboards WHERE id = $1`, aliceDash); n != 1 {
+		t.Fatalf("alice's dashboard was deleted by bob; rows=%d", n)
+	}
+	// Bob RUN → 404 (fetchDashboard is scoped before any connection is made).
+	rec = httptest.NewRecorder()
+	s.runDashboard(rec, req(http.MethodPost, dashPath+"/run", `{}`, bob))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("bob run alice dash: %d (want 404) %s", rec.Code, rec.Body.String())
+	}
+
+	// Sanity: alice can still see and run her own dashboard.
+	rec = httptest.NewRecorder()
+	s.getDashboard(rec, req(http.MethodGet, dashPath, "", alice))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice get own dash: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	s.runDashboard(rec, req(http.MethodPost, dashPath+"/run", `{}`, alice))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice run own dash: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// rowCount runs a `SELECT count(*)` scalar query for a test assertion.
+func rowCount(t *testing.T, pool *pgxpool.Pool, q string, arg int64) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), q, arg).Scan(&n); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	return n
+}
