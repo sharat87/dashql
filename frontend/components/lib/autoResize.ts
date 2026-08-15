@@ -6,7 +6,14 @@
 // reflects the true content height (accounting for wrapped lines at narrow
 // phone widths), so we grow it to fit. We use scrollHeight rather than
 // counting "\n" because SQL lines wrap and span more than one rendered row.
+//
+// scrollHeight includes padding but not the top/bottom border. On a
+// border-box element (Bootstrap's form-control) setting height to scrollHeight
+// alone leaves the outer height short by the border, which shows as a 2–3px
+// vertical scrollbar. offsetHeight - clientHeight measures exactly the border
+// height, so we add it back to land flush against the content.
 export function autoResize(el: HTMLTextAreaElement): void {
 	el.style.height = "auto"
-	el.style.height = `${el.scrollHeight}px`
+	const borderY = el.offsetHeight - el.clientHeight
+	el.style.height = `${el.scrollHeight + borderY}px`
 }
