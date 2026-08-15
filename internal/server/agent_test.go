@@ -136,12 +136,12 @@ func ptr(s string) *string { return &s }
 // metadata by name: new placeholders become optional text, surviving params
 // keep their type/required/default, and dropped placeholders disappear.
 func TestMergeAgentParams(t *testing.T) {
-	existing := []agentParam{
+	existing := []BindParam{
 		{Name: "level", Type: "number", Required: true, Default: "3"},
 		{Name: "gone", Type: "text"},
 	}
 	got := mergeAgentParams("SELECT * FROM t WHERE level = $level AND name = $name", existing)
-	want := []agentParam{
+	want := []BindParam{
 		{Name: "level", Type: "number", Required: true, Default: "3"},
 		{Name: "name", Type: "text"},
 	}
@@ -167,65 +167,76 @@ func newToolCall(name, argsJSON string) ChatToolCall {
 	}
 }
 
+// dbPtr is a small helper for pointing a Dashboard at a database id.
+func dbPtr(id int64) *int64 { return &id }
+
 // TestExecuteToolNoDatabaseRefusesSQLEdits verifies the decision-1b behavior:
 // with no database selected, set_sql and replace_in_sql refuse to apply and
-// report a clear error, and the form's SQL is left untouched. No DB is needed
-// because the check happens before any verification.
+// report a clear error, and the dashboard's SQL is left untouched. No DB is
+// needed because the check happens before any verification.
 func TestExecuteToolNoDatabaseRefusesSQLEdits(t *testing.T) {
 	s := &Server{} // no db — the no-database path never touches it
 
-	form := &agentForm{SQL: "SELECT 1", DatabaseID: 0}
+	dash := &Dashboard{SQL: "SELECT 1"}
 
-	res := s.executeTool(context.Background(), form, newToolCall("set_sql", `{"sql":"SELECT * FROM nope"}`))
+	res, changed := s.executeTool(context.Background(), dash, newToolCall("set_sql", `{"sql":"SELECT * FROM nope"}`))
 	if !strings.Contains(res, "no database selected") {
 		t.Fatalf("set_sql no-DB: got %q", res)
 	}
-	if form.SQL != "SELECT 1" {
-		t.Fatalf("set_sql should not have applied, SQL = %q", form.SQL)
+	if changed {
+		t.Fatal("set_sql no-DB should report un-changed")
+	}
+	if dash.SQL != "SELECT 1" {
+		t.Fatalf("set_sql should not have applied, SQL = %q", dash.SQL)
 	}
 
-	form = &agentForm{SQL: "SELECT 1", DatabaseID: 0}
-	res = s.executeTool(context.Background(), form, newToolCall("replace_in_sql", `{"old":"1","new":"42"}`))
+	dash = &Dashboard{SQL: "SELECT 1"}
+	res, changed = s.executeTool(context.Background(), dash, newToolCall("replace_in_sql", `{"old":"1","new":"42"}`))
 	if !strings.Contains(res, "no database selected") {
 		t.Fatalf("replace_in_sql no-DB: got %q", res)
 	}
-	if form.SQL != "SELECT 1" {
-		t.Fatalf("replace_in_sql should not have applied, SQL = %q", form.SQL)
+	if changed {
+		t.Fatal("replace_in_sql no-DB should report un-changed")
+	}
+	if dash.SQL != "SELECT 1" {
+		t.Fatalf("replace_in_sql should not have applied, SQL = %q", dash.SQL)
 	}
 }
 
 // TestExecuteToolNonSQL verifies the tools that don't touch a database apply to
-// the form and return "ok": title, description, and param metadata.
+// the dashboard and return "ok": title, description, and param metadata.
 func TestExecuteToolNonSQL(t *testing.T) {
 	s := &Server{}
-	form := &agentForm{
-		Title:       "",
-		Description: "",
-		Params:      []agentParam{{Name: "level", Type: "text"}},
+	dash := &Dashboard{
+		Params: []BindParam{{Name: "level", Type: "text"}},
 	}
 
-	if res := s.executeTool(context.Background(), form, newToolCall("set_title", `{"title":"My dash"}`)); res != "ok" {
-		t.Fatalf("set_title: %q", res)
+	res, changed := s.executeTool(context.Background(), dash, newToolCall("set_title", `{"title":"My dash"}`))
+	if res != "ok" || !changed {
+		t.Fatalf("set_title: %q changed=%v", res, changed)
 	}
-	if form.Title != "My dash" {
-		t.Fatalf("title = %q", form.Title)
-	}
-
-	if res := s.executeTool(context.Background(), form, newToolCall("set_description", `{"description":"desc"}`)); res != "ok" {
-		t.Fatalf("set_description: %q", res)
-	}
-	if form.Description != "desc" {
-		t.Fatalf("description = %q", form.Description)
+	if dash.Title != "My dash" {
+		t.Fatalf("title = %q", dash.Title)
 	}
 
-	if res := s.executeTool(context.Background(), form, newToolCall("set_param", `{"name":"level","type":"number","required":true,"default":"7"}`)); res != "ok" {
-		t.Fatalf("set_param: %q", res)
+	res, changed = s.executeTool(context.Background(), dash, newToolCall("set_description", `{"description":"desc"}`))
+	if res != "ok" || !changed {
+		t.Fatalf("set_description: %q changed=%v", res, changed)
 	}
-	if form.Params[0].Type != "number" || !form.Params[0].Required || form.Params[0].Default != "7" {
-		t.Fatalf("param not updated: %#v", form.Params[0])
+	if dash.Description != "desc" {
+		t.Fatalf("description = %q", dash.Description)
 	}
 
-	if res := s.executeTool(context.Background(), form, newToolCall("set_param", `{"name":"missing","type":"text"}`)); !strings.Contains(res, "no param named") {
+	res, changed = s.executeTool(context.Background(), dash, newToolCall("set_param", `{"name":"level","type":"number","required":true,"default":"7"}`))
+	if res != "ok" || !changed {
+		t.Fatalf("set_param: %q changed=%v", res, changed)
+	}
+	if dash.Params[0].Type != "number" || !dash.Params[0].Required || dash.Params[0].Default != "7" {
+		t.Fatalf("param not updated: %#v", dash.Params[0])
+	}
+
+	res, _ = s.executeTool(context.Background(), dash, newToolCall("set_param", `{"name":"missing","type":"text"}`))
+	if !strings.Contains(res, "no param named") {
 		t.Fatalf("set_param unknown: %q", res)
 	}
 }
@@ -234,23 +245,110 @@ func TestExecuteToolNonSQL(t *testing.T) {
 // malformed args, unknown tools, and replace_in_sql's exact-once guarantee.
 func TestExecuteToolErrors(t *testing.T) {
 	s := &Server{}
-	form := &agentForm{SQL: "SELECT a, a FROM t", DatabaseID: 1}
+	dash := &Dashboard{SQL: "SELECT a, a FROM t", DatabaseID: dbPtr(1)}
 
-	if res := s.executeTool(context.Background(), form, newToolCall("set_sql", `not json`)); !strings.Contains(res, "invalid arguments") {
-		t.Fatalf("malformed args: %q", res)
+	res, changed := s.executeTool(context.Background(), dash, newToolCall("set_sql", `not json`))
+	if !strings.Contains(res, "invalid arguments") || changed {
+		t.Fatalf("malformed args: %q changed=%v", res, changed)
 	}
-	if res := s.executeTool(context.Background(), form, newToolCall("bogus_tool", `{}`)); !strings.Contains(res, "unknown tool") {
-		t.Fatalf("unknown tool: %q", res)
+	res, changed = s.executeTool(context.Background(), dash, newToolCall("bogus_tool", `{}`))
+	if !strings.Contains(res, "unknown tool") || changed {
+		t.Fatalf("unknown tool: %q changed=%v", res, changed)
 	}
-	if res := s.executeTool(context.Background(), form, newToolCall("replace_in_sql", `{"old":"a","new":"b"}`)); !strings.Contains(res, "appears more than once") {
-		t.Fatalf("replace multi-match: %q", res)
+	res, changed = s.executeTool(context.Background(), dash, newToolCall("replace_in_sql", `{"old":"a","new":"b"}`))
+	if !strings.Contains(res, "appears more than once") || changed {
+		t.Fatalf("replace multi-match: %q changed=%v", res, changed)
 	}
-	if res := s.executeTool(context.Background(), form, newToolCall("replace_in_sql", `{"old":"zzz","new":"b"}`)); !strings.Contains(res, "not found") {
-		t.Fatalf("replace no-match: %q", res)
+	res, changed = s.executeTool(context.Background(), dash, newToolCall("replace_in_sql", `{"old":"zzz","new":"b"}`))
+	if !strings.Contains(res, "not found") || changed {
+		t.Fatalf("replace no-match: %q changed=%v", res, changed)
 	}
 	// SQL untouched by all the above.
-	if form.SQL != "SELECT a, a FROM t" {
-		t.Fatalf("SQL should be untouched, got %q", form.SQL)
+	if dash.SQL != "SELECT a, a FROM t" {
+		t.Fatalf("SQL should be untouched, got %q", dash.SQL)
+	}
+}
+
+// TestDashboardFormRoundTrip verifies the Dashboard <-> agentForm conversion
+// preserves every field. Pure — no DB needed.
+func TestDashboardFormRoundTrip(t *testing.T) {
+	f := agentForm{
+		Title:       "T",
+		Description: "D",
+		SQL:         "SELECT $level",
+		Params:      []agentParam{{Name: "level", Type: "number", Required: true, Default: "3"}},
+		DatabaseID:  9,
+	}
+	d := &Dashboard{
+		Title:       f.Title,
+		Description: f.Description,
+		SQL:         f.SQL,
+		Params:      agentParamsToBind(f.Params),
+		DatabaseID:  dbPtr(9),
+	}
+	if d.Params[0].Type != "number" || d.Params[0].Default != "3" {
+		t.Fatalf("bind conversion: %#v", d.Params[0])
+	}
+	back := dashboardToAgentForm(d)
+	if back.Title != f.Title || back.Description != f.Description || back.SQL != f.SQL || back.DatabaseID != 9 {
+		t.Fatalf("round-trip mismatch: got %#v", back)
+	}
+	if len(back.Params) != 1 || back.Params[0].Name != "level" || back.Params[0].Type != "number" {
+		t.Fatalf("round-trip params: %#v", back.Params)
+	}
+}
+
+// TestAgentChatCreateRequiresDatabase verifies agent-based creation rejects a
+// request with no selected database before any upstream (network) call. Uses a
+// bare Server — the check fires before the loop touches the DB or network.
+func TestAgentChatCreateRequiresDatabase(t *testing.T) {
+	s := &Server{}
+	t.Setenv("DEEPINFRA_API_KEY", "test-key") // so we reach the DB-requirement check
+	rec := httptest.NewRecorder()
+	payload := `{"messages":[{"role":"user","content":"build a dashboard"}],"form":{"title":"","databaseId":0},"dashboardId":0}`
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/chat", strings.NewReader(payload))
+	s.agentChat(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d, want 400; body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "select a database") {
+		t.Fatalf("body should ask for a database, got %s", rec.Body.String())
+	}
+}
+
+// TestAgentDashboardRowPersistence verifies the agent's row helpers create and
+// update a dashboard row, with the working object keeping its id. DB-backed.
+func TestAgentDashboardRowPersistence(t *testing.T) {
+	s := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s)
+	d := &Dashboard{
+		Title:       "Agent built",
+		Description: "",
+		SQL:         "SELECT 1",
+		Params:      []BindParam{{Name: "level", Type: "text"}},
+		DatabaseID:  dbPtr(dbID),
+	}
+	if err := s.createDashboardRow(context.Background(), d); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if d.ID == 0 {
+		t.Fatal("create should set the working object's id")
+	}
+
+	d.Title = "Renamed"
+	if err := s.updateDashboardRow(context.Background(), d); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	got, err := s.fetchDashboard(context.Background(), d.ID)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if got.Title != "Renamed" {
+		t.Fatalf("title = %q, want Renamed", got.Title)
+	}
+	if len(got.Params) != 1 || got.Params[0].Name != "level" {
+		t.Fatalf("params = %#v", got.Params)
 	}
 }
 

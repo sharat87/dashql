@@ -153,6 +153,32 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"dashboard": d, "created": true})
 }
 
+// createDashboardRow inserts a brand-new dashboard and sets d.ID to the new id.
+// Unlike the manual createDashboard endpoint it skips spec validation: the agent
+// is allowed to persist a dashboard incrementally as it builds it up (a title
+// here, the SQL next), rather than requiring a complete valid spec up front.
+func (s *Server) createDashboardRow(ctx context.Context, d *Dashboard) error {
+	return s.db.QueryRow(ctx, `
+		INSERT INTO dashboards (title, description, sql, params, database_id)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id, created_at, updated_at
+	`, d.Title, d.Description, d.SQL, qParamsJSON(d.Params), d.DatabaseID,
+	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
+}
+
+// updateDashboardRow persists the full current state of an existing dashboard
+// after an agent tool call, bypassing spec validation for the same incremental
+// reason as createDashboardRow.
+func (s *Server) updateDashboardRow(ctx context.Context, d *Dashboard) error {
+	return s.db.QueryRow(ctx, `
+		UPDATE dashboards
+		SET title = $1, description = $2, sql = $3, params = $4, database_id = $5
+		WHERE id = $6
+		RETURNING created_at, updated_at
+	`, d.Title, d.Description, d.SQL, qParamsJSON(d.Params), d.DatabaseID, d.ID,
+	).Scan(&d.CreatedAt, &d.UpdatedAt)
+}
+
 // getDashboard handles GET /api/dashboards/{id}.
 func (s *Server) getDashboard(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r.URL.Path, "/api/dashboards/")

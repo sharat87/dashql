@@ -65,6 +65,11 @@ function detailRoute(id: number, title: string): string {
 	return `/d/${id}/${titleSlug(title)}`
 }
 
+// Dashboard edit route: the form, under the same id/slug as the detail page.
+function editRoute(id: number, title: string): string {
+	return `/d/${id}/${titleSlug(title)}/edit`
+}
+
 // The Agent tab's form is committed by the server after it runs the tool loop;
 // the client no longer executes tools. This file owns only the manual form
 // editing (the SQL textarea re-derives params via mergeParams below).
@@ -114,6 +119,13 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
 	const [chatSending, setChatSending] = useState(false)
 	const [chatError, setChatError] = useState("")
+	// The id of the dashboard the agent is editing. In create mode this starts
+	// 0 and flips to the id the server creates on the agent's first persisted
+	// edit; in edit mode it's the route id. Used both to tell the server which
+	// dashboard to edit and, after an agent-created dashboard, to swap the URL.
+	const [agentDashboardId, setAgentDashboardId] = useState<number>(
+		mode === "edit" && editId ? Number(editId) : 0,
+	)
 	// Which tab of the right-hand pane is showing. Both tab bodies stay mounted
 	// and are toggled with d-none so scroll position and composer text survive
 	// switching.
@@ -237,7 +249,12 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			const res = await agentChat({
 				messages: transcript,
 				form: { title, description, sql, params, databaseId },
+				dashboardId: agentDashboardId,
 			})
+
+			// The dashboard the agent acted on — in create mode the server may
+			// have just created it on the agent's first persisted edit.
+			const resolvedId = res.dashboardId || agentDashboardId
 
 			// Commit the server's full transcript and resulting form.
 			setChatMessages(res.messages)
@@ -248,15 +265,28 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			// The backend uses 0 for "no database"; keep the client's "" sentinel.
 			setDatabaseId(res.form.databaseId ? res.form.databaseId : "")
 
+			// In create mode the agent just created the dashboard: remember its
+			// id and swap the URL to the new edit route without pushing to
+			// history, so a refresh lands on the right page.
+			if (resolvedId && agentDashboardId === 0) {
+				setAgentDashboardId(resolvedId)
+				history.replaceState(
+					null,
+					"",
+					editRoute(resolvedId, res.form.title ?? title),
+				)
+			}
+
 			if (!res.stopped) {
 				setChatError("agent stopped after too many steps")
 			}
 
-			// In edit mode, persist the whole transcript after the turn ends.
-			// A failed save is surfaced as an inline chat error, never thrown.
-			if (mode === "edit" && editId) {
+			// Persist the transcript against the dashboard the agent edited
+			// (streams it even for a just-created one). A failed save is surfaced
+			// inline, never thrown.
+			if (resolvedId) {
 				try {
-					await saveDashboardChat(editId, res.messages)
+					await saveDashboardChat(String(resolvedId), res.messages)
 				} catch (err) {
 					setChatError(
 						err instanceof Error ? err.message : "Failed to save chat",
@@ -312,24 +342,35 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		}
 		setSaving(true)
 		try {
+			// The dashboard being saved. In create mode the agent may already
+			// have created it (agentDashboardId set), in which case this is an
+			// update, not a fresh create — we must not mint a duplicate row.
+			let id: number
 			if (mode === "create") {
-				const res = await createDashboard(spec)
-				// Persist any Agent chat transcript before leaving. A failure
-				// here must NOT block navigation — log and move on.
-				if (chatMessages.length > 0) {
-					try {
-						await saveDashboardChat(String(res.dashboard.id), chatMessages)
-					} catch (err) {
-						console.error("Failed to save agent chat", err)
-					}
+				if (agentDashboardId !== 0) {
+					await updateDashboard(agentDashboardId, spec)
+					id = agentDashboardId
+				} else {
+					const res = await createDashboard(spec)
+					id = res.dashboard.id
 				}
-				window.location.assign(
-					detailRoute(res.dashboard.id, res.dashboard.title),
-				)
 			} else if (editId) {
 				await updateDashboard(editId, spec)
-				window.location.assign(detailRoute(Number(editId), title))
+				id = Number(editId)
+			} else {
+				return
 			}
+
+			// Persist any Agent chat transcript before leaving. A failure here
+			// must NOT block navigation — log and move on.
+			if (chatMessages.length > 0) {
+				try {
+					await saveDashboardChat(String(id), chatMessages)
+				} catch (err) {
+					console.error("Failed to save agent chat", err)
+				}
+			}
+			window.location.assign(detailRoute(id, title))
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Failed to save dashboard")
 		} finally {

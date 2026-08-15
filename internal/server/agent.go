@@ -115,10 +115,13 @@ type agentForm struct {
 
 // agentChatRequest is the POST /api/agent/chat payload. Form is a pointer so a
 // missing form key is distinguishable from an empty one (a missing form is
-// invalid; a form without databaseId is fine).
+// invalid; a form without databaseId is fine). dashboardId is the dashboard the
+// agent is editing: 0 means the dashboard does not exist yet and is created on
+// the agent's first persisted edit (see agentChat).
 type agentChatRequest struct {
-	Messages []ChatMessage `json:"messages"`
-	Form     *agentForm    `json:"form"`
+	Messages    []ChatMessage `json:"messages"`
+	Form        *agentForm    `json:"form"`
+	DashboardID int64         `json:"dashboardId"`
 }
 
 // --- prompt & ephemeral context ---------------------------------------------
@@ -165,13 +168,24 @@ func systemPrompt() string {
 // persisted to llm_messages, so it reflects the live form on every request
 // (including mid-turn tool continuations) without ever being replayed from
 // stale history.
-func (s *Server) ephemeralContext(ctx context.Context, form agentForm) string {
+// ephemeralContext renders the volatile part of the context — the current
+// dashboard state (the persisted row the agent is editing) and, when a database
+// is selected, the target schema's DDL. It is appended to the tail of the
+// transcript at request time on a copy and is never persisted to llm_messages,
+// so it reflects the live dashboard on every request (including mid-turn tool
+// continuations) without ever being replayed from stale history.
+func (s *Server) ephemeralContext(ctx context.Context, d *Dashboard) string {
 	var b strings.Builder
 
+	dbID := int64(0)
+	if d.DatabaseID != nil {
+		dbID = *d.DatabaseID
+	}
+
 	b.WriteString("\n\n# DATABASE SCHEMA\n")
-	if form.DatabaseID > 0 {
-		b.WriteString("(target database " + fmt.Sprintf("%d", form.DatabaseID) + " DDL)\n")
-		tables, err := s.fetchSchemaDDL(ctx, form.DatabaseID)
+	if dbID > 0 {
+		b.WriteString("(target database " + fmt.Sprintf("%d", dbID) + " DDL)\n")
+		tables, err := s.fetchSchemaDDL(ctx, dbID)
 		if err != nil {
 			b.WriteString("Schema lookup failed: " + err.Error() + "\n")
 		} else if len(tables) == 0 {
@@ -189,12 +203,12 @@ func (s *Server) ephemeralContext(ctx context.Context, form agentForm) string {
 	}
 
 	b.WriteString("\n\n# CURRENT DASHBOARD\n")
-	b.WriteString("The current state of the form fields. Effects of any tool calls earlier in this turn are already applied.\n")
+	b.WriteString("The current saved state of the dashboard. Effects of any tool calls earlier in this turn are already applied and persisted.\n")
 	state := map[string]any{
-		"title":       form.Title,
-		"description": form.Description,
-		"sql":         form.SQL,
-		"params":      form.Params,
+		"title":       d.Title,
+		"description": d.Description,
+		"sql":         d.SQL,
+		"params":      d.Params,
 	}
 	if bs, err := json.Marshal(state); err == nil {
 		b.Write(bs)
@@ -340,18 +354,18 @@ func parseAgentParamNames(sql string) []string {
 	return names
 }
 
-func mergeAgentParams(sql string, existing []agentParam) []agentParam {
-	byName := map[string]agentParam{}
+func mergeAgentParams(sql string, existing []BindParam) []BindParam {
+	byName := map[string]BindParam{}
 	for _, p := range existing {
 		byName[p.Name] = p
 	}
 	names := parseAgentParamNames(sql)
-	out := make([]agentParam, 0, len(names))
+	out := make([]BindParam, 0, len(names))
 	for _, name := range names {
 		if prev, ok := byName[name]; ok {
 			out = append(out, prev)
 		} else {
-			out = append(out, agentParam{Name: name, Type: "text"})
+			out = append(out, BindParam{Name: name, Type: "text"})
 		}
 	}
 	return out
@@ -373,80 +387,111 @@ func userQueryError(err error) string {
 // "" on success. Params are bound loose with their declared defaults, mirroring
 // how the form verifies before save. Used by the SQL-editing tools to confirm
 // a query runs before it is applied.
-func (s *Server) verifyFormSQL(ctx context.Context, databaseID int64, sql string, params []agentParam) string {
-	binds := make([]BindParam, len(params))
+func (s *Server) verifyFormSQL(ctx context.Context, databaseID int64, sql string, params []BindParam) string {
 	values := map[string]any{}
-	for i, p := range params {
-		binds[i] = BindParam{Name: p.Name, Type: p.Type, Required: p.Required, Default: p.Default}
+	for _, p := range params {
 		if p.Default != "" {
 			values[p.Name] = p.Default
 		}
 	}
-	if err := s.verifySQL(ctx, databaseID, sql, binds, values); err != nil {
+	if err := s.verifySQL(ctx, databaseID, sql, params, values); err != nil {
 		return userQueryError(err)
 	}
 	return ""
 }
 
-// executeTool applies a single assistant tool call to a server-side working
-// copy of the form and returns the one-line result ("ok" or "error: ...") that
-// becomes the tool-role message content. It mutates form in place; the caller
-// commits the final copy back to the response. SQL-changing tools (set_sql,
-// replace_in_sql) verify the new SQL against the configured database before
-// applying: on failure (or with no database selected) the edit is NOT applied
-// and the verification error is returned so the model can correct and retry.
-func (s *Server) executeTool(ctx context.Context, form *agentForm, call ChatToolCall) string {
+// agentParamsToBind converts the client form's param shape (a subset of the
+// stored spec) to the persistent BindParam shape used on a Dashboard.
+func agentParamsToBind(ps []agentParam) []BindParam {
+	out := make([]BindParam, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, BindParam{Name: p.Name, Type: p.Type, Required: p.Required, Default: p.Default})
+	}
+	return out
+}
+
+// dashboardToAgentForm converts a Dashboard back to the client-facing form
+// shape carried in the /api/agent/chat response.
+func dashboardToAgentForm(d *Dashboard) agentForm {
+	f := agentForm{
+		Title:       d.Title,
+		Description: d.Description,
+		SQL:         d.SQL,
+	}
+	if d.DatabaseID != nil {
+		f.DatabaseID = *d.DatabaseID
+	}
+	for _, p := range d.Params {
+		f.Params = append(f.Params, agentParam{Name: p.Name, Type: p.Type, Required: p.Required, Default: p.Default})
+	}
+	return f
+}
+
+// executeTool applies a single assistant tool call to the dashboard row the
+// agent is editing and returns the one-line result ("ok" or "error: ...") that
+// becomes the tool-role message content, plus whether a field actually changed
+// (and therefore must be persisted). It mutates dash in place. SQL-changing
+// tools (set_sql, replace_in_sql) verify the new SQL against the configured
+// database before applying: on failure (or with no database selected) the edit
+// is NOT applied and the verification error is returned so the model can
+// correct and retry.
+func (s *Server) executeTool(ctx context.Context, dash *Dashboard, call ChatToolCall) (string, bool) {
 	var args map[string]any
 	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
-		return "error: invalid arguments"
+		return "error: invalid arguments", false
 	}
 	str := func(k string) (string, bool) {
 		v, ok := args[k].(string)
 		return v, ok
 	}
 
+	dbID := int64(0)
+	if dash.DatabaseID != nil {
+		dbID = *dash.DatabaseID
+	}
+
 	switch call.Function.Name {
 	case "set_title":
 		if v, ok := str("title"); ok {
-			form.Title = v
-			return "ok"
+			dash.Title = v
+			return "ok", true
 		}
-		return "error: missing title"
+		return "error: missing title", false
 
 	case "set_description":
 		if v, ok := str("description"); ok {
-			form.Description = v
-			return "ok"
+			dash.Description = v
+			return "ok", true
 		}
-		return "error: missing description"
+		return "error: missing description", false
 
 	case "set_sql":
 		newSQL, ok := str("sql")
 		if !ok {
-			return "error: missing sql"
+			return "error: missing sql", false
 		}
-		newParams := mergeAgentParams(newSQL, form.Params)
-		if form.DatabaseID <= 0 {
-			return "error: no database selected, can't verify SQL"
+		newParams := mergeAgentParams(newSQL, dash.Params)
+		if dbID <= 0 {
+			return "error: no database selected, can't verify SQL", false
 		}
-		if msg := s.verifyFormSQL(ctx, form.DatabaseID, newSQL, newParams); msg != "" {
-			return "error: verification failed: " + msg
+		if msg := s.verifyFormSQL(ctx, dbID, newSQL, newParams); msg != "" {
+			return "error: verification failed: " + msg, false
 		}
-		form.SQL = newSQL
-		form.Params = newParams
-		return "ok"
+		dash.SQL = newSQL
+		dash.Params = newParams
+		return "ok", true
 
 	case "replace_in_sql":
 		old, ok1 := str("old")
 		new, ok2 := str("new")
 		if !ok1 || !ok2 {
-			return "error: missing old/new"
+			return "error: missing old/new", false
 		}
 		idx := -1
 		count := 0
 		from := 0
 		for {
-			i := strings.Index(form.SQL[from:], old)
+			i := strings.Index(dash.SQL[from:], old)
 			if i == -1 {
 				break
 			}
@@ -458,64 +503,64 @@ func (s *Server) executeTool(ctx context.Context, form *agentForm, call ChatTool
 			}
 		}
 		if count == 0 {
-			return "error: old not found"
+			return "error: old not found", false
 		}
 		if count > 1 {
-			return "error: old appears more than once"
+			return "error: old appears more than once", false
 		}
-		newSQL := form.SQL[:idx] + new + form.SQL[idx+len(old):]
-		newParams := mergeAgentParams(newSQL, form.Params)
-		if form.DatabaseID <= 0 {
-			return "error: no database selected, can't verify SQL"
+		newSQL := dash.SQL[:idx] + new + dash.SQL[idx+len(old):]
+		newParams := mergeAgentParams(newSQL, dash.Params)
+		if dbID <= 0 {
+			return "error: no database selected, can't verify SQL", false
 		}
-		if msg := s.verifyFormSQL(ctx, form.DatabaseID, newSQL, newParams); msg != "" {
-			return "error: verification failed: " + msg
+		if msg := s.verifyFormSQL(ctx, dbID, newSQL, newParams); msg != "" {
+			return "error: verification failed: " + msg, false
 		}
-		form.SQL = newSQL
-		form.Params = newParams
-		return "ok"
+		dash.SQL = newSQL
+		dash.Params = newParams
+		return "ok", true
 
 	case "set_param":
 		name, ok := str("name")
 		if !ok {
-			return "error: missing name"
+			return "error: missing name", false
 		}
 		idx := -1
-		for i := range form.Params {
-			if form.Params[i].Name == name {
+		for i := range dash.Params {
+			if dash.Params[i].Name == name {
 				idx = i
 				break
 			}
 		}
 		if idx < 0 {
-			return "error: no param named $" + name
+			return "error: no param named $" + name, false
 		}
-		p := &form.Params[idx]
+		p := &dash.Params[idx]
 		if v, present := args["type"]; present {
 			t, ok := v.(string)
 			if !ok || !paramTypes[t] {
-				return "error: invalid type"
+				return "error: invalid type", false
 			}
 			p.Type = t
 		}
 		if v, present := args["required"]; present {
 			b, ok := v.(bool)
 			if !ok {
-				return "error: invalid required"
+				return "error: invalid required", false
 			}
 			p.Required = b
 		}
 		if v, present := args["default"]; present {
 			d, ok := v.(string)
 			if !ok {
-				return "error: invalid default"
+				return "error: invalid default", false
 			}
 			p.Default = d
 		}
-		return "ok"
+		return "ok", true
 
 	default:
-		return "error: unknown tool"
+		return "error: unknown tool", false
 	}
 }
 
@@ -640,11 +685,43 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A server-owned working copy of the form the tools mutate. The client
-	// re-sends the full form every request; nothing is held between requests.
 	form := *req.Form
 	if form.Params == nil {
 		form.Params = []agentParam{}
+	}
+
+	// Establish the dashboard the agent is editing. In edit mode we load the
+	// persisted row (the database is the authoritative source — the client
+	// form is a just-view of it, so the agent sees the last saved state). In
+	// create mode there is no row yet, so the agent builds a brand-new one and
+	// creates it on its first persisted edit. A database is a hard prerequisite
+	// either way (the agent needs schema + verification), so require it up
+	// front for creation rather than discovering it mid-turn.
+	var dash *Dashboard
+	if req.DashboardID > 0 {
+		d, err := s.fetchDashboard(r.Context(), req.DashboardID)
+		if err != nil {
+			if errors.Is(err, errNotFound) {
+				http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+				return
+			}
+			writeErr(w, err)
+			return
+		}
+		dash = d
+	} else {
+		if form.DatabaseID <= 0 {
+			http.Error(w, `{"error":"select a database first — the agent needs one to build and verify the dashboard's SQL"}`, http.StatusBadRequest)
+			return
+		}
+		dbID := form.DatabaseID
+		dash = &Dashboard{
+			Title:       form.Title,
+			Description: form.Description,
+			SQL:         form.SQL,
+			Params:      agentParamsToBind(form.Params),
+			DatabaseID:  &dbID,
+		}
 	}
 
 	// transcript grows with each assistant + tool message; the client re-sends
@@ -653,9 +730,9 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 	stopped := false
 
 	for i := 0; i < agentMaxToolCalls; i++ {
-		// Fresh snapshot of the live form + schema on the last message, on a
-		// copy — never persisted, never replayed stale.
-		withSnapshot := appendEphemeralContext(transcript, s.ephemeralContext(r.Context(), form))
+		// Fresh snapshot of the live dashboard + schema on the last message, on
+		// a copy — never persisted, never replayed stale.
+		withSnapshot := appendEphemeralContext(transcript, s.ephemeralContext(r.Context(), dash))
 
 		assistant, err := s.callDeepInfra(r.Context(), apiKey, withSnapshot)
 		if err != nil {
@@ -670,7 +747,21 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		for _, call := range calls {
-			result := s.executeTool(r.Context(), &form, call)
+			result, changed := s.executeTool(r.Context(), dash, call)
+			// A successful tool call mutates the dashboard; persist it so the
+			// edit IS the save. On the first persisted edit in create mode the
+			// row is created here.
+			if changed {
+				if dash.ID == 0 {
+					if err := s.createDashboardRow(r.Context(), dash); err != nil {
+						writeErr(w, err)
+						return
+					}
+				} else if err := s.updateDashboardRow(r.Context(), dash); err != nil {
+					writeErr(w, err)
+					return
+				}
+			}
 			transcript = append(transcript, ChatMessage{
 				Role:       "tool",
 				ToolCallID: call.ID,
@@ -681,9 +772,10 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"messages": transcript,
-		"form":     form,
-		"stopped":  stopped,
+		"messages":    transcript,
+		"form":        dashboardToAgentForm(dash),
+		"dashboardId": dash.ID,
+		"stopped":     stopped,
 	})
 }
 

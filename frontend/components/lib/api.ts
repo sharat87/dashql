@@ -198,14 +198,23 @@ export interface AgentChatForm {
 }
 
 // AgentChat runs one turn of the Agent conversation. The server owns the whole
-// tool loop: it executes every tool call against its own working copy of the
-// form (verifying SQL edits before applying) and returns the complete updated
-// transcript plus the resulting form, so the client just commits them. When
-// databaseId is "" we send 0 — an empty database is not valid here, and 0 is
-// the backend's sentinel for "no database".
+// tool loop: it executes every tool call against the dashboard row it is
+// editing (the database is authoritative — verify SQL edits before applying,
+// persist after each tool) and returns the complete updated transcript plus
+// the resulting form. When creating a dashboard the server has no row yet, so
+// it creates one on the agent's first persisted edit and reports the new
+// dashboardId so the client can swap the URL.
+//
+// dashboardId is the dashboard being edited: 0 means the agent is building a
+// brand-new one. When databaseId is "" we send 0 — an empty database is not
+// valid here, and 0 is the backend's sentinel for "no database".
 export interface AgentChatResult {
 	messages: ChatMessage[]
 	form: AgentChatForm
+	// dashboardId is the id of the dashboard the agent edited. When creating,
+	// this is the row the server just created; otherwise it echoes the id sent
+	// in (or 0 if the agent made no persisted change).
+	dashboardId: number
 	// stopped is true when the turn ended because the model stopped calling
 	// tools; false means the server hit its tool-call cap.
 	stopped: boolean
@@ -214,6 +223,7 @@ export interface AgentChatResult {
 export async function agentChat(body: {
 	messages: ChatMessage[]
 	form: AgentChatForm
+	dashboardId: number
 }): Promise<AgentChatResult> {
 	return request<AgentChatResult>("/api/agent/chat", {
 		method: "POST",
@@ -226,6 +236,7 @@ export async function agentChat(body: {
 				params: body.form.params,
 				databaseId: body.form.databaseId === "" ? 0 : body.form.databaseId,
 			},
+			dashboardId: body.dashboardId,
 		},
 	})
 }
