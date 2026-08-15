@@ -308,16 +308,15 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 		return <DatabasesPage />
 	}
 
-	// Databases
-	if (path === "/databases") {
-		return <DatabasesPage />
-	}
+	// Databases. Form keyed by route so navigating between create and edit
+	// (or between two edits) mounts a fresh component instead of reusing
+	// stale state from the previous page.
 	if (path === "/databases/new") {
-		return <DatabaseForm mode="create" />
+		return <DatabaseForm key="/databases/new" mode="create" />
 	}
 	let m = path.match(/^\/databases\/([^/]+)\/edit$/)
 	if (m) {
-		return <DatabaseForm mode="edit" editId={m[1]} />
+		return <DatabaseForm key={path} mode="edit" editId={m[1]} />
 	}
 
 	// APIs (write endpoints)
@@ -325,11 +324,11 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 		return <ApisPage />
 	}
 	if (path === "/apis/new") {
-		return <ApiForm mode="create" />
+		return <ApiForm key="/apis/new" mode="create" />
 	}
 	m = path.match(/^\/apis\/([^/]+)\/edit$/)
 	if (m) {
-		return <ApiForm mode="edit" editId={m[1]} />
+		return <ApiForm key={path} mode="edit" editId={m[1]} />
 	}
 	m = path.match(/^\/apis\/([^/]+)$/)
 	if (m) {
@@ -338,12 +337,15 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 
 	// Dashboards (read-only SELECT views). The URL is /d/{id}/{title-slug};
 	// the optional slug is presentational only and the numeric id is the key.
+	// The form is keyed by route so a fresh component is mounted on every
+	// navigation — otherwise Preact reuses the instance and its state (title,
+	// SQL, agent chat) leaks from the dashboard you were editing into /d/new.
 	if (path === "/d/new") {
-		return <DashboardForm mode="create" />
+		return <DashboardForm key="/d/new" mode="create" />
 	}
 	m = path.match(/^\/d\/([^/]+)(?:\/[^/]+)?\/edit$/)
 	if (m) {
-		return <DashboardForm mode="edit" editId={m[1]} />
+		return <DashboardForm key={path} mode="edit" editId={m[1]} />
 	}
 	m = path.match(/^\/d\/([^/]+)(?:\/[^/]+)?$/)
 	if (m) {
