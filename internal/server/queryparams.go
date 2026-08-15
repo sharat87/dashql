@@ -360,7 +360,8 @@ type sortSpec struct {
 // wrapForPage wraps a bound dashboard SELECT as a derived table and appends
 // ORDER BY (by ordinal, optional) + LIMIT/OFFSET (bound as the next two
 // positional args after `nargs`). It returns the SQL and the two extra args
-// to append. Sorting by column ordinal sidesteps duplicate/unnamed/quoted
+// to append. The bound LIMIT is `limit+1`: the caller reads at most `limit`
+// rows and treats the presence of one more as "there is a next page". Sorting by column ordinal sidesteps duplicate/unnamed/quoted
 // column names, and nothing user-controlled is spliced into SQL as a string —
 // the ordinal is a validated integer, the direction comes from a switch, and
 // LIMIT/OFFSET are bound params.
@@ -394,5 +395,5 @@ func wrapForPage(sql string, nargs int, sort *sortSpec, limit, offset int) (stri
 	sb.WriteString(strconv.Itoa(nargs + 1))
 	sb.WriteString(" OFFSET $")
 	sb.WriteString(strconv.Itoa(nargs + 2))
-	return sb.String(), []any{limit, offset}
+	return sb.String(), []any{limit + 1, offset}
 }

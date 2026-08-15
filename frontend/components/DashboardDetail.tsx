@@ -62,6 +62,9 @@ export function DashboardDetail({ id }: DashboardDetailProps) {
 	return <LiveDashboard dashboard={dashboard} />
 }
 
+// PAGE_SIZE is the rows requested per run — the server's maxDashboardRows.
+const PAGE_SIZE = 100
+
 // The live dashboard: a fixed header + parameter form on top and a scrolling
 // results pane beneath. All run state lives here.
 function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
@@ -74,8 +77,6 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 	const [error, setError] = useState("")
 	const [sort, setSort] = useState<SortSpec | null>(null)
 	const [offset, setOffset] = useState(0)
-
-	const PAGE_SIZE = 100
 
 	async function run(next?: { sort?: SortSpec | null; offset?: number }) {
 		// Use the values passed in (rather than state) so we don't race on a

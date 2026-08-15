@@ -583,8 +583,8 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 		columnTypes[i] = columnType(c.DataTypeOID)
 	}
 
-	// Fetch up to limit+1 rows: a limit+1th row means more results exist, so
-	// we drop it and report hasMore. This replaces the old "truncated" cap.
+	// The SQL asks for limit+1 rows (see wrapForPage): a limit+1th row means
+	// more results exist, so we drop it and report hasMore instead.
 	out := [][]any{}
 	hasMore := false
 	for rows.Next() {

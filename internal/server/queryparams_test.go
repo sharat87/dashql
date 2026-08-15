@@ -167,7 +167,7 @@ func TestWrapForPage(t *testing.T) {
 			sql:   "SELECT * FROM errors",
 			limit: 100, offset: 0,
 			want:  "SELECT * FROM (\nSELECT * FROM errors\n) AS q LIMIT $1 OFFSET $2",
-			wantX: []any{100, 0},
+			wantX: []any{101, 0},
 		},
 		{
 			name:  "ascending",
@@ -175,7 +175,7 @@ func TestWrapForPage(t *testing.T) {
 			sort:  &sortSpec{Col: 3, Dir: "asc"},
 			limit: 100, offset: 0,
 			want:  "SELECT * FROM (\nSELECT * FROM errors\n) AS q ORDER BY 3 ASC LIMIT $1 OFFSET $2",
-			wantX: []any{100, 0},
+			wantX: []any{101, 0},
 		},
 		{
 			name:  "descending",
@@ -183,7 +183,7 @@ func TestWrapForPage(t *testing.T) {
 			sort:  &sortSpec{Col: 3, Dir: "desc"},
 			limit: 50, offset: 200,
 			want:  "SELECT * FROM (\nSELECT * FROM errors\n) AS q ORDER BY 3 DESC LIMIT $1 OFFSET $2",
-			wantX: []any{50, 200},
+			wantX: []any{51, 200},
 		},
 		{
 			name:  "trailing semicolon",
@@ -191,21 +191,21 @@ func TestWrapForPage(t *testing.T) {
 			sort:  &sortSpec{Col: 1, Dir: "asc"},
 			limit: 10, offset: 0,
 			want:  "SELECT * FROM (\nSELECT * FROM errors\n) AS q ORDER BY 1 ASC LIMIT $1 OFFSET $2",
-			wantX: []any{10, 0},
+			wantX: []any{11, 0},
 		},
 		{
 			name:  "trailing semicolon blank lines",
 			sql:   "SELECT * FROM errors;\n\n",
 			limit: 10, offset: 0,
 			want:  "SELECT * FROM (\nSELECT * FROM errors\n) AS q LIMIT $1 OFFSET $2",
-			wantX: []any{10, 0},
+			wantX: []any{11, 0},
 		},
 		{
 			name:  "nargs zero",
 			sql:   "SELECT 1",
 			limit: 5, offset: 5,
 			want:  "SELECT * FROM (\nSELECT 1\n) AS q LIMIT $1 OFFSET $2",
-			wantX: []any{5, 5},
+			wantX: []any{6, 5},
 		},
 		{
 			name:  "nargs three",
@@ -213,7 +213,7 @@ func TestWrapForPage(t *testing.T) {
 			nargs: 3,
 			limit: 5, offset: 5,
 			want:  "SELECT * FROM (\nSELECT 1\n) AS q LIMIT $4 OFFSET $5",
-			wantX: []any{5, 5},
+			wantX: []any{6, 5},
 		},
 		{
 			name:  "inner order and limit wrapped verbatim",
@@ -221,7 +221,7 @@ func TestWrapForPage(t *testing.T) {
 			sort:  &sortSpec{Col: 2, Dir: "desc"},
 			limit: 100, offset: 0,
 			want:  "SELECT * FROM (\nSELECT * FROM (SELECT * FROM t ORDER BY id LIMIT 10) x\n) AS q ORDER BY 2 DESC LIMIT $1 OFFSET $2",
-			wantX: []any{100, 0},
+			wantX: []any{101, 0},
 		},
 	}
 	for _, c := range cases {
