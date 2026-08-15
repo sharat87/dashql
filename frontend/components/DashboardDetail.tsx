@@ -70,7 +70,7 @@ const PAGE_SIZE = 100
 function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 	const params = dashboard.params ?? []
 	const [values, setValues] = useState<Record<string, string>>(() =>
-		Object.fromEntries(params.map((p) => [p.name, p.default ?? ""])),
+		Object.fromEntries(params.map((p) => [p.name, ""])),
 	)
 	const [result, setResult] = useState<RunResult | null>(null)
 	const [running, setRunning] = useState(false)
@@ -86,20 +86,15 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 		const runOffset = next && "offset" in next ? next.offset : offset
 		setRunning(true)
 		setError("")
+		// Omit empty values: an unbound param renders as SQL NULL, so an
+		// optional filter (`WHERE ($p IS NULL OR col = $p)`) is off by
+		// default and the author fills it in to filter. There is no
+		// "required" — a NOT NULL column enforces that at run time — and no
+		// type, so every value is sent as text (Postgres coerces at bind).
 		const paramsBody: Record<string, unknown> = {}
 		for (const p of params) {
-			if (p.type === "bool") {
-				paramsBody[p.name] = values[p.name] === "true"
-				continue
-			}
 			const v = values[p.name] ?? ""
-			// Omit empty optional scalars so the server can apply its
-			// declared default; a missing required param surfaces as a 400.
-			if (p.type === "number") {
-				if (v !== "") paramsBody[p.name] = Number(v)
-				continue
-			}
-			if (v !== "" || p.required) paramsBody[p.name] = v
+			if (v !== "") paramsBody[p.name] = v
 		}
 		try {
 			const r = await runDashboard(dashboard.id, {
@@ -157,15 +152,13 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 						setOffset(0)
 						void run({ offset: 0 })
 					}}
+					style={{ maxWidth: "360px" }}
 				>
 					<table class="table table-borderless align-middle mb-0">
 						<tbody>
 							{params.map((p) => (
 								<tr key={p.name}>
-									<td
-										class="small ps-0 w-auto"
-										style={{ whiteSpace: "nowrap" }}
-									>
+									<td class="ps-0 w-auto">
 										<ParamLabel param={p} />
 									</td>
 									<td class="w-100">
@@ -177,17 +170,19 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 									</td>
 								</tr>
 							))}
+							<tr>
+								<td colspan="2">
+									<button
+										type="submit"
+										class="btn btn-primary btn-sm"
+										disabled={running}
+									>
+										{running ? "Running…" : "Apply"}
+									</button>
+								</td>
+							</tr>
 						</tbody>
 					</table>
-					<div class="d-flex justify-content-end py-2">
-						<button
-							type="submit"
-							class="btn btn-primary btn-sm"
-							disabled={running}
-						>
-							{running ? "Running…" : "Run"}
-						</button>
-					</div>
 				</form>
 			)}
 
@@ -254,16 +249,9 @@ function Header({
 }
 
 function ParamLabel({ param }: { param: Param }) {
-	const label = param.label || param.name
 	return (
-		<label class="form-label small mb-0" for={`param-${param.name}`}>
-			{label}
-			{param.required && (
-				<span class="text-danger" aria-hidden>
-					{" "}
-					*
-				</span>
-			)}
+		<label class="form-label m-0" for={`param-${param.name}`}>
+			{param.name}
 		</label>
 	)
 }
@@ -281,33 +269,11 @@ function ParamInput({
 }) {
 	const id = `param-${param.name}`
 
-	if (param.type === "bool") {
-		return (
-			<label class="form-check mb-0" for={id}>
-				<input
-					id={id}
-					class="form-check-input"
-					type="checkbox"
-					checked={values[param.name] === "true"}
-					onChange={(e) =>
-						setValues((prev) => ({
-							...prev,
-							[param.name]: (e.target as HTMLInputElement).checked
-								? "true"
-								: "false",
-						}))
-					}
-				/>
-			</label>
-		)
-	}
-
 	return (
 		<input
 			id={id}
 			class="form-control form-control-sm"
-			type={param.type === "date" ? "date" : "text"}
-			inputmode={param.type === "number" ? "numeric" : undefined}
+			type="text"
 			value={values[param.name]}
 			onInput={(e) =>
 				setValues((prev) => ({

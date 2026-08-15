@@ -59,7 +59,7 @@ export function AgentChat({
 			>
 				{messages.length === 0 && !sending ? (
 					<p class="text-body-secondary small mb-0">
-						Ask me to write or tweak the SQL — I can see the schema of the
+						Ask me to write or tweak the SQL. I can see the schema of the
 						selected database.
 					</p>
 				) : (

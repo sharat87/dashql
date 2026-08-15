@@ -82,21 +82,21 @@ func (r *runRequest) validate(max int) error {
 
 func (s *Server) fetchDashboard(ctx context.Context, id int64) (*Dashboard, error) {
 	var d Dashboard
-	var params qParamsJSON
 	err := s.db.QueryRow(ctx, `
-		SELECT id, title, description, sql, params, database_id, created_at, updated_at
+		SELECT id, title, description, sql, database_id, created_at, updated_at
 		FROM dashboards WHERE id = $1
 	`, id).Scan(
 		&d.ID, &d.Title, &d.Description, &d.SQL,
-		&params, &d.DatabaseID, &d.CreatedAt, &d.UpdatedAt,
+		&d.DatabaseID, &d.CreatedAt, &d.UpdatedAt,
 	)
-	d.Params = []BindParam(params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	// Params are a pure function of the SQL — derive, never store.
+	d.Params = paramsFromSQL(d.SQL)
 	return &d, nil
 }
 
@@ -175,16 +175,15 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	// The param set is dictated by the SQL's $placeholders, not the client:
-	// infer it (nothing to preserve on create, so all params start as
-	// optional text).
-	d.Params = mergeParams(d.SQL, nil)
+	// Params are a pure function of the SQL — derive for the response; nothing
+	// is stored (the column is gone).
+	d.Params = paramsFromSQL(d.SQL)
 
 	err := s.db.QueryRow(r.Context(), `
-		INSERT INTO dashboards (title, description, sql, params, database_id)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO dashboards (title, description, sql, database_id)
+		VALUES ($1, $2, $3, $4)
 		RETURNING id, created_at, updated_at
-	`, d.Title, d.Description, d.SQL, qParamsJSON(d.Params), d.DatabaseID,
+	`, d.Title, d.Description, d.SQL, d.DatabaseID,
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		writeErr(w, err)
@@ -199,10 +198,10 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 // here, the SQL next), rather than requiring a complete valid spec up front.
 func (s *Server) createDashboardRow(ctx context.Context, d *Dashboard) error {
 	return s.db.QueryRow(ctx, `
-		INSERT INTO dashboards (title, description, sql, params, database_id)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO dashboards (title, description, sql, database_id)
+		VALUES ($1, $2, $3, $4)
 		RETURNING id, created_at, updated_at
-	`, d.Title, d.Description, d.SQL, qParamsJSON(d.Params), d.DatabaseID,
+	`, d.Title, d.Description, d.SQL, d.DatabaseID,
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 }
 
@@ -212,10 +211,10 @@ func (s *Server) createDashboardRow(ctx context.Context, d *Dashboard) error {
 func (s *Server) updateDashboardRow(ctx context.Context, d *Dashboard) error {
 	return s.db.QueryRow(ctx, `
 		UPDATE dashboards
-		SET title = $1, description = $2, sql = $3, params = $4, database_id = $5
-		WHERE id = $6
+		SET title = $1, description = $2, sql = $3, database_id = $4
+		WHERE id = $5
 		RETURNING created_at, updated_at
-	`, d.Title, d.Description, d.SQL, qParamsJSON(d.Params), d.DatabaseID, d.ID,
+	`, d.Title, d.Description, d.SQL, d.DatabaseID, d.ID,
 	).Scan(&d.CreatedAt, &d.UpdatedAt)
 }
 
@@ -259,17 +258,16 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 	d.Description = in.Description
 	d.SQL = in.SQL
 	d.DatabaseID = in.DatabaseID
-	// The param set is dictated by the SQL's $placeholders, not the client:
-	// infer it from the new SQL, preserving the stored row's metadata
-	// (type/required/default) by name across the edit.
-	d.Params = mergeParams(d.SQL, d.Params)
+	// Params are a pure function of the SQL — derive for the response; nothing
+	// is stored (the column is gone).
+	d.Params = paramsFromSQL(d.SQL)
 
 	err = s.db.QueryRow(r.Context(), `
 		UPDATE dashboards
-		SET title = $1, description = $2, sql = $3, params = $4, database_id = $5
-		WHERE id = $6
+		SET title = $1, description = $2, sql = $3, database_id = $4
+		WHERE id = $5
 		RETURNING created_at, updated_at
-	`, d.Title, d.Description, d.SQL, qParamsJSON(d.Params), d.DatabaseID, d.ID,
+	`, d.Title, d.Description, d.SQL, d.DatabaseID, d.ID,
 	).Scan(&d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		writeErr(w, err)
@@ -384,8 +382,8 @@ func columnType(oid uint32) string {
 //	  "hasMore": true|false }
 //
 // verifyRequest is the payload for POST /api/dashboards/verify — just a SQL
-// body and the database to try it against. The param set is inferred from the
-// SQL's $placeholders server-side (see mergeParams), so the client sends no
+// body and the database to try it against. The param set is derived from the
+// SQL's $placeholders server-side (see paramsFromSQL), so the client sends no
 // param list and no stand-in values.
 type verifyRequest struct {
 	DatabaseID int64  `json:"databaseId"`
@@ -422,10 +420,7 @@ func (s *Server) verifySQL(ctx context.Context, databaseID int64, sql string, pa
 	}
 	defer conn.Close(ctx)
 
-	binds, err := bindParamsLoose(params, values)
-	if err != nil {
-		return err
-	}
+	binds := bindParams(params, values)
 
 	bg, err := conn.BeginTx(ctx, pgx.TxOptions{
 		AccessMode: pgx.ReadOnly,
@@ -468,11 +463,10 @@ func (s *Server) verifyDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The param set is inferred from the SQL's $placeholders; verify runs with
-	// every param unbound (NULL), so this is a structural "does it run?" check
-	// that needs no stand-in values. (verifyFormSQL would build values from
-	// declared defaults, but a pre-save verify has no stored defaults yet.)
-	params := mergeParams(v.SQL, nil)
+	// Params are a pure function of the SQL; verify runs with every param
+	// unbound (NULL) — a structural "does it run?" check that needs no
+	// stand-in values.
+	params := paramsFromSQL(v.SQL)
 	if err := s.verifySQL(r.Context(), v.DatabaseID, v.SQL, params, nil); err != nil {
 		// A failure to connect to the configured database (it's down or mis-
 		// configured) is the caller's problem to fix, so surface it verbatim as
@@ -523,11 +517,7 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 		offset = *req.Offset
 	}
 
-	binds, err := bindParams(d.Params, req.Params)
-	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
-		return
-	}
+	binds := bindParams(d.Params, req.Params)
 
 	if d.DatabaseID == nil {
 		http.Error(w, `{"error":"this dashboard has no database; edit it to choose one"}`, http.StatusBadRequest)

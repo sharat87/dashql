@@ -68,76 +68,29 @@ func TestBuildBoundSQLWordBoundary(t *testing.T) {
 }
 
 func TestBindParams(t *testing.T) {
-	spec := []BindParam{
-		{Name: "level", Type: "text", Required: true},
-		{Name: "limit", Type: "number", Required: false, Default: "50"},
-	}
-	binds, err := bindParams(spec, map[string]any{"level": "error"})
-	if err != nil {
-		t.Fatalf("bindParams: %v", err)
-	}
+	// Provided values are passed through (stringified — Postgres is the only
+	// coercer; params carry no type).
+	spec := []BindParam{{Name: "level"}, {Name: "limit"}}
+	binds := bindParams(spec, map[string]any{"level": "error", "limit": float64(10)})
 	if binds["level"] != "error" {
 		t.Errorf("level = %#v", binds["level"])
 	}
-	// Default applied and converted to a number.
-	if binds["limit"] != float64(50) {
-		t.Errorf("limit = %#v (float64(50) expected from default)", binds["limit"])
+	if binds["limit"] != "10" {
+		t.Errorf("limit = %#v (stringified to \"10\")", binds["limit"])
 	}
 }
 
-func TestBindParamsMissingRequired(t *testing.T) {
-	spec := []BindParam{{Name: "level", Type: "text", Required: true}}
-	if _, err := bindParams(spec, map[string]any{}); err == nil {
-		t.Fatal("expected error for missing required param")
+func TestBindParamsOmitsMissing(t *testing.T) {
+	// A param the client omits is left unbound (rendered as NULL by
+	// buildBoundSQL), never an error — there is no "required" anymore; a
+	// NOT NULL column enforces that at run time.
+	spec := []BindParam{{Name: "level"}, {Name: "limit"}}
+	binds := bindParams(spec, map[string]any{"level": "error"})
+	if _, ok := binds["limit"]; ok {
+		t.Error("limit should be unbound (missing), got a value")
 	}
-}
-
-func TestBindParamsNoDefaultNotProvided(t *testing.T) {
-	// Optional param with no default that the client omits is left unbound
-	// (rendered as NULL by buildBoundSQL), not an error.
-	spec := []BindParam{{Name: "url", Type: "text", Required: false}}
-	binds, err := bindParams(spec, map[string]any{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(binds) != 0 {
-		t.Errorf("binds = %#v, want empty", binds)
-	}
-}
-
-func TestBindParamsBadNumber(t *testing.T) {
-	spec := []BindParam{{Name: "n", Type: "number", Required: true}}
-	if _, err := bindParams(spec, map[string]any{"n": "abc"}); err == nil {
-		t.Fatal("expected error for non-numeric number param")
-	}
-}
-
-func TestBindParamsLoose(t *testing.T) {
-	// Verify never fails on a missing param (even a "required" one) — it
-	// leaves it unbound so buildBoundSQL renders it as NULL. Provided values
-	// are still type-checked.
-	spec := []BindParam{
-		{Name: "level", Type: "text", Required: true},
-		{Name: "limit", Type: "number", Required: false, Default: "50"},
-		{Name: "other", Type: "text", Required: false},
-	}
-	// Missing required param + missing optional-with-default: not an error.
-	binds, err := bindParamsLoose(spec, map[string]any{})
-	if err != nil {
-		t.Fatalf("bindParamsLoose with no values should not error: %v", err)
-	}
-	if binds["limit"] != float64(50) {
-		t.Errorf("limit = %#v (expected float64(50) from default)", binds["limit"])
-	}
-	if _, ok := binds["level"]; ok {
-		t.Error("level should be unbound (left as NULL), got a value")
-	}
-	if _, ok := binds["other"]; ok {
-		t.Error("other should be unbound (left as NULL), got a value")
-	}
-	// A provided-but-invalid value still fails loud.
-	if _, err := bindParamsLoose(spec, map[string]any{"limit": "abc"}); err == nil {
-		t.Error("expected error for non-numeric provided value")
+	if binds["level"] != "error" {
+		t.Errorf("level = %#v", binds["level"])
 	}
 }
 

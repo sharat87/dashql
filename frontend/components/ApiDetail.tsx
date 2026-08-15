@@ -217,47 +217,27 @@ function WriteDetail({ api }: { api: Api }) {
 						This endpoint takes no parameters.
 					</p>
 				) : (
-					<table class="table table-sm mb-0">
-						<thead>
-							<tr>
-								<th scope="col">Name</th>
-								<th scope="col">Type</th>
-								<th scope="col">Required</th>
-								<th scope="col">Default</th>
-							</tr>
-						</thead>
-						<tbody>
-							{(api.params ?? []).map((p) => (
-								<tr key={p.name}>
-									<td class="font-monospace">{p.name}</td>
-									<td>{p.type}</td>
-									<td>{p.required ? "yes" : "no"}</td>
-									<td>{p.default || "—"}</td>
-								</tr>
-							))}
-						</tbody>
-					</table>
+					<div class="d-flex flex-wrap gap-2">
+						{(api.params ?? []).map((p) => (
+							<span
+								key={p.name}
+								class="border rounded px-2 py-1 font-monospace small fw-semibold"
+							>
+								${p.name}
+							</span>
+						))}
+					</div>
 				)}
 			</section>
 		</div>
 	)
 }
 
-// Build the sample JSON body from the declared params and their defaults.
+// Build the sample JSON body from the endpoint's params (just names — there's
+// no type or default anymore). Each field is an empty-string placeholder.
 function curlBodyFor(params: Param[]): string {
 	if (params.length === 0) return "{}"
-	const entries = params.map((p) => {
-		const raw = p.default ?? ""
-		let value: string
-		if (p.type === "number") {
-			value = raw === "" ? "0" : raw
-		} else if (p.type === "bool") {
-			value = raw === "" ? "false" : raw
-		} else {
-			value = JSON.stringify(raw)
-		}
-		return `"${p.name}": ${value}`
-	})
+	const entries = params.map((p) => `"${p.name}": ""`)
 	return `{ ${entries.join(", ")} }`
 }
 

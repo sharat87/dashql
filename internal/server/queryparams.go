@@ -5,26 +5,20 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 )
 
-// BindParam is one declared bind parameter in a query template. `name` is
-// the $placeholder in the SQL; `type` is text|number|bool|date. Shared by
-// dashboards and APIs (both carry a bind-param spec).
+// BindParam is one bind parameter in a query template: the name of a
+// $placeholder in the SQL. There is no type, no required, no default — a
+// param is nothing but a placeholder name, and the set of params is always
+// exactly the set of $placeholders in the SQL (see paramsFromSQL). Nobody
+// authors, sets, or stores a param list; the SQL is the sole authority.
 type BindParam struct {
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	Required bool   `json:"required"`
-	Default  string `json:"default,omitempty"`
-	Label    string `json:"label,omitempty"`
+	Name string `json:"name"`
 }
-
-var paramTypes = map[string]bool{"text": true, "number": true, "bool": true, "date": true}
 
 const queryNamePattern = `^[a-z0-9][a-z0-9_-]*$`
 
@@ -102,10 +96,10 @@ func validateDashboardSpec(d *Dashboard) error {
 
 // validateBoundSQL validates the parts dashboards and APIs share: a non-empty
 // title, a non-empty SQL body, and a required database. It deliberately does
-// NOT validate a bind-param spec: the param set is inferred from the SQL's
-// $placeholders (see mergeParams), so there is no client-authored list to
-// check. Inferred names are valid identifiers by construction and new params
-// default to type "text", so no param-level validation is needed here.
+// NOT validate a bind-param spec: params are a pure function of the SQL's
+// $placeholders (see paramsFromSQL), so there is no client-authored list to
+// check. Inferred names are valid identifiers by construction, so no
+// param-level validation is needed here.
 func validateBoundSQL(title, sql string, databaseID *int64) error {
 	title = strings.TrimSpace(title)
 	if title == "" {
@@ -132,136 +126,27 @@ func isWriteStatement(sql string) bool {
 	return false
 }
 
-// qParamsJSON is the bind-param spec as stored in a jsonb column.
-type qParamsJSON []BindParam
-
-func (p *qParamsJSON) Scan(v any) error {
-	b, ok := v.([]byte)
-	if !ok {
-		return fmt.Errorf("params: unexpected type %T", v)
-	}
-	if len(b) == 0 {
-		*p = []BindParam{}
-		return nil
-	}
-	return json.Unmarshal(b, p)
-}
-
-func (p qParamsJSON) Value() (any, error) {
-	return json.Marshal(p)
-}
-
 // --- param binding ---------------------------------------------------------
 
-// bindParams validates the incoming params map against the declared schema and
-// returns a map from param name to Go value. Only declared params are bound
-// (extra client params are ignored).
+// bindParams returns the map of provided param values, keyed by name. Only
+// declared params (names present in `spec`, i.e. the SQL's $placeholders) are
+// bound; a param the client omits is left unbound, which buildBoundSQL renders
+// as SQL NULL — so an optional filter is `WHERE ($p IS NULL OR col = $p)`.
 //
-//   - a required param that is missing fails loudly;
-//   - an optional param that is missing uses its default when one is set;
-//   - an optional param that is missing and has no default is left unbound —
-//     buildBoundSQL renders it as SQL NULL, so templates express "optional
-//     filter" with the idiom `WHERE ($p IS NULL OR col = $p)`.
-func bindParams(spec []BindParam, in map[string]any) (map[string]any, error) {
+// Every value is stringified: params carry no type, so Postgres is the only
+// coercer (it casts the bound text to the column's type at bind time). There
+// is no "required" (a NOT NULL column enforces that at run time) and no
+// "default" (use COALESCE in the SQL if you need one).
+func bindParams(spec []BindParam, in map[string]any) map[string]any {
 	out := map[string]any{}
 	for _, p := range spec {
 		raw, present := in[p.Name]
 		if !present || raw == nil {
-			if p.Required {
-				return nil, fmt.Errorf("missing required param %q", p.Name)
-			}
-			if p.Default != "" {
-				out[p.Name] = rawDefault(p.Type, p.Default)
-			}
 			continue
 		}
-		v, err := convertParam(raw, p.Type, p.Name)
-		if err != nil {
-			return nil, err
-		}
-		out[p.Name] = v
+		out[p.Name] = fmt.Sprint(raw)
 	}
-	return out, nil
-}
-
-// bindParamsLoose is like bindParams but for pre-save verification: a declared
-// param that isn't provided (even a "required" one) is left unbound so
-// buildBoundSQL renders it as NULL, letting the query execute for a structural
-// check without the author having to fill in every required value first.
-// Provided params are still type-checked, so a bad value fails loud here too.
-func bindParamsLoose(spec []BindParam, in map[string]any) (map[string]any, error) {
-	out := map[string]any{}
-	for _, p := range spec {
-		raw, present := in[p.Name]
-		if !present || raw == nil {
-			if p.Default != "" {
-				out[p.Name] = rawDefault(p.Type, p.Default)
-			}
-			continue
-		}
-		v, err := convertParam(raw, p.Type, p.Name)
-		if err != nil {
-			return nil, err
-		}
-		out[p.Name] = v
-	}
-	return out, nil
-}
-
-// rawDefault converts a declared string default to the typed Go value.
-func rawDefault(typ, def string) any {
-	switch typ {
-	case "number":
-		if f, err := strconv.ParseFloat(def, 64); err == nil {
-			return f
-		}
-	case "bool":
-		if b, err := strconv.ParseBool(def); err == nil {
-			return b
-		}
-	}
-	return def
-}
-
-func convertParam(raw any, typ, name string) (any, error) {
-	switch typ {
-	case "text", "":
-		return fmt.Sprint(raw), nil
-	case "number":
-		switch v := raw.(type) {
-		case float64:
-			return v, nil
-		case string:
-			f, err := strconv.ParseFloat(v, 64)
-			if err != nil {
-				return nil, fmt.Errorf("param %q: %q is not a number", name, v)
-			}
-			return f, nil
-		default:
-			return nil, fmt.Errorf("param %q: not a number", name)
-		}
-	case "bool":
-		switch v := raw.(type) {
-		case bool:
-			return v, nil
-		case string:
-			b, err := strconv.ParseBool(v)
-			if err != nil {
-				return nil, fmt.Errorf("param %q: %q is not a bool", name, v)
-			}
-			return b, nil
-		default:
-			return nil, fmt.Errorf("param %q: not a bool", name)
-		}
-	case "date":
-		s := fmt.Sprint(raw)
-		if _, err := time.Parse("2006-01-02", s); err != nil {
-			return nil, fmt.Errorf("param %q: %q is not a date (YYYY-MM-DD)", name, s)
-		}
-		return s, nil
-	default:
-		return nil, fmt.Errorf("param %q: unknown type %q", name, typ)
-	}
+	return out
 }
 
 // parseParamNames extracts the bind-parameter names declared in a SQL template,
@@ -271,11 +156,6 @@ func convertParam(raw any, typ, name string) (any, error) {
 // buildBoundSQL, so it is not a name here either. Keeping this in lockstep with
 // buildBoundSQL is what makes it safe to treat the placeholder set as the
 // declared param set.
-//
-// This is the single source of truth for "which params does this query have":
-// the manual create/update endpoints, the pre-save verify check, and the
-// agent's SQL-editing tools all derive the param set from here, so a query's
-// params are always exactly its placeholders — never a hand-authored list.
 func parseParamNames(sql string) []string {
 	var names []string
 	seen := map[string]bool{}
@@ -290,27 +170,18 @@ func parseParamNames(sql string) []string {
 	return names
 }
 
-// mergeParams recomputes the declared params from a SQL body, preserving the
-// per-param metadata (type / required / default) of params that survive across
-// edits by name. New placeholders start as optional text params; placeholders
-// that disappear from the SQL are dropped. The returned set is always exactly
-// the placeholder set — there is no way to add or delete a param by hand. The
-// `existing` set is the stored row's params for the create/update endpoints
-// and the working dashboard's params for the agent's tools; the frontend
-// mirrors this for live display.
-func mergeParams(sql string, existing []BindParam) []BindParam {
-	byName := map[string]BindParam{}
-	for _, p := range existing {
-		byName[p.Name] = p
-	}
+// paramsFromSQL is the sole way a query's params are derived: one BindParam
+// per $placeholder in the SQL, in first-seen order, deduped. There is no
+// metadata to preserve across edits (a param is just a name), so this is a
+// pure function of the SQL — the manual create/update endpoints, the
+// pre-save verify check, and the agent's SQL-editing tools all call it, so a
+// query's params are always exactly its placeholders. The frontend mirrors it
+// for live display.
+func paramsFromSQL(sql string) []BindParam {
 	names := parseParamNames(sql)
-	out := make([]BindParam, 0, len(names))
-	for _, name := range names {
-		if prev, ok := byName[name]; ok {
-			out = append(out, prev)
-		} else {
-			out = append(out, BindParam{Name: name, Type: "text"})
-		}
+	out := make([]BindParam, len(names))
+	for i, n := range names {
+		out[i] = BindParam{Name: n}
 	}
 	return out
 }

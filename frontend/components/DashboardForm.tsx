@@ -14,7 +14,7 @@ import {
 	verifyDashboard,
 } from "./lib/api"
 import { autoResize } from "./lib/autoResize"
-import { mergeParams, paramMeta } from "./lib/params"
+import { paramsFromSQL } from "./lib/params"
 import { titleSlug } from "./lib/slug"
 import { submitSqlForm } from "./lib/sqlShortcut"
 
@@ -31,7 +31,7 @@ function editRoute(id: number, title: string): string {
 
 // The Agent tab's form is committed by the server after it runs the tool loop;
 // the client no longer executes tools. This file owns only the manual form
-// editing (the SQL textarea re-derives params via mergeParams below).
+// editing (the SQL textarea re-derives params via paramsFromSQL below).
 
 interface DashboardFormProps {
 	mode: "create" | "edit"
@@ -476,7 +476,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 										const el = e.target as HTMLTextAreaElement
 										const sql = el.value
 										setSql(sql)
-										setParams((prev) => mergeParams(sql, prev))
+										setParams(paramsFromSQL(sql))
 										autoResize(el)
 									}}
 									onKeyDown={(e) => submitSqlForm(e)}
@@ -498,8 +498,8 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 									</p>
 								) : (
 									<p class="text-body-secondary small mb-0">
-										Derived from the <code>$placeholders</code> in your SQL. Set
-										type, required, and default via the Agent.
+										Derived from the <code>$placeholders</code> in your SQL —
+										one per placeholder, nothing to set.
 									</p>
 								)}
 
@@ -507,16 +507,9 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 									{params.map((p) => (
 										<span
 											key={p.name}
-											class="border rounded px-2 py-1 d-inline-flex align-items-center gap-2"
+											class="border rounded px-2 py-1 font-monospace small fw-semibold"
 										>
-											<span class="font-monospace small fw-semibold">
-												${p.name}
-											</span>
-											{paramMeta(p) && (
-												<span class="text-body-secondary small">
-													{paramMeta(p)}
-												</span>
-											)}
+											${p.name}
 										</span>
 									))}
 								</div>

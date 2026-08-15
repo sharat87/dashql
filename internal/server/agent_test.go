@@ -67,8 +67,8 @@ func insertTestDashboard(t *testing.T, s *Server, dbID int64) int64 {
 	t.Helper()
 	var id int64
 	err := s.db.QueryRow(context.Background(), `
-		INSERT INTO dashboards (title, description, sql, params, database_id)
-		VALUES ('Agent test', '', 'SELECT 1', '[]'::jsonb, $1)
+		INSERT INTO dashboards (title, description, sql, database_id)
+		VALUES ('Agent test', '', 'SELECT 1', $1)
 		RETURNING id
 	`, dbID).Scan(&id)
 	if err != nil {
@@ -132,19 +132,13 @@ func ptr(s string) *string { return &s }
 
 // --- tool execution (pure, no DB needed) -----------------------------------
 
-// TestMergeParams verifies placeholder re-derivation preserves param
-// metadata by name: new placeholders become optional text, surviving params
-// keep their type/required/default, and dropped placeholders disappear.
-func TestMergeParams(t *testing.T) {
-	existing := []BindParam{
-		{Name: "level", Type: "number", Required: true, Default: "3"},
-		{Name: "gone", Type: "text"},
-	}
-	got := mergeParams("SELECT * FROM t WHERE level = $level AND name = $name", existing)
-	want := []BindParam{
-		{Name: "level", Type: "number", Required: true, Default: "3"},
-		{Name: "name", Type: "text"},
-	}
+// TestParamsFromSQL verifies params are a pure function of the SQL: one
+// BindParam per $placeholder, in first-seen order, deduped. There is no
+// metadata to preserve — a param is just a name — so the result is always
+// fresh from the SQL, never merged with a prior set.
+func TestParamsFromSQL(t *testing.T) {
+	got := paramsFromSQL("SELECT * FROM t WHERE level = $level AND name = $name")
+	want := []BindParam{{Name: "level"}, {Name: "name"}}
 	if len(got) != len(want) {
 		t.Fatalf("len = %d, want %d; got %#v", len(got), len(want), got)
 	}
@@ -152,6 +146,14 @@ func TestMergeParams(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("param %d: got %#v, want %#v", i, got[i], want[i])
 		}
+	}
+	// No placeholders → empty (non-nil) set.
+	if got := paramsFromSQL("SELECT 1"); len(got) != 0 {
+		t.Fatalf("expected empty params, got %#v", got)
+	}
+	// Duplicates collapse to one.
+	if got := paramsFromSQL("SELECT $a WHERE a = $a"); len(got) != 1 || got[0].Name != "a" {
+		t.Fatalf("dedupe: got %#v", got)
 	}
 }
 
@@ -204,11 +206,12 @@ func TestExecuteToolNoDatabaseRefusesSQLEdits(t *testing.T) {
 }
 
 // TestExecuteToolNonSQL verifies the tools that don't touch a database apply to
-// the dashboard and return "ok": title, description, and param metadata.
+// the dashboard and return "ok": title and description. (There is no set_param
+// tool — params are a pure function of the SQL.)
 func TestExecuteToolNonSQL(t *testing.T) {
 	s := &Server{}
 	dash := &Dashboard{
-		Params: []BindParam{{Name: "level", Type: "text"}},
+		Params: []BindParam{{Name: "level"}},
 	}
 
 	res, changed := s.executeTool(context.Background(), dash, newToolCall("set_title", `{"title":"My dash"}`))
@@ -227,17 +230,10 @@ func TestExecuteToolNonSQL(t *testing.T) {
 		t.Fatalf("description = %q", dash.Description)
 	}
 
-	res, changed = s.executeTool(context.Background(), dash, newToolCall("set_param", `{"name":"level","type":"number","required":true,"default":"7"}`))
-	if res != "ok" || !changed {
-		t.Fatalf("set_param: %q changed=%v", res, changed)
-	}
-	if dash.Params[0].Type != "number" || !dash.Params[0].Required || dash.Params[0].Default != "7" {
-		t.Fatalf("param not updated: %#v", dash.Params[0])
-	}
-
-	res, _ = s.executeTool(context.Background(), dash, newToolCall("set_param", `{"name":"missing","type":"text"}`))
-	if !strings.Contains(res, "no param named") {
-		t.Fatalf("set_param unknown: %q", res)
+	// set_param no longer exists — calling it is an unknown tool.
+	res, _ = s.executeTool(context.Background(), dash, newToolCall("set_param", `{"name":"level","type":"number"}`))
+	if !strings.Contains(res, "unknown tool") {
+		t.Fatalf("set_param should be unknown now: %q", res)
 	}
 }
 
@@ -270,30 +266,28 @@ func TestExecuteToolErrors(t *testing.T) {
 }
 
 // TestDashboardFormRoundTrip verifies the Dashboard <-> agentForm conversion
-// preserves every field. Pure — no DB needed.
+// preserves every field. Params are just names now (derived from the SQL), so
+// they copy straight across. Pure — no DB needed.
 func TestDashboardFormRoundTrip(t *testing.T) {
 	f := agentForm{
 		Title:       "T",
 		Description: "D",
 		SQL:         "SELECT $level",
-		Params:      []agentParam{{Name: "level", Type: "number", Required: true, Default: "3"}},
+		Params:      []BindParam{{Name: "level"}},
 		DatabaseID:  9,
 	}
 	d := &Dashboard{
 		Title:       f.Title,
 		Description: f.Description,
 		SQL:         f.SQL,
-		Params:      agentParamsToBind(f.Params),
+		Params:      f.Params,
 		DatabaseID:  dbPtr(9),
-	}
-	if d.Params[0].Type != "number" || d.Params[0].Default != "3" {
-		t.Fatalf("bind conversion: %#v", d.Params[0])
 	}
 	back := dashboardToAgentForm(d)
 	if back.Title != f.Title || back.Description != f.Description || back.SQL != f.SQL || back.DatabaseID != 9 {
 		t.Fatalf("round-trip mismatch: got %#v", back)
 	}
-	if len(back.Params) != 1 || back.Params[0].Name != "level" || back.Params[0].Type != "number" {
+	if len(back.Params) != 1 || back.Params[0].Name != "level" {
 		t.Fatalf("round-trip params: %#v", back.Params)
 	}
 }
@@ -324,8 +318,8 @@ func TestAgentDashboardRowPersistence(t *testing.T) {
 	d := &Dashboard{
 		Title:       "Agent built",
 		Description: "",
-		SQL:         "SELECT 1",
-		Params:      []BindParam{{Name: "level", Type: "text"}},
+		SQL:         "SELECT $level",
+		Params:      []BindParam{{Name: "level"}},
 		DatabaseID:  dbPtr(dbID),
 	}
 	if err := s.createDashboardRow(context.Background(), d); err != nil {
@@ -618,23 +612,23 @@ func TestCreateDashboardInfersParams(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, got.Dashboard.ID)
 	})
-	want := []BindParam{{Name: "level", Type: "text"}}
+	want := []BindParam{{Name: "level"}}
 	if len(got.Dashboard.Params) != 1 || got.Dashboard.Params[0] != want[0] {
-		t.Fatalf("params = %#v, want %#v (bogus client param ignored; $level inferred)", got.Dashboard.Params, want)
+		t.Fatalf("params = %#v, want %#v (bogus client param ignored; $level derived)", got.Dashboard.Params, want)
 	}
 }
 
-// TestUpdateDashboardPreservesInferredParams verifies update re-derives params
-// from the new SQL, preserving stored metadata (type/required/default) by name,
-// and ignores client-sent params.
-func TestUpdateDashboardPreservesInferredParams(t *testing.T) {
+// TestUpdateDashboardDerivesParams verifies update derives params from the new
+// SQL (a pure function — no metadata to preserve) and ignores client-sent
+// params.
+func TestUpdateDashboardDerivesParams(t *testing.T) {
 	s := newTestAgentServer(t)
 	dbID := insertTestDatabase(t, s)
 
 	var id int64
 	if err := s.db.QueryRow(context.Background(), `
-		INSERT INTO dashboards (title, description, sql, params, database_id)
-		VALUES ('T', '', 'SELECT $level', '[{"name":"level","type":"number","required":true,"default":"3"}]'::jsonb, $1)
+		INSERT INTO dashboards (title, description, sql, database_id)
+		VALUES ('T', '', 'SELECT $level', $1)
 		RETURNING id`, dbID).Scan(&id); err != nil {
 		t.Fatalf("insert dashboard: %v", err)
 	}
@@ -642,7 +636,7 @@ func TestUpdateDashboardPreservesInferredParams(t *testing.T) {
 		_, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id)
 	})
 
-	body := fmt.Sprintf(`{"title":"T","description":"","sql":"SELECT $level, $name","params":[{"name":"bogus","type":"text"}],"databaseId":%d}`, dbID)
+	body := fmt.Sprintf(`{"title":"T","description":"","sql":"SELECT $level, $name","params":[{"name":"bogus"}],"databaseId":%d}`, dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/dashboards/"+strconv.FormatInt(id, 10), strings.NewReader(body))
 	s.updateDashboard(rec, req)
@@ -655,12 +649,9 @@ func TestUpdateDashboardPreservesInferredParams(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	want := []BindParam{
-		{Name: "level", Type: "number", Required: true, Default: "3"},
-		{Name: "name", Type: "text"},
-	}
+	want := []BindParam{{Name: "level"}, {Name: "name"}}
 	if len(got.Dashboard.Params) != 2 || got.Dashboard.Params[0] != want[0] || got.Dashboard.Params[1] != want[1] {
-		t.Fatalf("params = %#v, want %#v (level metadata preserved, $name inferred, bogus ignored)", got.Dashboard.Params, want)
+		t.Fatalf("params = %#v, want %#v (derived from new SQL; bogus client param ignored)", got.Dashboard.Params, want)
 	}
 }
 
@@ -674,7 +665,7 @@ func TestCreateApiInfersParams(t *testing.T) {
 		_, _ = s.db.Exec(context.Background(), `DELETE FROM apis WHERE name = $1`, name)
 	})
 
-	body := fmt.Sprintf(`{"name":%q,"title":"T","description":"","sql":"INSERT INTO t (x) VALUES ($x)","params":[{"name":"bogus","type":"text"}],"databaseId":%d}`, name, dbID)
+	body := fmt.Sprintf(`{"name":%q,"title":"T","description":"","sql":"INSERT INTO t (x) VALUES ($x)","params":[{"name":"bogus"}],"databaseId":%d}`, name, dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/apis", strings.NewReader(body))
 	s.createApi(rec, req)
@@ -687,24 +678,23 @@ func TestCreateApiInfersParams(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	want := []BindParam{{Name: "x", Type: "text"}}
+	want := []BindParam{{Name: "x"}}
 	if len(got.Api.Params) != 1 || got.Api.Params[0] != want[0] {
-		t.Fatalf("params = %#v, want %#v (bogus client param ignored; $x inferred)", got.Api.Params, want)
+		t.Fatalf("params = %#v, want %#v (bogus client param ignored; $x derived)", got.Api.Params, want)
 	}
 }
 
-// TestUpdateApiPreservesInferredParams verifies api update re-derives params
-// from the new SQL, preserving stored metadata by name, and ignores
-// client-sent params.
-func TestUpdateApiPreservesInferredParams(t *testing.T) {
+// TestUpdateApiDerivesParams verifies api update derives params from the new
+// SQL (no metadata to preserve) and ignores client-sent params.
+func TestUpdateApiDerivesParams(t *testing.T) {
 	s := newTestAgentServer(t)
 	dbID := insertTestDatabase(t, s)
 	name := testSlug(t)
 
 	var id int64
 	if err := s.db.QueryRow(context.Background(), `
-		INSERT INTO apis (name, title, description, sql, params, database_id)
-		VALUES ($1, 'T', '', 'INSERT INTO t (x) VALUES ($x)', '[{"name":"x","type":"number","required":true,"default":"7"}]'::jsonb, $2)
+		INSERT INTO apis (name, title, description, sql, database_id)
+		VALUES ($1, 'T', '', 'INSERT INTO t (x) VALUES ($x)', $2)
 		RETURNING id`, name, dbID).Scan(&id); err != nil {
 		t.Fatalf("insert api: %v", err)
 	}
@@ -712,7 +702,7 @@ func TestUpdateApiPreservesInferredParams(t *testing.T) {
 		_, _ = s.db.Exec(context.Background(), `DELETE FROM apis WHERE id = $1`, id)
 	})
 
-	body := fmt.Sprintf(`{"title":"T","description":"","sql":"INSERT INTO t (x, y) VALUES ($x, $y)","params":[{"name":"bogus","type":"text"}],"databaseId":%d}`, dbID)
+	body := fmt.Sprintf(`{"title":"T","description":"","sql":"INSERT INTO t (x, y) VALUES ($x, $y)","params":[{"name":"bogus"}],"databaseId":%d}`, dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/apis/"+strconv.FormatInt(id, 10), strings.NewReader(body))
 	s.updateApi(rec, req)
@@ -725,11 +715,8 @@ func TestUpdateApiPreservesInferredParams(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	want := []BindParam{
-		{Name: "x", Type: "number", Required: true, Default: "7"},
-		{Name: "y", Type: "text"},
-	}
+	want := []BindParam{{Name: "x"}, {Name: "y"}}
 	if len(got.Api.Params) != 2 || got.Api.Params[0] != want[0] || got.Api.Params[1] != want[1] {
-		t.Fatalf("params = %#v, want %#v (x metadata preserved, $y inferred, bogus ignored)", got.Api.Params, want)
+		t.Fatalf("params = %#v, want %#v (derived from new SQL; bogus client param ignored)", got.Api.Params, want)
 	}
 }

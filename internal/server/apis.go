@@ -44,46 +44,46 @@ type apiListRow struct {
 
 func (s *Server) fetchApi(ctx context.Context, id int64) (*Api, error) {
 	var a Api
-	var params qParamsJSON
 	err := s.db.QueryRow(ctx, `
-		SELECT id, name, title, description, sql, params, database_id,
+		SELECT id, name, title, description, sql, database_id,
 		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
 		       created_at, updated_at
 		FROM apis WHERE id = $1
 	`, id).Scan(
 		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
-		&params, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt,
+		&a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt,
 	)
-	a.Params = []BindParam(params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	// Params are a pure function of the SQL — derive, never store.
+	a.Params = paramsFromSQL(a.SQL)
 	return &a, nil
 }
 
 func (s *Server) fetchApiByName(ctx context.Context, name string) (*Api, error) {
 	var a Api
-	var params qParamsJSON
 	// `name` is NOT NULL on apis, so it scans directly into the struct string.
 	err := s.db.QueryRow(ctx, `
-		SELECT id, name, title, description, sql, params, database_id,
+		SELECT id, name, title, description, sql, database_id,
 		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
 		       created_at, updated_at
 		FROM apis WHERE name = $1
 	`, name).Scan(
 		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
-		&params, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt,
+		&a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt,
 	)
-	a.Params = []BindParam(params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	// Params are a pure function of the SQL — derive, never store.
+	a.Params = paramsFromSQL(a.SQL)
 	return &a, nil
 }
 
@@ -163,10 +163,9 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	// The param set is dictated by the SQL's $placeholders, not the client:
-	// infer it (nothing to preserve on create, so all params start as
-	// optional text).
-	a.Params = mergeParams(a.SQL, nil)
+	// Params are a pure function of the SQL — derive for the response; nothing
+	// is stored (the column is gone).
+	a.Params = paramsFromSQL(a.SQL)
 
 	key, err := newApiKey()
 	if err != nil {
@@ -176,11 +175,10 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 	h := apiKeyHash(key)
 
 	err = s.db.QueryRow(r.Context(), `
-		INSERT INTO apis (name, title, description, sql, params, database_id, api_key_hash)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO apis (name, title, description, sql, database_id, api_key_hash)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, created_at, updated_at
-	`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params),
-		a.DatabaseID, h,
+	`, a.Name, a.Title, a.Description, a.SQL, a.DatabaseID, h,
 	).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -237,17 +235,16 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 	a.Description = in.Description
 	a.SQL = in.SQL
 	a.DatabaseID = in.DatabaseID
-	// The param set is dictated by the SQL's $placeholders, not the client:
-	// infer it from the new SQL, preserving the stored row's metadata
-	// (type/required/default) by name across the edit.
-	a.Params = mergeParams(a.SQL, a.Params)
+	// Params are a pure function of the SQL — derive for the response; nothing
+	// is stored (the column is gone).
+	a.Params = paramsFromSQL(a.SQL)
 
 	err = s.db.QueryRow(r.Context(), `
 		UPDATE apis
-		SET title = $1, description = $2, sql = $3, params = $4, database_id = $5
-		WHERE id = $6
+		SET title = $1, description = $2, sql = $3, database_id = $4
+		WHERE id = $5
 		RETURNING created_at, updated_at
-	`, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, a.ID,
+	`, a.Title, a.Description, a.SQL, a.DatabaseID, a.ID,
 	).Scan(&a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		writeErr(w, err)
@@ -350,11 +347,7 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 	if params == nil {
 		params = map[string]any{}
 	}
-	binds, err := bindParams(a.Params, params)
-	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
-		return
-	}
+	binds := bindParams(a.Params, params)
 	if a.DatabaseID == nil {
 		http.Error(w, `{"error":"this api has no database"}`, http.StatusBadRequest)
 		return

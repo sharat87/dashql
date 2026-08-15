@@ -89,27 +89,18 @@ func validateTranscript(messages []ChatMessage) error {
 	return nil
 }
 
-// agentParam mirrors the frontend form's bind-param metadata (one $placeholder
-// in the SQL). It is a distinct, stable subset of BindParam that the agent may
-// adjust via set_param.
-type agentParam struct {
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	Required bool   `json:"required"`
-	Default  string `json:"default,omitempty"`
-}
-
-// agentForm is the client's live dashboard-edit form state, sent on every
 // agentForm is the dashboard-edit form state. The client sends the full form
 // with every request; the server runs the tool loop against a server-side copy
 // and returns the resulting form. It is stateless across requests — nothing is
-// held between them. databaseId is 0 when no database is selected.
+// held between them. databaseId is 0 when no database is selected. Params carry
+// no metadata — they are the SQL's $placeholder names, derived server-side from
+// the SQL (see paramsFromSQL), never authored by the client or the agent.
 type agentForm struct {
-	Title       string       `json:"title,omitempty"`
-	Description string       `json:"description,omitempty"`
-	SQL         string       `json:"sql,omitempty"`
-	Params      []agentParam `json:"params,omitempty"`
-	DatabaseID  int64        `json:"databaseId"`
+	Title       string      `json:"title,omitempty"`
+	Description string      `json:"description,omitempty"`
+	SQL         string      `json:"sql,omitempty"`
+	Params      []BindParam `json:"params,omitempty"`
+	DatabaseID  int64       `json:"databaseId"`
 }
 
 // agentChatRequest is the POST /api/agent/chat payload. Form is a pointer so a
@@ -142,19 +133,19 @@ func systemPrompt() string {
 	b.WriteString("RULES\n")
 	b.WriteString("- Dashboards are read-only SELECT queries.\n")
 	b.WriteString("- Bind parameters in the SQL use $name placeholders where name matches [A-Za-z_][A-Za-z0-9_]* ")
-	b.WriteString("(e.g. $level) — NOT $1 positional arguments. Declared params are derived automatically from ")
-	b.WriteString("the SQL's placeholders, and the UI re-derives them after any SQL change.\n")
+	b.WriteString("(e.g. $level) — NOT $1 positional arguments. Params are a pure function of the SQL: ")
+	b.WriteString("the set of params is exactly the set of $placeholders, re-derived on every SQL change. ")
+	b.WriteString("You never declare, add, remove, or set metadata on params — editing the SQL is the only ")
+	b.WriteString("way to change them.\n")
 	b.WriteString("- Write standard Postgres.\n\n")
 
 	b.WriteString("TOOL GUIDANCE\n")
 	b.WriteString("- Prefer replace_in_sql for small, targeted edits: its `old` argument must be an exact substring ")
 	b.WriteString("of the current SQL that occurs exactly once.\n")
 	b.WriteString("- Use set_sql for full rewrites or brand-new queries.\n")
-	b.WriteString("- After any SQL change, params are re-derived automatically from the placeholders.\n")
 	b.WriteString("- Every SQL change (set_sql, replace_in_sql) is verified against the selected database before it is ")
 	b.WriteString("applied. On failure the edit is NOT applied and the tool reports the verification error — fix the SQL ")
 	b.WriteString("and retry. SQL edits also require a database to be selected; pick a database or ask the user to.\n")
-	b.WriteString("- Use set_param to set a param's type/required/default after introducing placeholders.\n")
 	b.WriteString("- You cannot change the database — only the user picks it. Never invent tables or columns ")
 	b.WriteString("that aren't in the schema.\n")
 
@@ -282,10 +273,6 @@ func rawJSON(s string) json.RawMessage { return json.RawMessage(s) }
 // agentTools returns the fixed set of tools the agent may call. There is
 // deliberately no tool to change the database.
 func agentTools() []chatTool {
-	paramProps := `{"name":{"type":"string","description":"The $placeholder name, without the $."},` +
-		`"type":{"type":"string","enum":["text","number","bool","date"],"description":"The param's value type."},` +
-		`"required":{"type":"boolean","description":"Whether a value for this param is required."},` +
-		`"default":{"type":"string","description":"A default value (as a string)."}}`
 	return []chatTool{
 		{
 			Type: "function",
@@ -321,14 +308,6 @@ func agentTools() []chatTool {
 					`"new":{"type":"string","description":"The replacement text."}},"required":["old","new"]}`),
 			},
 		},
-		{
-			Type: "function",
-			Function: chatToolFunc{
-				Name:        "set_param",
-				Description: "Update metadata (type/required/default) of an existing param — a $placeholder currently present in the SQL. Unknown names fail.",
-				Parameters:  rawJSON(`{"type":"object","properties":` + paramProps + `,"required":["name"]}`),
-			},
-		},
 	}
 }
 
@@ -350,42 +329,30 @@ func userQueryError(err error) string {
 // "" on success. Params are bound loose with their declared defaults, mirroring
 // how the form verifies before save. Used by the SQL-editing tools to confirm
 // a query runs before it is applied.
+// verifyFormSQL runs a would-be SQL body against a database in a read-only
+// transaction (never reading any rows) and returns a user-facing error string,
+// "" on success. Params carry no defaults, so it verifies with every param
+// unbound (NULL) — a structural "does it run?" check. Used by the SQL-editing
+// tools to confirm a query runs before it is applied.
 func (s *Server) verifyFormSQL(ctx context.Context, databaseID int64, sql string, params []BindParam) string {
-	values := map[string]any{}
-	for _, p := range params {
-		if p.Default != "" {
-			values[p.Name] = p.Default
-		}
-	}
-	if err := s.verifySQL(ctx, databaseID, sql, params, values); err != nil {
+	if err := s.verifySQL(ctx, databaseID, sql, params, nil); err != nil {
 		return userQueryError(err)
 	}
 	return ""
 }
 
-// agentParamsToBind converts the client form's param shape (a subset of the
-// stored spec) to the persistent BindParam shape used on a Dashboard.
-func agentParamsToBind(ps []agentParam) []BindParam {
-	out := make([]BindParam, 0, len(ps))
-	for _, p := range ps {
-		out = append(out, BindParam{Name: p.Name, Type: p.Type, Required: p.Required, Default: p.Default})
-	}
-	return out
-}
-
 // dashboardToAgentForm converts a Dashboard back to the client-facing form
-// shape carried in the /api/agent/chat response.
+// shape carried in the /api/agent/chat response. Params are just names now
+// (derived from the SQL), so they copy straight across.
 func dashboardToAgentForm(d *Dashboard) agentForm {
 	f := agentForm{
 		Title:       d.Title,
 		Description: d.Description,
 		SQL:         d.SQL,
+		Params:      d.Params,
 	}
 	if d.DatabaseID != nil {
 		f.DatabaseID = *d.DatabaseID
-	}
-	for _, p := range d.Params {
-		f.Params = append(f.Params, agentParam{Name: p.Name, Type: p.Type, Required: p.Required, Default: p.Default})
 	}
 	return f
 }
@@ -433,7 +400,7 @@ func (s *Server) executeTool(ctx context.Context, dash *Dashboard, call ChatTool
 		if !ok {
 			return "error: missing sql", false
 		}
-		newParams := mergeParams(newSQL, dash.Params)
+		newParams := paramsFromSQL(newSQL)
 		if dbID <= 0 {
 			return "error: no database selected, can't verify SQL", false
 		}
@@ -472,7 +439,7 @@ func (s *Server) executeTool(ctx context.Context, dash *Dashboard, call ChatTool
 			return "error: old appears more than once", false
 		}
 		newSQL := dash.SQL[:idx] + new + dash.SQL[idx+len(old):]
-		newParams := mergeParams(newSQL, dash.Params)
+		newParams := paramsFromSQL(newSQL)
 		if dbID <= 0 {
 			return "error: no database selected, can't verify SQL", false
 		}
@@ -481,45 +448,6 @@ func (s *Server) executeTool(ctx context.Context, dash *Dashboard, call ChatTool
 		}
 		dash.SQL = newSQL
 		dash.Params = newParams
-		return "ok", true
-
-	case "set_param":
-		name, ok := str("name")
-		if !ok {
-			return "error: missing name", false
-		}
-		idx := -1
-		for i := range dash.Params {
-			if dash.Params[i].Name == name {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
-			return "error: no param named $" + name, false
-		}
-		p := &dash.Params[idx]
-		if v, present := args["type"]; present {
-			t, ok := v.(string)
-			if !ok || !paramTypes[t] {
-				return "error: invalid type", false
-			}
-			p.Type = t
-		}
-		if v, present := args["required"]; present {
-			b, ok := v.(bool)
-			if !ok {
-				return "error: invalid required", false
-			}
-			p.Required = b
-		}
-		if v, present := args["default"]; present {
-			d, ok := v.(string)
-			if !ok {
-				return "error: invalid default", false
-			}
-			p.Default = d
-		}
 		return "ok", true
 
 	default:
@@ -650,7 +578,7 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 
 	form := *req.Form
 	if form.Params == nil {
-		form.Params = []agentParam{}
+		form.Params = []BindParam{}
 	}
 
 	// Establish the dashboard the agent is editing. In edit mode we load the
@@ -682,7 +610,7 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 			Title:       form.Title,
 			Description: form.Description,
 			SQL:         form.SQL,
-			Params:      agentParamsToBind(form.Params),
+			Params:      paramsFromSQL(form.SQL),
 			DatabaseID:  &dbID,
 		}
 	}

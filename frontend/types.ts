@@ -6,14 +6,12 @@ export interface User {
 	email: string
 }
 
-export type ParamType = "text" | "number" | "bool" | "date"
-
+// A bind parameter: nothing but the name of a $placeholder in the query's SQL.
+// There is no type, no required, no default — the set of params is always
+// exactly the set of $placeholders (derived server-side from the SQL), and
+// Postgres is the only coercer at run time. Nobody authors or sets params.
 export interface Param {
 	name: string
-	type: ParamType
-	required: boolean
-	default?: string
-	label?: string
 }
 
 // A configured Postgres connection that dashboards/APIs run against.
