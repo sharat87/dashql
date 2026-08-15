@@ -88,8 +88,8 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 					APIs
 				</SidebarLink>
 
-				{/* Dashboards listed inline */}
-				<div class="vstack gap-1 mt-2" style={{ minHeight: 0 }}>
+				{/* Dashboards listed inline. flex-shrink-0 keeps this section at natural height so the scroll container shows a scrollbar instead of compressing the dashboard rows. */}
+				<div class="vstack gap-1 mt-2 flex-shrink-0">
 					<div class="d-flex align-items-center">
 						<span class="sidebar-label small text-uppercase text-body-secondary me-1">
 							Dashboards
@@ -164,7 +164,7 @@ function SidebarLink({
 }) {
 	return (
 		<a
-			class={`nav-link p-1 rounded${
+			class={`nav-link p-1 rounded flex-shrink-0${
 				active ? " active bg-primary-subtle text-primary" : ""
 			}`}
 			href={href}
