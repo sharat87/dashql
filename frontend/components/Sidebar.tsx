@@ -123,7 +123,7 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 			</div>
 
 			{/* Account + logout pinned to the bottom */}
-			<div class="vstack flex-grow-0 gap-2 border-top p-3">
+			<div class="d-flex flex-wrap align-items-center gap-2 border-top p-3">
 				<a
 					class="small text-body-secondary text-truncate text-decoration-none"
 					style={{ minWidth: 0 }}
@@ -135,7 +135,7 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 				</a>
 				<button
 					type="button"
-					class="btn btn-sm btn-outline-secondary d-block w-100"
+					class="btn btn-sm btn-outline-secondary"
 					onClick={handleLogout}
 					disabled={loggingOut}
 				>
