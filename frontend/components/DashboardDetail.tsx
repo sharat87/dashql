@@ -150,15 +150,28 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 			/>
 
 			{params.length > 0 && (
-				<div class="d-flex flex-wrap gap-3">
-					{params.map((p) => (
-						<ParamInput
-							key={p.name}
-							param={p}
-							values={values}
-							setValues={setValues}
-						/>
-					))}
+				<div class="px-3">
+					<table class="table table-borderless align-middle mb-0">
+						<tbody>
+							{params.map((p) => (
+								<tr key={p.name}>
+									<td
+										class="small ps-0 w-auto"
+										style={{ whiteSpace: "nowrap" }}
+									>
+										<ParamLabel param={p} />
+									</td>
+									<td class="w-100">
+										<ParamInput
+											param={p}
+											values={values}
+											setValues={setValues}
+										/>
+									</td>
+								</tr>
+							))}
+						</tbody>
+					</table>
 				</div>
 			)}
 
@@ -224,6 +237,21 @@ function Header({
 	)
 }
 
+function ParamLabel({ param }: { param: Param }) {
+	const label = param.label || param.name
+	return (
+		<label class="form-label small mb-0" for={`param-${param.name}`}>
+			{label}
+			{param.required && (
+				<span class="text-danger" aria-hidden>
+					{" "}
+					*
+				</span>
+			)}
+		</label>
+	)
+}
+
 function ParamInput({
 	param,
 	values,
@@ -235,12 +263,11 @@ function ParamInput({
 		fn: (prev: Record<string, string>) => Record<string, string>,
 	) => void
 }) {
-	const label = param.label || param.name
 	const id = `param-${param.name}`
 
 	if (param.type === "bool") {
 		return (
-			<label class="form-check" for={id}>
+			<label class="form-check mb-0" for={id}>
 				<input
 					id={id}
 					class="form-check-input"
@@ -255,36 +282,24 @@ function ParamInput({
 						}))
 					}
 				/>
-				<span class="form-check-label">{label}</span>
 			</label>
 		)
 	}
 
 	return (
-		<div class="vstack gap-1" style={{ flexBasis: "12rem" }}>
-			<label class="form-label small mb-0" for={id}>
-				{label}
-				{param.required && (
-					<span class="text-danger" aria-hidden>
-						{" "}
-						*
-					</span>
-				)}
-			</label>
-			<input
-				id={id}
-				class="form-control form-control-sm"
-				type={param.type === "date" ? "date" : "text"}
-				inputmode={param.type === "number" ? "numeric" : undefined}
-				value={values[param.name]}
-				onInput={(e) =>
-					setValues((prev) => ({
-						...prev,
-						[param.name]: (e.target as HTMLInputElement).value,
-					}))
-				}
-			/>
-		</div>
+		<input
+			id={id}
+			class="form-control form-control-sm"
+			type={param.type === "date" ? "date" : "text"}
+			inputmode={param.type === "number" ? "numeric" : undefined}
+			value={values[param.name]}
+			onInput={(e) =>
+				setValues((prev) => ({
+					...prev,
+					[param.name]: (e.target as HTMLInputElement).value,
+				}))
+			}
+		/>
 	)
 }
 
