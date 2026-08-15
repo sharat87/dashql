@@ -264,3 +264,55 @@ func TestValidateDashboardSpec(t *testing.T) {
 		}
 	}
 }
+
+func TestParamTypeCategory(t *testing.T) {
+	cases := []struct {
+		oid  uint32
+		want string
+	}{
+		{pgBoolOID, "bool"},
+		{pgDateOID, "date"},
+		{pgInt2OID, "number"},
+		{pgInt4OID, "number"},
+		{pgInt8OID, "number"},
+		{pgOIDOID, "number"},
+		{pgFloat4OID, "number"},
+		{pgFloat8OID, "number"},
+		{pgMoneyOID, "number"},
+		{pgNumericOID, "number"},
+		{0, "text"},             // unknown / unresolvable → text
+		{25, "text"},            // text
+		{1043, "text"},          // varchar
+		{2950, "text"},          // uuid
+		{pgTimestamp, "text"},   // timestamp — no datetime widget, text input
+		{pgTimestamptz, "text"}, // timestamptz — same
+	}
+	for _, c := range cases {
+		if got := paramTypeCategory(c.oid); got != c.want {
+			t.Errorf("paramTypeCategory(%d) = %q, want %q", c.oid, got, c.want)
+		}
+	}
+}
+
+func TestJoinParamTypes(t *testing.T) {
+	// Names are the authority (from the SQL); types are the cached inference
+	// joined by name. A placeholder not in the cache gets "" (text); a cached
+	// entry for a placeholder no longer in the SQL is dropped.
+	stored := []BindParam{
+		{Name: "level", Type: "number"},
+		{Name: "gone", Type: "date"}, // not in the SQL → dropped
+	}
+	got := joinParamTypes("SELECT * FROM t WHERE level = $level AND name = $name", stored)
+	want := []BindParam{
+		{Name: "level", Type: "number"},
+		{Name: "name", Type: ""}, // new placeholder, no cached type
+	}
+	if len(got) != len(want) {
+		t.Fatalf("len = %d, want %d; got %#v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("param %d: got %#v, want %#v", i, got[i], want[i])
+		}
+	}
+}

@@ -6,12 +6,16 @@ export interface User {
 	email: string
 }
 
-// A bind parameter: nothing but the name of a $placeholder in the query's SQL.
-// There is no type, no required, no default — the set of params is always
-// exactly the set of $placeholders (derived server-side from the SQL), and
-// Postgres is the only coercer at run time. Nobody authors or sets params.
+// A bind parameter: the name of a $placeholder in the query's SQL, plus the
+// display category of its inferred Postgres type. The set of params is always
+// exactly the set of $placeholders (names derived from the SQL); the type is
+// inferred by the server from the target schema at save time and cached — a UI
+// hint for the run form's input widget, never affecting run correctness.
+// `type` is absent while live-editing SQL (names only) and present on a fetched
+// dashboard/API (the cached inference); "" / absent are both treated as "text".
 export interface Param {
 	name: string
+	type?: "bool" | "date" | "number" | "text" | ""
 }
 
 // A configured Postgres connection that dashboards/APIs run against.

@@ -44,14 +44,15 @@ type apiListRow struct {
 
 func (s *Server) fetchApi(ctx context.Context, id int64) (*Api, error) {
 	var a Api
+	var stored qParamsJSON
 	err := s.db.QueryRow(ctx, `
-		SELECT id, name, title, description, sql, database_id,
+		SELECT id, name, title, description, sql, params, database_id,
 		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
 		       created_at, updated_at
 		FROM apis WHERE id = $1
 	`, id).Scan(
 		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
-		&a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt,
+		&stored, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -59,22 +60,23 @@ func (s *Server) fetchApi(ctx context.Context, id int64) (*Api, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Params are a pure function of the SQL — derive, never store.
-	a.Params = paramsFromSQL(a.SQL)
+	// Names are pure f(SQL); types are the cached inference joined by name.
+	a.Params = joinParamTypes(a.SQL, []BindParam(stored))
 	return &a, nil
 }
 
 func (s *Server) fetchApiByName(ctx context.Context, name string) (*Api, error) {
 	var a Api
+	var stored qParamsJSON
 	// `name` is NOT NULL on apis, so it scans directly into the struct string.
 	err := s.db.QueryRow(ctx, `
-		SELECT id, name, title, description, sql, database_id,
+		SELECT id, name, title, description, sql, params, database_id,
 		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
 		       created_at, updated_at
 		FROM apis WHERE name = $1
 	`, name).Scan(
 		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
-		&a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt,
+		&stored, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -82,8 +84,8 @@ func (s *Server) fetchApiByName(ctx context.Context, name string) (*Api, error) 
 	if err != nil {
 		return nil, err
 	}
-	// Params are a pure function of the SQL — derive, never store.
-	a.Params = paramsFromSQL(a.SQL)
+	// Names are pure f(SQL); types are the cached inference joined by name.
+	a.Params = joinParamTypes(a.SQL, []BindParam(stored))
 	return &a, nil
 }
 
@@ -163,9 +165,9 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	// Params are a pure function of the SQL — derive for the response; nothing
-	// is stored (the column is gone).
-	a.Params = paramsFromSQL(a.SQL)
+	// Params: names are pure f(SQL); types are inferred from the target DB's
+	// schema (best-effort — falls back to "text" if the DB is unreachable).
+	a.Params = s.inferParamsForDB(r.Context(), *a.DatabaseID, a.SQL)
 
 	key, err := newApiKey()
 	if err != nil {
@@ -175,10 +177,11 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 	h := apiKeyHash(key)
 
 	err = s.db.QueryRow(r.Context(), `
-		INSERT INTO apis (name, title, description, sql, database_id, api_key_hash)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO apis (name, title, description, sql, params, database_id, api_key_hash)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING id, created_at, updated_at
-	`, a.Name, a.Title, a.Description, a.SQL, a.DatabaseID, h,
+	`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params),
+		a.DatabaseID, h,
 	).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -235,16 +238,16 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 	a.Description = in.Description
 	a.SQL = in.SQL
 	a.DatabaseID = in.DatabaseID
-	// Params are a pure function of the SQL — derive for the response; nothing
-	// is stored (the column is gone).
-	a.Params = paramsFromSQL(a.SQL)
+	// Params: names are pure f(new SQL); types re-inferred from the target
+	// DB's schema (best-effort, cached in the column).
+	a.Params = s.inferParamsForDB(r.Context(), *a.DatabaseID, a.SQL)
 
 	err = s.db.QueryRow(r.Context(), `
 		UPDATE apis
-		SET title = $1, description = $2, sql = $3, database_id = $4
-		WHERE id = $5
+		SET title = $1, description = $2, sql = $3, params = $4, database_id = $5
+		WHERE id = $6
 		RETURNING created_at, updated_at
-	`, a.Title, a.Description, a.SQL, a.DatabaseID, a.ID,
+	`, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, a.ID,
 	).Scan(&a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		writeErr(w, err)

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"dashql/migrations"
@@ -718,5 +719,78 @@ func TestUpdateApiDerivesParams(t *testing.T) {
 	want := []BindParam{{Name: "x"}, {Name: "y"}}
 	if len(got.Api.Params) != 2 || got.Api.Params[0] != want[0] || got.Api.Params[1] != want[1] {
 		t.Fatalf("params = %#v, want %#v (derived from new SQL; bogus client param ignored)", got.Api.Params, want)
+	}
+}
+
+// TestInferParams verifies the server infers each $placeholder's display type
+// from its Postgres parameter OID by preparing the (positional-rewritten) SQL.
+// Postgres resolves the type from the SQL context — a cast here, since there's
+// no table — so this needs no fixtures. DB-backed: skips without DB_URL.
+func TestInferParams(t *testing.T) {
+	url := os.Getenv("DB_URL")
+	if url == "" {
+		t.Skip("DB_URL not set; skipping DB-backed inference test")
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(ctx) })
+
+	cases := []struct {
+		sql      string
+		name     string
+		wantType string
+	}{
+		{"SELECT $x::int", "x", "number"},
+		{"SELECT $b::bool", "b", "bool"},
+		{"SELECT $d::date", "d", "date"},
+		{"SELECT $s::text", "s", "text"},
+		{"SELECT $s", "s", "text"},       // ambiguous, no context → text
+		{"SELECT $a + 1", "a", "number"}, // int arithmetic context → int4
+		{"SELECT 1", "", ""},             // no placeholders
+	}
+	for _, c := range cases {
+		ps, err := inferParams(ctx, conn, c.sql)
+		if err != nil {
+			t.Errorf("%q: infer error: %v", c.sql, err)
+			continue
+		}
+		if c.name == "" {
+			if len(ps) != 0 {
+				t.Errorf("%q: want no params, got %#v", c.sql, ps)
+			}
+			continue
+		}
+		if len(ps) != 1 || ps[0].Name != c.name || ps[0].Type != c.wantType {
+			t.Errorf("%q: got %#v, want [{%s %s}]", c.sql, ps, c.name, c.wantType)
+		}
+	}
+}
+
+// TestInferParamsDedupes verifies a placeholder used twice is one param whose
+// type is inferred from the typed context (not the bare `IS NULL` usage).
+func TestInferParamsDedupes(t *testing.T) {
+	url := os.Getenv("DB_URL")
+	if url == "" {
+		t.Skip("DB_URL not set; skipping DB-backed inference test")
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(ctx) })
+
+	// $x appears twice, both usages cast to int → one param, type number.
+	// (A bare `IS NULL` usage plus a cast is genuinely ambiguous to Postgres
+	// and yields 42P08, so both usages must carry type context here.)
+	ps, err := inferParams(ctx, conn, "SELECT $x::int, $x::int")
+	if err != nil {
+		t.Fatalf("infer: %v", err)
+	}
+	if len(ps) != 1 || ps[0].Name != "x" || ps[0].Type != "number" {
+		t.Fatalf("got %#v, want [{x number}]", ps)
 	}
 }

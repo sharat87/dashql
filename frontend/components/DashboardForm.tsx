@@ -507,9 +507,14 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 									{params.map((p) => (
 										<span
 											key={p.name}
-											class="border rounded px-2 py-1 font-monospace small fw-semibold"
+											class="border rounded px-2 py-1 d-inline-flex align-items-center gap-2"
 										>
-											${p.name}
+											<span class="font-monospace small fw-semibold">
+												${p.name}
+											</span>
+											{p.type && (
+												<span class="text-body-secondary small">{p.type}</span>
+											)}
 										</span>
 									))}
 								</div>

@@ -82,12 +82,13 @@ func (r *runRequest) validate(max int) error {
 
 func (s *Server) fetchDashboard(ctx context.Context, id int64) (*Dashboard, error) {
 	var d Dashboard
+	var stored qParamsJSON
 	err := s.db.QueryRow(ctx, `
-		SELECT id, title, description, sql, database_id, created_at, updated_at
+		SELECT id, title, description, sql, params, database_id, created_at, updated_at
 		FROM dashboards WHERE id = $1
 	`, id).Scan(
 		&d.ID, &d.Title, &d.Description, &d.SQL,
-		&d.DatabaseID, &d.CreatedAt, &d.UpdatedAt,
+		&stored, &d.DatabaseID, &d.CreatedAt, &d.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -95,8 +96,9 @@ func (s *Server) fetchDashboard(ctx context.Context, id int64) (*Dashboard, erro
 	if err != nil {
 		return nil, err
 	}
-	// Params are a pure function of the SQL — derive, never store.
-	d.Params = paramsFromSQL(d.SQL)
+	// Names are a pure function of the SQL; types are the cached inference
+	// (joined by name from the stored column, default "text").
+	d.Params = joinParamTypes(d.SQL, []BindParam(stored))
 	return &d, nil
 }
 
@@ -175,15 +177,15 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	// Params are a pure function of the SQL — derive for the response; nothing
-	// is stored (the column is gone).
-	d.Params = paramsFromSQL(d.SQL)
+	// Params: names are pure f(SQL); types are inferred from the target DB's
+	// schema (best-effort — falls back to "text" if the DB is unreachable).
+	d.Params = s.inferParamsForDB(r.Context(), *d.DatabaseID, d.SQL)
 
 	err := s.db.QueryRow(r.Context(), `
-		INSERT INTO dashboards (title, description, sql, database_id)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO dashboards (title, description, sql, params, database_id)
+		VALUES ($1, $2, $3, $4, $5)
 		RETURNING id, created_at, updated_at
-	`, d.Title, d.Description, d.SQL, d.DatabaseID,
+	`, d.Title, d.Description, d.SQL, qParamsJSON(d.Params), d.DatabaseID,
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		writeErr(w, err)
@@ -198,10 +200,10 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 // here, the SQL next), rather than requiring a complete valid spec up front.
 func (s *Server) createDashboardRow(ctx context.Context, d *Dashboard) error {
 	return s.db.QueryRow(ctx, `
-		INSERT INTO dashboards (title, description, sql, database_id)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO dashboards (title, description, sql, params, database_id)
+		VALUES ($1, $2, $3, $4, $5)
 		RETURNING id, created_at, updated_at
-	`, d.Title, d.Description, d.SQL, d.DatabaseID,
+	`, d.Title, d.Description, d.SQL, qParamsJSON(d.Params), d.DatabaseID,
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 }
 
@@ -211,10 +213,10 @@ func (s *Server) createDashboardRow(ctx context.Context, d *Dashboard) error {
 func (s *Server) updateDashboardRow(ctx context.Context, d *Dashboard) error {
 	return s.db.QueryRow(ctx, `
 		UPDATE dashboards
-		SET title = $1, description = $2, sql = $3, database_id = $4
-		WHERE id = $5
+		SET title = $1, description = $2, sql = $3, params = $4, database_id = $5
+		WHERE id = $6
 		RETURNING created_at, updated_at
-	`, d.Title, d.Description, d.SQL, d.DatabaseID, d.ID,
+	`, d.Title, d.Description, d.SQL, qParamsJSON(d.Params), d.DatabaseID, d.ID,
 	).Scan(&d.CreatedAt, &d.UpdatedAt)
 }
 
@@ -258,16 +260,16 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 	d.Description = in.Description
 	d.SQL = in.SQL
 	d.DatabaseID = in.DatabaseID
-	// Params are a pure function of the SQL — derive for the response; nothing
-	// is stored (the column is gone).
-	d.Params = paramsFromSQL(d.SQL)
+	// Params: names are pure f(new SQL); types re-inferred from the target
+	// DB's schema (best-effort, cached in the column).
+	d.Params = s.inferParamsForDB(r.Context(), *d.DatabaseID, d.SQL)
 
 	err = s.db.QueryRow(r.Context(), `
 		UPDATE dashboards
-		SET title = $1, description = $2, sql = $3, database_id = $4
-		WHERE id = $5
+		SET title = $1, description = $2, sql = $3, params = $4, database_id = $5
+		WHERE id = $6
 		RETURNING created_at, updated_at
-	`, d.Title, d.Description, d.SQL, d.DatabaseID, d.ID,
+	`, d.Title, d.Description, d.SQL, qParamsJSON(d.Params), d.DatabaseID, d.ID,
 	).Scan(&d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		writeErr(w, err)
@@ -409,17 +411,23 @@ func validateVerifySpec(v *verifyRequest) error {
 // verifySQL runs a SQL body against a database in a read-only transaction and
 // confirms it executes without error, without reading any rows. It returns nil
 // on success or the raw error — a Postgres error is the query's own fault, so
-// it is surfaced verbatim rather than masked. Shared by the pre-save
-// verification endpoint and the agent's SQL-editing tools so both verify
-// identically. Same guarantee as runDashboard: AccessMode ReadOnly + Repeatable
-// Read, so a write / data-modifying CTE / `SELECT ... FOR UPDATE` is refused.
+// it is surfaced verbatim rather than masked. Same guarantee as runDashboard:
+// AccessMode ReadOnly + Repeatable Read, so a write / data-modifying CTE /
+// `SELECT ... FOR UPDATE` is refused.
 func (s *Server) verifySQL(ctx context.Context, databaseID int64, sql string, params []BindParam, values map[string]any) error {
 	conn, err := s.connectDatabase(ctx, databaseID)
 	if err != nil {
 		return err
 	}
 	defer conn.Close(ctx)
+	return s.verifySQLConn(ctx, conn, sql, params, values)
+}
 
+// verifySQLConn is the connection-reusable core of verifySQL: it runs the bound
+// SQL in a read-only transaction on `conn` and confirms it executes without
+// reading any rows. Split out so the agent's SQL-editing tools can verify and
+// then infer param types on the same connection without reconnecting.
+func (s *Server) verifySQLConn(ctx context.Context, conn *pgx.Conn, sql string, params []BindParam, values map[string]any) error {
 	binds := bindParams(params, values)
 
 	bg, err := conn.BeginTx(ctx, pgx.TxOptions{
@@ -443,6 +451,25 @@ func (s *Server) verifySQL(ctx context.Context, databaseID int64, sql string, pa
 		return err
 	}
 	return nil
+}
+
+// inferParamsForDB infers the param types for `sql` against the configured
+// database `dbID` (best-effort): connect, prepare, read the parameter OIDs.
+// On any failure (database down, bad SQL, …) it falls back to paramsFromSQL —
+// names with type "" (text) — so a save never depends on the target database
+// being reachable. The explicit verify endpoint remains the loud gate for bad
+// SQL; this only refines the cached UI hint.
+func (s *Server) inferParamsForDB(ctx context.Context, dbID int64, sql string) []BindParam {
+	conn, err := s.connectDatabase(ctx, dbID)
+	if err != nil {
+		return paramsFromSQL(sql)
+	}
+	defer conn.Close(ctx)
+	ps, err := inferParams(ctx, conn, sql)
+	if err != nil {
+		return paramsFromSQL(sql)
+	}
+	return ps
 }
 
 // verifyDashboard handles POST /api/dashboards/verify — a pre-save check that

@@ -329,16 +329,32 @@ func userQueryError(err error) string {
 // "" on success. Params are bound loose with their declared defaults, mirroring
 // how the form verifies before save. Used by the SQL-editing tools to confirm
 // a query runs before it is applied.
-// verifyFormSQL runs a would-be SQL body against a database in a read-only
-// transaction (never reading any rows) and returns a user-facing error string,
-// "" on success. Params carry no defaults, so it verifies with every param
-// unbound (NULL) — a structural "does it run?" check. Used by the SQL-editing
-// tools to confirm a query runs before it is applied.
-func (s *Server) verifyFormSQL(ctx context.Context, databaseID int64, sql string, params []BindParam) string {
-	if err := s.verifySQL(ctx, databaseID, sql, params, nil); err != nil {
-		return userQueryError(err)
+// verifyFormSQL verifies a would-be SQL body against the configured database
+// and, on success, infers its param types on the same connection. It returns
+// the params to apply (names from the SQL, types inferred from the target
+// schema — or "" text if inference fails) and a user-facing error string, ""
+// on a clean verify. The agent's SQL-editing tools use this so a SQL change is
+// verified AND its param types re-inferred in a single connection: on a
+// non-empty msg the edit is not applied and the tool reports the error; on
+// success the inferred params are persisted with the new SQL.
+func (s *Server) verifyFormSQL(ctx context.Context, databaseID int64, sql string) ([]BindParam, string) {
+	names := paramsFromSQL(sql)
+	conn, err := s.connectDatabase(ctx, databaseID)
+	if err != nil {
+		return names, userQueryError(err)
 	}
-	return ""
+	defer conn.Close(ctx)
+	if err := s.verifySQLConn(ctx, conn, sql, names, nil); err != nil {
+		return names, userQueryError(err)
+	}
+	// Verified clean — infer the param types on the same connection. A prepare
+	// failure here is unexpected (the SQL just ran), so fall back to text
+	// rather than block the edit.
+	ps, err := inferParams(ctx, conn, sql)
+	if err != nil {
+		return names, ""
+	}
+	return ps, ""
 }
 
 // dashboardToAgentForm converts a Dashboard back to the client-facing form
@@ -400,11 +416,11 @@ func (s *Server) executeTool(ctx context.Context, dash *Dashboard, call ChatTool
 		if !ok {
 			return "error: missing sql", false
 		}
-		newParams := paramsFromSQL(newSQL)
 		if dbID <= 0 {
 			return "error: no database selected, can't verify SQL", false
 		}
-		if msg := s.verifyFormSQL(ctx, dbID, newSQL, newParams); msg != "" {
+		newParams, msg := s.verifyFormSQL(ctx, dbID, newSQL)
+		if msg != "" {
 			return "error: verification failed: " + msg, false
 		}
 		dash.SQL = newSQL
@@ -439,11 +455,11 @@ func (s *Server) executeTool(ctx context.Context, dash *Dashboard, call ChatTool
 			return "error: old appears more than once", false
 		}
 		newSQL := dash.SQL[:idx] + new + dash.SQL[idx+len(old):]
-		newParams := paramsFromSQL(newSQL)
 		if dbID <= 0 {
 			return "error: no database selected, can't verify SQL", false
 		}
-		if msg := s.verifyFormSQL(ctx, dbID, newSQL, newParams); msg != "" {
+		newParams, msg := s.verifyFormSQL(ctx, dbID, newSQL)
+		if msg != "" {
 			return "error: verification failed: " + msg, false
 		}
 		dash.SQL = newSQL

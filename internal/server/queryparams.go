@@ -1,23 +1,36 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // BindParam is one bind parameter in a query template: the name of a
-// $placeholder in the SQL. There is no type, no required, no default — a
-// param is nothing but a placeholder name, and the set of params is always
-// exactly the set of $placeholders in the SQL (see paramsFromSQL). Nobody
-// authors, sets, or stores a param list; the SQL is the sole authority.
+// $placeholder in the SQL, plus the display category of its inferred Postgres
+// type. Both are derived, never authored:
+//
+//   - Name is a pure function of the SQL (parseParamNames), derived at read
+//     time. Nobody declares, adds, or removes a param — editing the SQL is the
+//     only way to change the set.
+//   - Type is inferred from the target database's schema at save time
+//     (inferParams: prepare the statement, read the parameter OIDs, map to a
+//     coarse category) and cached in the params column. It is a UI hint for
+//     the run form's input widget (bool→checkbox, date→picker, number→numeric,
+//     text→text) — run correctness never depends on it, since Postgres coerces
+//     the bound string at bind time regardless of the cached category.
 type BindParam struct {
 	Name string `json:"name"`
+	Type string `json:"type,omitempty"` // "" (unknown) is treated as "text" by clients
 }
 
 const queryNamePattern = `^[a-z0-9][a-z0-9_-]*$`
@@ -126,6 +139,28 @@ func isWriteStatement(sql string) bool {
 	return false
 }
 
+// qParamsJSON is the cached param list as stored in the jsonb `params` column:
+// one entry per $placeholder with the name and the inferred display type. The
+// names are a denormalized cache of parseParamNames(sql); the authoritative
+// set at read time is still derived from the SQL (see joinParamTypes).
+type qParamsJSON []BindParam
+
+func (p *qParamsJSON) Scan(v any) error {
+	b, ok := v.([]byte)
+	if !ok {
+		return fmt.Errorf("params: unexpected type %T", v)
+	}
+	if len(b) == 0 {
+		*p = []BindParam{}
+		return nil
+	}
+	return json.Unmarshal(b, p)
+}
+
+func (p qParamsJSON) Value() (any, error) {
+	return json.Marshal(p)
+}
+
 // --- param binding ---------------------------------------------------------
 
 // bindParams returns the map of provided param values, keyed by name. Only
@@ -170,13 +205,11 @@ func parseParamNames(sql string) []string {
 	return names
 }
 
-// paramsFromSQL is the sole way a query's params are derived: one BindParam
-// per $placeholder in the SQL, in first-seen order, deduped. There is no
-// metadata to preserve across edits (a param is just a name), so this is a
-// pure function of the SQL — the manual create/update endpoints, the
-// pre-save verify check, and the agent's SQL-editing tools all call it, so a
-// query's params are always exactly its placeholders. The frontend mirrors it
-// for live display.
+// paramsFromSQL derives the param NAMES from the SQL — one BindParam per
+// $placeholder, first-seen order, deduped, with Type left empty (unknown →
+// clients treat it as "text"). It is a pure function of the SQL and the
+// fallback whenever the inferred/cached type is unavailable. The frontend
+// mirrors it (parseParamNames) for live display while editing.
 func paramsFromSQL(sql string) []BindParam {
 	names := parseParamNames(sql)
 	out := make([]BindParam, len(names))
@@ -184,6 +217,88 @@ func paramsFromSQL(sql string) []BindParam {
 		out[i] = BindParam{Name: n}
 	}
 	return out
+}
+
+// joinParamTypes is the read-time view: the authoritative param names come
+// from the SQL (parseParamNames, pure), and each one's cached type is looked
+// up by name from `stored` (the last save's inference). A name with no cached
+// entry (a placeholder added since the last save, or never inferred) gets Type
+// "" (treated as "text"). So the SET of params is always f(SQL); only the
+// TYPE is a cache — exactly the split the rule calls for.
+func joinParamTypes(sql string, stored []BindParam) []BindParam {
+	typeByName := map[string]string{}
+	for _, p := range stored {
+		typeByName[p.Name] = p.Type
+	}
+	names := parseParamNames(sql)
+	out := make([]BindParam, len(names))
+	for i, n := range names {
+		out[i] = BindParam{Name: n, Type: typeByName[n]}
+	}
+	return out
+}
+
+// paramTypeCategory maps a Postgres parameter type OID to the coarse display
+// category the run form uses to pick an input widget. It reuses the result-
+// column OID constants from dashboards.go (same package): bool→checkbox,
+// date→date picker, the integer/float/numeric/money families→numeric input,
+// everything else (text, varchar, uuid, timestamps, json, …)→text. A param
+// whose OID Postgres couldn't determine (oid 0, e.g. an ambiguous placeholder
+// with no type context) falls back to "text".
+func paramTypeCategory(oid uint32) string {
+	switch oid {
+	case pgBoolOID:
+		return "bool"
+	case pgDateOID:
+		return "date"
+	case pgInt8OID, pgInt2OID, pgInt4OID, pgOIDOID,
+		pgFloat4OID, pgFloat8OID, pgMoneyOID, pgNumericOID:
+		return "number"
+	default:
+		return "text"
+	}
+}
+
+// positionalSQL rewrites every declared $placeholder in `sql` to a pgx
+// positional argument ($1, $2, …) in first-seen order, leaving any other
+// $word untouched. It is the shape Postgres's Parse message expects, so
+// inferParams can prepare the statement and read back the parameter OIDs.
+// (buildBoundSQL with every name present renders each as $N rather than
+// NULL; the returned args are unused by Prepare.)
+func positionalSQL(sql string, names []string) string {
+	binds := map[string]any{}
+	for _, n := range names {
+		binds[n] = nil // present → renders $N (not NULL)
+	}
+	out, _ := buildBoundSQL(sql, binds, names)
+	return out
+}
+
+// inferParams prepares `sql` (with $name rewritten to positional $N) against
+// `conn` and returns one BindParam per $placeholder with the display category
+// inferred from its parameter OID. Postgres resolves each param's type from
+// the SQL context — the column it's compared to, a cast, etc. — so this is
+// the server deriving the type, never a human. A prepare failure (bad table,
+// syntax error, …) is returned as an error; callers fall back to paramsFromSQL
+// (all "text") when inference is best-effort, or surface it when it's a gate.
+func inferParams(ctx context.Context, conn *pgx.Conn, sql string) ([]BindParam, error) {
+	names := parseParamNames(sql)
+	if len(names) == 0 {
+		return []BindParam{}, nil
+	}
+	sd, err := conn.PgConn().Prepare(ctx, "", positionalSQL(sql, names), nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]BindParam, len(names))
+	for i, n := range names {
+		var oid uint32
+		if i < len(sd.ParamOIDs) {
+			oid = sd.ParamOIDs[i]
+		}
+		out[i] = BindParam{Name: n, Type: paramTypeCategory(oid)}
+	}
+	return out, nil
 }
 
 // orderOf returns the declared param names in schema order, so buildBoundSQL

@@ -70,7 +70,9 @@ const PAGE_SIZE = 100
 function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 	const params = dashboard.params ?? []
 	const [values, setValues] = useState<Record<string, string>>(() =>
-		Object.fromEntries(params.map((p) => [p.name, ""])),
+		Object.fromEntries(
+			params.map((p) => [p.name, p.type === "bool" ? "false" : ""]),
+		),
 	)
 	const [result, setResult] = useState<RunResult | null>(null)
 	const [running, setRunning] = useState(false)
@@ -86,14 +88,23 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 		const runOffset = next && "offset" in next ? next.offset : offset
 		setRunning(true)
 		setError("")
-		// Omit empty values: an unbound param renders as SQL NULL, so an
-		// optional filter (`WHERE ($p IS NULL OR col = $p)`) is off by
-		// default and the author fills it in to filter. There is no
-		// "required" — a NOT NULL column enforces that at run time — and no
-		// type, so every value is sent as text (Postgres coerces at bind).
+		// Build the run body from the inferred param types: a bool sends a
+		// boolean, a number sends Number(v) when non-empty, anything else sends
+		// the text value. Empty optional values are omitted so the param is
+		// unbound (NULL) — the `WHERE ($p IS NULL OR col = $p)` idiom. (The
+		// server stringifies and Postgres coerces at bind, so the type only
+		// picks the widget; it never gates correctness.)
 		const paramsBody: Record<string, unknown> = {}
 		for (const p of params) {
+			if (p.type === "bool") {
+				paramsBody[p.name] = values[p.name] === "true"
+				continue
+			}
 			const v = values[p.name] ?? ""
+			if (p.type === "number") {
+				if (v !== "") paramsBody[p.name] = Number(v)
+				continue
+			}
 			if (v !== "") paramsBody[p.name] = v
 		}
 		try {
@@ -269,11 +280,36 @@ function ParamInput({
 }) {
 	const id = `param-${param.name}`
 
+	// The widget is chosen from the server-inferred type: bool→checkbox,
+	// date→date picker, number→numeric input, else text. The type is a UI
+	// hint only — the value is sent as-is and Postgres coerces at bind.
+	if (param.type === "bool") {
+		return (
+			<label class="form-check mb-0" for={id}>
+				<input
+					id={id}
+					class="form-check-input"
+					type="checkbox"
+					checked={values[param.name] === "true"}
+					onChange={(e) =>
+						setValues((prev) => ({
+							...prev,
+							[param.name]: (e.target as HTMLInputElement).checked
+								? "true"
+								: "false",
+						}))
+					}
+				/>
+			</label>
+		)
+	}
+
 	return (
 		<input
 			id={id}
 			class="form-control form-control-sm"
-			type="text"
+			type={param.type === "date" ? "date" : "text"}
+			inputmode={param.type === "number" ? "numeric" : undefined}
 			value={values[param.name]}
 			onInput={(e) =>
 				setValues((prev) => ({
