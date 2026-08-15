@@ -81,12 +81,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/agent/chat":
 		s.agentChat(w, r)
 
-	case r.URL.Path == "/api/dashboards/verify":
-		// Pre-save check: run a dashboard's SQL against its database without
-		// reading any rows, so the form can fail loud before the dashboard
-		// exists. Routed before /api/dashboards/{id}; "verify" isn't an id.
-		s.verifyDashboard(w, r)
-
 	case strings.HasPrefix(r.URL.Path, "/api/dashboards/"):
 		s.routeDashboardDetail(w, r)
 

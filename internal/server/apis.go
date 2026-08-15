@@ -166,8 +166,14 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Params: names are pure f(SQL); types are inferred from the target DB's
-	// schema (best-effort — falls back to "text" if the DB is unreachable).
-	a.Params = s.inferParamsForDB(r.Context(), *a.DatabaseID, a.SQL)
+	// schema. The inference (Parse) IS the verification — a syntax/column/
+	// table error fails the save here with the Postgres message.
+	params, err := s.inferParamsForDB(r.Context(), *a.DatabaseID, a.SQL)
+	if err != nil {
+		writeInferErr(w, err)
+		return
+	}
+	a.Params = params
 
 	key, err := newApiKey()
 	if err != nil {
@@ -239,8 +245,14 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 	a.SQL = in.SQL
 	a.DatabaseID = in.DatabaseID
 	// Params: names are pure f(new SQL); types re-inferred from the target
-	// DB's schema (best-effort, cached in the column).
-	a.Params = s.inferParamsForDB(r.Context(), *a.DatabaseID, a.SQL)
+	// DB's schema. The inference (Parse) IS the verification — a syntax/
+	// column/table error fails the save here with the Postgres message.
+	params, err := s.inferParamsForDB(r.Context(), *a.DatabaseID, a.SQL)
+	if err != nil {
+		writeInferErr(w, err)
+		return
+	}
+	a.Params = params
 
 	err = s.db.QueryRow(r.Context(), `
 		UPDATE apis

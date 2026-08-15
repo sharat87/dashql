@@ -173,21 +173,6 @@ export function runDashboard(
 	})
 }
 
-// verifyDashboard runs a dashboard's SQL (before it's saved) against a database
-// and only confirms it executes without error — the server never reads the
-// rows. The server infers the param set from the SQL's $placeholders and runs
-// with every param unbound (NULL), so the client sends only the SQL and the
-// database. Returns normally on success and throws the query error on failure.
-export function verifyDashboard(input: {
-	databaseId: number
-	sql: string
-}): Promise<void> {
-	return request<{ ok: true }>("/api/dashboards/verify", {
-		method: "POST",
-		body: input,
-	}).then(() => undefined)
-}
-
 // --- agent chat ------------------------------------------------------------
 
 // The Agent tab's view of the current form, sent to the backend alongside a

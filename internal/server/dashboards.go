@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Dashboard is a browsable SELECT against a configured database. It has no
@@ -178,10 +177,16 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Params: names are pure f(SQL); types are inferred from the target DB's
-	// schema (best-effort — falls back to "text" if the DB is unreachable).
-	d.Params = s.inferParamsForDB(r.Context(), *d.DatabaseID, d.SQL)
+	// schema. The inference (Parse) IS the verification — a syntax/column/
+	// table error fails the save here with the Postgres message.
+	params, err := s.inferParamsForDB(r.Context(), *d.DatabaseID, d.SQL)
+	if err != nil {
+		writeInferErr(w, err)
+		return
+	}
+	d.Params = params
 
-	err := s.db.QueryRow(r.Context(), `
+	err = s.db.QueryRow(r.Context(), `
 		INSERT INTO dashboards (title, description, sql, params, database_id)
 		VALUES ($1, $2, $3, $4, $5)
 		RETURNING id, created_at, updated_at
@@ -261,8 +266,14 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 	d.SQL = in.SQL
 	d.DatabaseID = in.DatabaseID
 	// Params: names are pure f(new SQL); types re-inferred from the target
-	// DB's schema (best-effort, cached in the column).
-	d.Params = s.inferParamsForDB(r.Context(), *d.DatabaseID, d.SQL)
+	// DB's schema. The inference (Parse) IS the verification — a syntax/
+	// column/table error fails the save here with the Postgres message.
+	params, err := s.inferParamsForDB(r.Context(), *d.DatabaseID, d.SQL)
+	if err != nil {
+		writeInferErr(w, err)
+		return
+	}
+	d.Params = params
 
 	err = s.db.QueryRow(r.Context(), `
 		UPDATE dashboards
@@ -383,131 +394,21 @@ func columnType(oid uint32) string {
 //	  "offset": <effective offset>, "limit": <effective limit>,
 //	  "hasMore": true|false }
 //
-// verifyRequest is the payload for POST /api/dashboards/verify — just a SQL
-// body and the database to try it against. The param set is derived from the
-// SQL's $placeholders server-side (see paramsFromSQL), so the client sends no
-// param list and no stand-in values.
-type verifyRequest struct {
-	DatabaseID int64  `json:"databaseId"`
-	SQL        string `json:"sql"`
-}
-
-// validateVerifySpec rejects a verify payload that couldn't possibly run even
-// before touching the database. It needs only a database and a non-empty,
-// non-write SQL body (no title — that's a save concern, not a run concern).
-func validateVerifySpec(v *verifyRequest) error {
-	if v.DatabaseID <= 0 {
-		return fmt.Errorf("a database is required")
-	}
-	if strings.TrimSpace(v.SQL) == "" {
-		return fmt.Errorf("sql is required")
-	}
-	if isWriteStatement(v.SQL) {
-		return fmt.Errorf("dashboard SQL must not write to the database (SELECT only)")
-	}
-	return nil
-}
-
-// verifySQL runs a SQL body against a database in a read-only transaction and
-// confirms it executes without error, without reading any rows. It returns nil
-// on success or the raw error — a Postgres error is the query's own fault, so
-// it is surfaced verbatim rather than masked. Same guarantee as runDashboard:
-// AccessMode ReadOnly + Repeatable Read, so a write / data-modifying CTE /
-// `SELECT ... FOR UPDATE` is refused.
-func (s *Server) verifySQL(ctx context.Context, databaseID int64, sql string, params []BindParam, values map[string]any) error {
-	conn, err := s.connectDatabase(ctx, databaseID)
-	if err != nil {
-		return err
-	}
-	defer conn.Close(ctx)
-	return s.verifySQLConn(ctx, conn, sql, params, values)
-}
-
-// verifySQLConn is the connection-reusable core of verifySQL: it runs the bound
-// SQL in a read-only transaction on `conn` and confirms it executes without
-// reading any rows. Split out so the agent's SQL-editing tools can verify and
-// then infer param types on the same connection without reconnecting.
-func (s *Server) verifySQLConn(ctx context.Context, conn *pgx.Conn, sql string, params []BindParam, values map[string]any) error {
-	binds := bindParams(params, values)
-
-	bg, err := conn.BeginTx(ctx, pgx.TxOptions{
-		AccessMode: pgx.ReadOnly,
-		IsoLevel:   pgx.RepeatableRead,
-	})
-	if err != nil {
-		return err
-	}
-	defer bg.Rollback(ctx) // no-op after a successful Commit
-
-	sql, args := buildBoundSQL(sql, binds, orderOf(params))
-	rows, err := bg.Query(ctx, sql, args...)
-	if err != nil {
-		return err
-	}
-	// Execute already happened (any bad table/column/write surfaced above).
-	// Close without reading any rows — we only want "did it run?", not the data.
-	rows.Close()
-	if err := bg.Commit(ctx); err != nil {
-		return err
-	}
-	return nil
-}
-
 // inferParamsForDB infers the param types for `sql` against the configured
-// database `dbID` (best-effort): connect, prepare, read the parameter OIDs.
-// On any failure (database down, bad SQL, …) it falls back to paramsFromSQL —
-// names with type "" (text) — so a save never depends on the target database
-// being reachable. The explicit verify endpoint remains the loud gate for bad
-// SQL; this only refines the cached UI hint.
-func (s *Server) inferParamsForDB(ctx context.Context, dbID int64, sql string) []BindParam {
+// database `dbID` by preparing it (Parse + Describe) and reading the parameter
+// OIDs. The Parse IS the query's verification — a syntax error, a bad column,
+// a missing table all fail here — so callers treat a non-nil error as a failed
+// save. A connection failure to the target database also fails: if the SQL
+// can't be verified against its target, it can't be saved. (runDashboard
+// remains the read-only runtime boundary that catches writes/locks the Parse
+// can't; isWriteStatement catches the obvious first-keyword writes cheaply.)
+func (s *Server) inferParamsForDB(ctx context.Context, dbID int64, sql string) ([]BindParam, error) {
 	conn, err := s.connectDatabase(ctx, dbID)
 	if err != nil {
-		return paramsFromSQL(sql)
+		return nil, err
 	}
 	defer conn.Close(ctx)
-	ps, err := inferParams(ctx, conn, sql)
-	if err != nil {
-		return paramsFromSQL(sql)
-	}
-	return ps
-}
-
-// verifyDashboard handles POST /api/dashboards/verify — a pre-save check that
-// runs a dashboard's SELECT against its configured database and only confirms
-// that it executes without error. It deliberately does NOT read any rows: it
-// runs in the same read-only transaction as runDashboard, so any write / CTE /
-// row-lock is refused, then closes the result without iterating. The caller
-// gets `{ok:true}` or a surfaced query error — fail early, before the
-// dashboard is saved.
-func (s *Server) verifyDashboard(w http.ResponseWriter, r *http.Request) {
-	var v verifyRequest
-	if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
-		return
-	}
-	if err := validateVerifySpec(&v); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
-		return
-	}
-
-	// Params are a pure function of the SQL; verify runs with every param
-	// unbound (NULL) — a structural "does it run?" check that needs no
-	// stand-in values.
-	params := paramsFromSQL(v.SQL)
-	if err := s.verifySQL(r.Context(), v.DatabaseID, v.SQL, params, nil); err != nil {
-		// A failure to connect to the configured database (it's down or mis-
-		// configured) is the caller's problem to fix, so surface it verbatim as
-		// a 400 (the caller's database, not the app's). Anything else — a bad
-		// table/column/typo in their SQL — also surfaces, via writeRunErr.
-		var ce *pgconn.ConnectError
-		if errors.As(err, &ce) {
-			http.Error(w, jsonError(err), http.StatusBadRequest)
-			return
-		}
-		writeRunErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return inferParams(ctx, conn, sql)
 }
 
 func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {

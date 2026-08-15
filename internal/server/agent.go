@@ -329,30 +329,17 @@ func userQueryError(err error) string {
 // "" on success. Params are bound loose with their declared defaults, mirroring
 // how the form verifies before save. Used by the SQL-editing tools to confirm
 // a query runs before it is applied.
-// verifyFormSQL verifies a would-be SQL body against the configured database
-// and, on success, infers its param types on the same connection. It returns
-// the params to apply (names from the SQL, types inferred from the target
-// schema — or "" text if inference fails) and a user-facing error string, ""
-// on a clean verify. The agent's SQL-editing tools use this so a SQL change is
-// verified AND its param types re-inferred in a single connection: on a
+// verifyFormSQL infers a would-be SQL body's params against the configured
+// database — the Parse that doubles as verification. It returns the inferred
+// params (names from the SQL, types from the target schema) and a user-facing
+// error string, "" on success. The agent's SQL-editing tools use this so a SQL
+// change is verified AND its param types re-inferred in one step: on a
 // non-empty msg the edit is not applied and the tool reports the error; on
 // success the inferred params are persisted with the new SQL.
 func (s *Server) verifyFormSQL(ctx context.Context, databaseID int64, sql string) ([]BindParam, string) {
-	names := paramsFromSQL(sql)
-	conn, err := s.connectDatabase(ctx, databaseID)
+	ps, err := s.inferParamsForDB(ctx, databaseID, sql)
 	if err != nil {
-		return names, userQueryError(err)
-	}
-	defer conn.Close(ctx)
-	if err := s.verifySQLConn(ctx, conn, sql, names, nil); err != nil {
-		return names, userQueryError(err)
-	}
-	// Verified clean — infer the param types on the same connection. A prepare
-	// failure here is unexpected (the SQL just ran), so fall back to text
-	// rather than block the edit.
-	ps, err := inferParams(ctx, conn, sql)
-	if err != nil {
-		return names, ""
+		return paramsFromSQL(sql), userQueryError(err)
 	}
 	return ps, ""
 }

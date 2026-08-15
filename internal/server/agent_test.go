@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -42,14 +43,33 @@ func newTestAgentServer(t *testing.T) *Server {
 // insertTestDatabase inserts a throwaway configured database row and returns
 // its id (dashboards require a NOT NULL database_id reference). The row is
 // deleted on test cleanup.
+// insertTestDatabase inserts a configured-database row that mirrors DB_URL, so
+// it is actually connectable. Save-time inference now connects to the target
+// database to verify the SQL (the Parse), so a fake/unreachable row would fail
+// every create/update. The row is deleted on test cleanup.
 func insertTestDatabase(t *testing.T, s *Server) int64 {
 	t.Helper()
+	u, err := url.Parse(os.Getenv("DB_URL"))
+	if err != nil {
+		t.Fatalf("parse DB_URL: %v", err)
+	}
+	host := u.Hostname()
+	port := 5432
+	if p := u.Port(); p != "" {
+		if port, err = strconv.Atoi(p); err != nil {
+			t.Fatalf("parse DB_URL port: %v", err)
+		}
+	}
+	db := strings.TrimPrefix(u.Path, "/")
+	user := u.User.Username()
+	pass, _ := u.User.Password()
+
 	var id int64
-	err := s.db.QueryRow(context.Background(), `
-		INSERT INTO databases (title, host, port, database, "user")
-		VALUES ('Agent test DB', 'localhost', 5432, 'dashql', 'postgres')
+	err = s.db.QueryRow(context.Background(), `
+		INSERT INTO databases (title, host, port, database, "user", password)
+		VALUES ('Agent test DB', $1, $2, $3, $4, $5)
 		RETURNING id
-	`).Scan(&id)
+	`, host, port, db, user, pass).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert database: %v", err)
 	}
@@ -589,15 +609,15 @@ func testSlug(t *testing.T) string {
 	}, s)
 }
 
-// TestCreateDashboardInfersParams verifies the manual create endpoint derives
-// the param set from the SQL's $placeholders and ignores any client-sent
-// params: a bogus param not in the SQL is dropped, and a placeholder in the SQL
-// is declared even if the client omitted it.
+// TestCreateDashboardInfersParams verifies the create endpoint infers params
+// from the SQL against the target database (names from the placeholders, types
+// from the resolved parameter OIDs) and ignores any client-sent params. $level
+// is compared to `id` (int4), so its inferred type is "number".
 func TestCreateDashboardInfersParams(t *testing.T) {
 	s := newTestAgentServer(t)
 	dbID := insertTestDatabase(t, s)
 
-	body := fmt.Sprintf(`{"title":"T","description":"","sql":"SELECT * FROM t WHERE level = $level","params":[{"name":"bogus","type":"text"}],"databaseId":%d}`, dbID)
+	body := fmt.Sprintf(`{"title":"T","description":"","sql":"SELECT * FROM migration_log WHERE id = $level","params":[{"name":"bogus","type":"text"}],"databaseId":%d}`, dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/dashboards", strings.NewReader(body))
 	s.createDashboard(rec, req)
@@ -613,15 +633,15 @@ func TestCreateDashboardInfersParams(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, got.Dashboard.ID)
 	})
-	want := []BindParam{{Name: "level"}}
+	want := []BindParam{{Name: "level", Type: "number"}}
 	if len(got.Dashboard.Params) != 1 || got.Dashboard.Params[0] != want[0] {
-		t.Fatalf("params = %#v, want %#v (bogus client param ignored; $level derived)", got.Dashboard.Params, want)
+		t.Fatalf("params = %#v, want %#v (bogus client param ignored; $level inferred as number from id)", got.Dashboard.Params, want)
 	}
 }
 
-// TestUpdateDashboardDerivesParams verifies update derives params from the new
-// SQL (a pure function — no metadata to preserve) and ignores client-sent
-// params.
+// TestUpdateDashboardDerivesParams verifies update re-infers params from the
+// new SQL against the target database and ignores client-sent params. $level
+// (→ id, int4) is "number"; $name (→ migration_name, text) is "text".
 func TestUpdateDashboardDerivesParams(t *testing.T) {
 	s := newTestAgentServer(t)
 	dbID := insertTestDatabase(t, s)
@@ -637,7 +657,7 @@ func TestUpdateDashboardDerivesParams(t *testing.T) {
 		_, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id)
 	})
 
-	body := fmt.Sprintf(`{"title":"T","description":"","sql":"SELECT $level, $name","params":[{"name":"bogus"}],"databaseId":%d}`, dbID)
+	body := fmt.Sprintf(`{"title":"T","description":"","sql":"SELECT * FROM migration_log WHERE id = $level AND migration_name = $name","params":[{"name":"bogus"}],"databaseId":%d}`, dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/dashboards/"+strconv.FormatInt(id, 10), strings.NewReader(body))
 	s.updateDashboard(rec, req)
@@ -650,14 +670,15 @@ func TestUpdateDashboardDerivesParams(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	want := []BindParam{{Name: "level"}, {Name: "name"}}
+	want := []BindParam{{Name: "level", Type: "number"}, {Name: "name", Type: "text"}}
 	if len(got.Dashboard.Params) != 2 || got.Dashboard.Params[0] != want[0] || got.Dashboard.Params[1] != want[1] {
-		t.Fatalf("params = %#v, want %#v (derived from new SQL; bogus client param ignored)", got.Dashboard.Params, want)
+		t.Fatalf("params = %#v, want %#v (inferred from new SQL; bogus client param ignored)", got.Dashboard.Params, want)
 	}
 }
 
-// TestCreateApiInfersParams verifies the api create endpoint derives params from
-// the SQL's $placeholders and ignores client-sent params.
+// TestCreateApiInfersParams verifies the api create endpoint infers params
+// from the SQL against the target database and ignores client-sent params.
+// $x is inserted into migration_name (text), so its inferred type is "text".
 func TestCreateApiInfersParams(t *testing.T) {
 	s := newTestAgentServer(t)
 	dbID := insertTestDatabase(t, s)
@@ -666,7 +687,7 @@ func TestCreateApiInfersParams(t *testing.T) {
 		_, _ = s.db.Exec(context.Background(), `DELETE FROM apis WHERE name = $1`, name)
 	})
 
-	body := fmt.Sprintf(`{"name":%q,"title":"T","description":"","sql":"INSERT INTO t (x) VALUES ($x)","params":[{"name":"bogus"}],"databaseId":%d}`, name, dbID)
+	body := fmt.Sprintf(`{"name":%q,"title":"T","description":"","sql":"INSERT INTO migration_log (migration_name) VALUES ($x)","params":[{"name":"bogus"}],"databaseId":%d}`, name, dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/apis", strings.NewReader(body))
 	s.createApi(rec, req)
@@ -679,14 +700,15 @@ func TestCreateApiInfersParams(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	want := []BindParam{{Name: "x"}}
+	want := []BindParam{{Name: "x", Type: "text"}}
 	if len(got.Api.Params) != 1 || got.Api.Params[0] != want[0] {
-		t.Fatalf("params = %#v, want %#v (bogus client param ignored; $x derived)", got.Api.Params, want)
+		t.Fatalf("params = %#v, want %#v (bogus client param ignored; $x inferred as text from migration_name)", got.Api.Params, want)
 	}
 }
 
-// TestUpdateApiDerivesParams verifies api update derives params from the new
-// SQL (no metadata to preserve) and ignores client-sent params.
+// TestUpdateApiDerivesParams verifies api update re-infers params from the new
+// SQL against the target database and ignores client-sent params. $x (→
+// migration_name, text) is "text"; $y (→ id, int4) is "number".
 func TestUpdateApiDerivesParams(t *testing.T) {
 	s := newTestAgentServer(t)
 	dbID := insertTestDatabase(t, s)
@@ -695,7 +717,7 @@ func TestUpdateApiDerivesParams(t *testing.T) {
 	var id int64
 	if err := s.db.QueryRow(context.Background(), `
 		INSERT INTO apis (name, title, description, sql, database_id)
-		VALUES ($1, 'T', '', 'INSERT INTO t (x) VALUES ($x)', $2)
+		VALUES ($1, 'T', '', 'INSERT INTO migration_log (migration_name) VALUES ($x)', $2)
 		RETURNING id`, name, dbID).Scan(&id); err != nil {
 		t.Fatalf("insert api: %v", err)
 	}
@@ -703,7 +725,7 @@ func TestUpdateApiDerivesParams(t *testing.T) {
 		_, _ = s.db.Exec(context.Background(), `DELETE FROM apis WHERE id = $1`, id)
 	})
 
-	body := fmt.Sprintf(`{"title":"T","description":"","sql":"INSERT INTO t (x, y) VALUES ($x, $y)","params":[{"name":"bogus"}],"databaseId":%d}`, dbID)
+	body := fmt.Sprintf(`{"title":"T","description":"","sql":"INSERT INTO migration_log (migration_name, id) VALUES ($x, $y)","params":[{"name":"bogus"}],"databaseId":%d}`, dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/apis/"+strconv.FormatInt(id, 10), strings.NewReader(body))
 	s.updateApi(rec, req)
@@ -716,9 +738,9 @@ func TestUpdateApiDerivesParams(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	want := []BindParam{{Name: "x"}, {Name: "y"}}
+	want := []BindParam{{Name: "x", Type: "text"}, {Name: "y", Type: "number"}}
 	if len(got.Api.Params) != 2 || got.Api.Params[0] != want[0] || got.Api.Params[1] != want[1] {
-		t.Fatalf("params = %#v, want %#v (derived from new SQL; bogus client param ignored)", got.Api.Params, want)
+		t.Fatalf("params = %#v, want %#v (inferred from new SQL; bogus client param ignored)", got.Api.Params, want)
 	}
 }
 
@@ -792,5 +814,42 @@ func TestInferParamsDedupes(t *testing.T) {
 	}
 	if len(ps) != 1 || ps[0].Name != "x" || ps[0].Type != "number" {
 		t.Fatalf("got %#v, want [{x number}]", ps)
+	}
+}
+
+// TestCreateDashboardBadSQLFailsSave verifies the collapse: the inference
+// (Parse) IS the verification, so a save with bad SQL fails loudly with the
+// Postgres message rather than silently storing an unverified query. The
+// pre-save verify endpoint is gone — saving is the verify now.
+func TestCreateDashboardBadSQLFailsSave(t *testing.T) {
+	s := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s)
+
+	// Defensive cleanup: if a regression lets the save through, don't leak the
+	// row. Registered before the request so it runs even on a fatal.
+	const title = "Bad SQL test (cleanup)"
+	t.Cleanup(func() {
+		_, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE title = $1`, title)
+	})
+
+	// Bad column — Parse fails; the message is surfaced verbatim as a 400.
+	body := fmt.Sprintf(`{"title":%q,"description":"","sql":"SELECT nonexistent FROM migration_log","databaseId":%d}`, title, dbID)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/dashboards", strings.NewReader(body))
+	s.createDashboard(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("create code = %d, want 400; body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "does not exist") {
+		t.Fatalf("body should surface the Postgres column error, got %s", rec.Body.String())
+	}
+	// Confirm nothing was saved.
+	var n int
+	if err := s.db.QueryRow(context.Background(),
+		`SELECT count(*) FROM dashboards WHERE title = $1`, title).Scan(&n); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("bad-SQL save should not have created a row, got %d", n)
 	}
 }

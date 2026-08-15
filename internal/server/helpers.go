@@ -53,6 +53,26 @@ func writeRunErr(w http.ResponseWriter, err error) {
 	writeErr(w, err)
 }
 
+// writeInferErr surfaces an error from save-time param inference — the Parse
+// against the target database that doubles as the query's verification. A
+// Postgres error (syntax, bad column/table) or a failure to connect to the
+// configured target database is the caller's SQL or database to fix, so it is
+// surfaced verbatim as a 400, never masked as a generic internal error.
+// Anything else falls through to the conservative writeErr.
+func writeInferErr(w http.ResponseWriter, err error) {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		http.Error(w, jsonError(errors.New(pgErr.Message)), http.StatusBadRequest)
+		return
+	}
+	var ce *pgconn.ConnectError
+	if errors.As(err, &ce) {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	writeErr(w, err)
+}
+
 // pathID parses the trailing integer id out of a `/api/dashboards/<id>/...` or
 // `/api/apis/<id>/...` path. prefix is the segment up to (but not including)
 // the id, e.g. "/api/apis/". It returns (id, true) on success, or (0, false)

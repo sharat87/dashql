@@ -11,7 +11,6 @@ import {
 	listDatabases,
 	saveDashboardChat,
 	updateDashboard,
-	verifyDashboard,
 } from "./lib/api"
 import { autoResize } from "./lib/autoResize"
 import { paramsFromSQL } from "./lib/params"
@@ -57,11 +56,10 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	const [loading, setLoading] = useState(mode === "edit")
 	const [saving, setSaving] = useState(false)
 	const [deleting, setDeleting] = useState(false)
-	const [verifying, setVerifying] = useState(false)
-	// Pre-save verify error: null = not run yet / passed, or a string = the
-	// query error the server surfaced. Verify runs before save and proceeds
-	// straight to save (and navigation) on success, so there is no success
-	// state to surface — only failures are shown.
+	// Save error from the server's save-time verification (the inference Parse
+	// that doubles as the verify): null = not run / passed, or a string = the
+	// query error the server surfaced. Shown with a "Fix it" button that hands
+	// the error to the agent.
 	const [verifyOutcome, setVerifyOutcome] = useState<string | null>(null)
 	const [error, setError] = useState("")
 
@@ -264,7 +262,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		}
 	}
 
-	async function handleVerifyAndSave(e: Event) {
+	async function handleSave(e: Event) {
 		e.preventDefault()
 		setError("")
 		setVerifyOutcome(null)
@@ -275,21 +273,11 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			return
 		}
 
-		// Verify first: run the SQL the way it'll run, with every param unbound
-		// (NULL) — a structural "does it run?" check before saving. The server
-		// infers the param set from the SQL's $placeholders. If verify fails,
-		// surface the query error and stop — never save a query that doesn't run.
-		setVerifying(true)
-		try {
-			await verifyDashboard({ databaseId, sql })
-		} catch (err) {
-			setVerifyOutcome(err instanceof Error ? err.message : "Verify failed")
-			setVerifying(false)
-			return
-		}
-		setVerifying(false)
-
-		// Verify passed — save. The server infers the param set from the SQL.
+		// Saving IS the verify now: the server infers the params by preparing
+		// the SQL against the target database, and a syntax/column/table error
+		// fails the save with the Postgres message. Route that to the Fix-it
+		// banner so the author can hand it to the agent; other failures land
+		// there too (harmless — the agent will report a non-SQL issue).
 		const spec = {
 			title,
 			description,
@@ -328,7 +316,9 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			}
 			window.location.assign(detailRoute(id, title))
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to save dashboard")
+			setVerifyOutcome(
+				err instanceof Error ? err.message : "Failed to save dashboard",
+			)
 		} finally {
 			setSaving(false)
 		}
@@ -342,7 +332,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		if (!verifyOutcome) return
 		setActiveTab("agent")
 		await sendChat(
-			`Verifying this dashboard failed with: ${verifyOutcome}\n\nPlease fix the SQL so it runs. I'll verify and save after you're done.`,
+			`Saving this dashboard failed with: ${verifyOutcome}\n\nPlease fix the SQL so it runs. I'll save after you're done.`,
 		)
 	}
 
@@ -380,7 +370,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 							{mode === "create" ? "New dashboard" : "Edit dashboard"}
 						</h1>
 
-						<form onSubmit={handleVerifyAndSave} class="vstack gap-4">
+						<form onSubmit={handleSave} class="vstack gap-4">
 							{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
 
 							{mode === "create" &&
@@ -538,16 +528,8 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 							)}
 
 							<div class="d-flex flex-wrap gap-2 align-items-center">
-								<button
-									type="submit"
-									class="btn btn-primary"
-									disabled={verifying || saving}
-								>
-									{verifying
-										? "Verifying…"
-										: saving
-											? "Saving…"
-											: "Verify & save"}
+								<button type="submit" class="btn btn-primary" disabled={saving}>
+									{saving ? "Saving…" : "Save"}
 								</button>
 								<a
 									class="btn btn-outline-secondary"

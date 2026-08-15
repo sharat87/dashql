@@ -278,14 +278,15 @@ func positionalSQL(sql string, names []string) string {
 // `conn` and returns one BindParam per $placeholder with the display category
 // inferred from its parameter OID. Postgres resolves each param's type from
 // the SQL context — the column it's compared to, a cast, etc. — so this is
-// the server deriving the type, never a human. A prepare failure (bad table,
-// syntax error, …) is returned as an error; callers fall back to paramsFromSQL
-// (all "text") when inference is best-effort, or surface it when it's a gate.
+// the server deriving the type, never a human.
+//
+// The Prepare (Parse + Describe) is also the query's verification: a syntax
+// error, a bad column, a missing table all fail here. It runs unconditionally —
+// even for a parameterless query — so saving always verifies, whether or not
+// the SQL has $placeholders. (A parameterless query prepares its body verbatim,
+// since positionalSQL returns it unchanged when there are no names.)
 func inferParams(ctx context.Context, conn *pgx.Conn, sql string) ([]BindParam, error) {
 	names := parseParamNames(sql)
-	if len(names) == 0 {
-		return []BindParam{}, nil
-	}
 	sd, err := conn.PgConn().Prepare(ctx, "", positionalSQL(sql, names), nil)
 	if err != nil {
 		return nil, err
