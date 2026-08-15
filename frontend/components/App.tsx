@@ -303,8 +303,10 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 		return <AccountPage user={user} />
 	}
 
-	// `/` lands on the Databases page (the workspace's primary index).
-	if (path === "/") {
+	// `/` and `/databases` both land on the Databases page (the workspace's
+	// primary index). `/databases` is what the sidebar links to; `/` is the
+	// post-login landing.
+	if (path === "/" || path === "/databases") {
 		return <DatabasesPage />
 	}
 
