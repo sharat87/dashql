@@ -378,6 +378,18 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		}
 	}
 
+	// "fix it" in the verification error: hand the SQL and the failure over to
+	// the agent tab so it can repair the query. Switches to the Agent tab and
+	// sends a prompt containing the specific verify error; the agent has the
+	// selected database's schema, so it can act on it.
+	async function handleFixIt() {
+		if (!verifyOutcome) return
+		setActiveTab("agent")
+		await sendChat(
+			`Verifying this dashboard failed with: ${verifyOutcome}\n\nPlease fix the SQL so it runs. I'll verify and save after you're done.`,
+		)
+	}
+
 	async function handleDelete() {
 		if (!editId) return
 		if (!window.confirm("Delete this dashboard?")) return
@@ -414,12 +426,6 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 
 						<form onSubmit={handleVerifyAndSave} class="vstack gap-4">
 							{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
-							{verifyOutcome && (
-								<div class="alert alert-danger py-2 mb-0">
-									<i class="bi bi-x-circle me-1" />
-									{verifyOutcome}
-								</div>
-							)}
 
 							{mode === "create" &&
 								databases.length === 0 &&
@@ -585,6 +591,23 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 									</div>
 								))}
 							</section>
+
+							{verifyOutcome && (
+								<div class="alert alert-danger py-2 mb-0 d-flex flex-wrap gap-2 align-items-center">
+									<span class="flex-grow-1">
+										<i class="bi bi-x-circle me-1" />
+										{verifyOutcome}
+									</span>
+									<button
+										type="button"
+										class="btn btn-sm btn-outline-danger text-nowrap"
+										onClick={() => void handleFixIt()}
+									>
+										<i class="bi bi-wrench-adjustable me-1" />
+										Fix it
+									</button>
+								</div>
+							)}
 
 							<div class="d-flex flex-wrap gap-2 align-items-center">
 								<button
