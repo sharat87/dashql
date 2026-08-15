@@ -39,6 +39,46 @@ type dashboardListRow struct {
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
+// runRequest is the body of POST /api/dashboards/{id}/run.
+//
+//	{
+//	  "params": {...flat param values as before...},   // optional → {}
+//	  "sort":   { "col": 3, "dir": "asc"|"desc" },      // optional; col 1-based
+//	  "limit":  100,                                    // optional; default maxDashboardRows
+//	  "offset": 0                                       // optional; default 0
+//	}
+type runRequest struct {
+	Params map[string]any `json:"params"` // may be omitted/null → {}
+	Sort   *sortSpec      `json:"sort"`
+	Limit  *int           `json:"limit"`
+	Offset *int           `json:"offset"`
+}
+
+// validate checks the paging/sort bounds that are knowable before the query
+// runs. `max` is the maximum allowed page size. It deliberately does NOT
+// check sort.col against the result column count — that can't be known until
+// the query runs, so Postgres itself errors (`ORDER BY position N is not in
+// select list`) and surfaces via writeRunErr.
+func (r *runRequest) validate(max int) error {
+	if r.Sort != nil {
+		if r.Sort.Dir != "asc" && r.Sort.Dir != "desc" {
+			return fmt.Errorf("sort.dir must be \"asc\" or \"desc\"")
+		}
+		if r.Sort.Col < 1 {
+			return fmt.Errorf("sort.col must be >= 1")
+		}
+	}
+	if r.Limit != nil {
+		if *r.Limit < 1 || *r.Limit > max {
+			return fmt.Errorf("limit must be between 1 and %d", max)
+		}
+	}
+	if r.Offset != nil && *r.Offset < 0 {
+		return fmt.Errorf("offset must be >= 0")
+	}
+	return nil
+}
+
 // --- persistence -----------------------------------------------------------
 
 func (s *Server) fetchDashboard(ctx context.Context, id int64) (*Dashboard, error) {
@@ -277,15 +317,15 @@ const (
 	pgNumericOID  = 1700
 )
 
-// maxDashboardRows caps how many result rows a single dashboard run returns.
-// It is a guard against an accidental unbounded SELECT (a missing LIMIT): we
-// only read this many rows into memory and tell the client it was truncated.
-// Dashboards are browsed on a phone and cap out well below this in practice.
+// maxDashboardRows is the maximum page size for a dashboard run — the largest
+// `limit` a client may request and the default page size when the client omits
+// it. Dashboards are browsed on a phone and page through results a screen at a
+// time, so they cap out well below this in practice.
 //
-// This caps OUR memory + JSON payload — it does not stop the database from
-// computing the full result set (see AGENTS.md: pick the guard that genuinely
-// protects the thing you care about). If the concern ever shifts to database
-// load, the fix is a statement_timeout, not a bigger row count here.
+// This caps OUR memory + JSON payload per run — it does not stop the database
+// from computing the full result set (see AGENTS.md: pick the guard that
+// genuinely protects the thing you care about). If the concern ever shifts to
+// database load, the fix is a statement_timeout, not a bigger row count here.
 const maxDashboardRows = 100
 
 // columnTypeInfers a coarse display category for a result column from its
@@ -323,7 +363,26 @@ func columnType(oid uint32) string {
 }
 
 // runDashboard handles POST /api/dashboards/{id}/run — executes the dashboard's
-// SELECT against its configured database with the supplied bind params.
+// SELECT against its configured database with the supplied bind params,
+// ordering and paging the results server-side.
+//
+// Request body (see runRequest):
+//
+//	{
+//	  "params": {...flat param values as before...},   // optional → {}
+//	  "sort":   { "col": 3, "dir": "asc"|"desc" },      // optional
+//	  "limit":  100,                                    // optional; default maxDashboardRows
+//	  "offset": 0                                       // optional; default 0
+//	}
+//
+// The dashboard's SQL is wrapped as a derived table and ORDER BY (by column
+// ordinal) + LIMIT/OFFSET are appended to the OUTER query — no SQL parsing.
+// Response:
+//
+//	{ "columns": [...], "types": [...], "rows": [...],
+//	  "offset": <effective offset>, "limit": <effective limit>,
+//	  "hasMore": true|false }
+//
 // verifyRequest is the payload for POST /api/dashboards/verify — the same
 // shape the form builds for create/update, minus what verification doesn't
 // need. It lets the form check a SQL body before the dashboard exists.
@@ -453,16 +512,28 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var params map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&params); err != nil {
+	var req runRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	if params == nil {
-		params = map[string]any{}
+	if err := req.validate(maxDashboardRows); err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	if req.Params == nil {
+		req.Params = map[string]any{}
+	}
+	limit := maxDashboardRows
+	if req.Limit != nil {
+		limit = *req.Limit
+	}
+	offset := 0
+	if req.Offset != nil {
+		offset = *req.Offset
 	}
 
-	binds, err := bindParams(d.Params, params)
+	binds, err := bindParams(d.Params, req.Params)
 	if err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
@@ -480,6 +551,8 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close(ctx)
 
 	sql, args := buildBoundSQL(d.SQL, binds, orderOf(d.Params))
+	sql, extra := wrapForPage(sql, len(args), req.Sort, limit, offset)
+	args = append(args, extra...)
 	// Run the query in a read-only transaction so a dashboard can never write
 	// to or lock rows on the target database — even if a saved SQL body slips
 	// past the validation-time guardrail (a data-modifying CTE, a
@@ -510,11 +583,13 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 		columnTypes[i] = columnType(c.DataTypeOID)
 	}
 
+	// Fetch up to limit+1 rows: a limit+1th row means more results exist, so
+	// we drop it and report hasMore. This replaces the old "truncated" cap.
 	out := [][]any{}
-	truncated := false
+	hasMore := false
 	for rows.Next() {
-		if len(out) >= maxDashboardRows {
-			truncated = true
+		if len(out) >= limit {
+			hasMore = true
 			break
 		}
 		vals, err := rows.Values()
@@ -534,9 +609,11 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"columns":   columnNames,
-		"types":     columnTypes,
-		"rows":      out,
-		"truncated": truncated,
+		"columns": columnNames,
+		"types":   columnTypes,
+		"rows":    out,
+		"offset":  offset,
+		"limit":   limit,
+		"hasMore": hasMore,
 	})
 }

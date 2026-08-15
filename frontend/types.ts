@@ -73,9 +73,26 @@ export interface RunResult {
 	// "number" | "decimal" | "timestamp" | "naive" | "date" | "bool" | "text"
 	types: string[]
 	rows: unknown[][]
-	// truncated is true when the server capped `rows` at maxDashboardRows
-	// because the underlying SELECT had no LIMIT (or returned more).
-	truncated?: boolean
+	// offset/limit echo the effective paging of this run; hasMore reports
+	// whether more rows exist past this page (the server fetched limit+1).
+	offset: number
+	limit: number
+	hasMore: boolean
+}
+
+// SortSpec requests server-side ordering of a dashboard run by a result
+// column's 1-based ordinal.
+export interface SortSpec {
+	col: number
+	dir: "asc" | "desc"
+}
+
+// RunOptions is the body shipped to POST /api/dashboards/{id}/run.
+export interface RunOptions {
+	params: Record<string, unknown>
+	sort?: SortSpec
+	limit?: number
+	offset?: number
 }
 
 // One table's reconstructed CREATE TABLE statement, served by

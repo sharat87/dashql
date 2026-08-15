@@ -13,6 +13,7 @@ import type {
 	Dashboard,
 	Database,
 	Param,
+	RunOptions,
 	RunResult,
 	User,
 } from "../../types"
@@ -159,14 +160,16 @@ export async function deleteDashboard(id: number | string): Promise<void> {
 	await request<{ ok: true }>(`/api/dashboards/${id}`, { method: "DELETE" })
 }
 
-// runDashboard executes a dashboard's SELECT with a flat params object.
+// runDashboard executes a dashboard's SELECT with the given options: the flat
+// params object, an optional server-side sort, and an optional page
+// (limit/offset, defaulting to the server's max page size / first page).
 export function runDashboard(
 	id: number | string,
-	params: Record<string, unknown>,
+	opts: RunOptions,
 ): Promise<RunResult> {
 	return request<RunResult>(`/api/dashboards/${id}/run`, {
 		method: "POST",
-		body: params,
+		body: opts,
 	})
 }
 

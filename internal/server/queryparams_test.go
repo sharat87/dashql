@@ -151,6 +151,124 @@ func TestApiKeyHashRoundTrip(t *testing.T) {
 	}
 }
 
+func TestWrapForPage(t *testing.T) {
+	cases := []struct {
+		name   string
+		sql    string
+		nargs  int
+		sort   *sortSpec
+		limit  int
+		offset int
+		want   string
+		wantX  []any
+	}{
+		{
+			name:  "no sort",
+			sql:   "SELECT * FROM errors",
+			limit: 100, offset: 0,
+			want:  "SELECT * FROM (\nSELECT * FROM errors\n) AS q LIMIT $1 OFFSET $2",
+			wantX: []any{100, 0},
+		},
+		{
+			name:  "ascending",
+			sql:   "SELECT * FROM errors",
+			sort:  &sortSpec{Col: 3, Dir: "asc"},
+			limit: 100, offset: 0,
+			want:  "SELECT * FROM (\nSELECT * FROM errors\n) AS q ORDER BY 3 ASC LIMIT $1 OFFSET $2",
+			wantX: []any{100, 0},
+		},
+		{
+			name:  "descending",
+			sql:   "SELECT * FROM errors",
+			sort:  &sortSpec{Col: 3, Dir: "desc"},
+			limit: 50, offset: 200,
+			want:  "SELECT * FROM (\nSELECT * FROM errors\n) AS q ORDER BY 3 DESC LIMIT $1 OFFSET $2",
+			wantX: []any{50, 200},
+		},
+		{
+			name:  "trailing semicolon",
+			sql:   "SELECT * FROM errors;\n",
+			sort:  &sortSpec{Col: 1, Dir: "asc"},
+			limit: 10, offset: 0,
+			want:  "SELECT * FROM (\nSELECT * FROM errors\n) AS q ORDER BY 1 ASC LIMIT $1 OFFSET $2",
+			wantX: []any{10, 0},
+		},
+		{
+			name:  "trailing semicolon blank lines",
+			sql:   "SELECT * FROM errors;\n\n",
+			limit: 10, offset: 0,
+			want:  "SELECT * FROM (\nSELECT * FROM errors\n) AS q LIMIT $1 OFFSET $2",
+			wantX: []any{10, 0},
+		},
+		{
+			name:  "nargs zero",
+			sql:   "SELECT 1",
+			limit: 5, offset: 5,
+			want:  "SELECT * FROM (\nSELECT 1\n) AS q LIMIT $1 OFFSET $2",
+			wantX: []any{5, 5},
+		},
+		{
+			name:  "nargs three",
+			sql:   "SELECT 1",
+			nargs: 3,
+			limit: 5, offset: 5,
+			want:  "SELECT * FROM (\nSELECT 1\n) AS q LIMIT $4 OFFSET $5",
+			wantX: []any{5, 5},
+		},
+		{
+			name:  "inner order and limit wrapped verbatim",
+			sql:   "SELECT * FROM (SELECT * FROM t ORDER BY id LIMIT 10) x",
+			sort:  &sortSpec{Col: 2, Dir: "desc"},
+			limit: 100, offset: 0,
+			want:  "SELECT * FROM (\nSELECT * FROM (SELECT * FROM t ORDER BY id LIMIT 10) x\n) AS q ORDER BY 2 DESC LIMIT $1 OFFSET $2",
+			wantX: []any{100, 0},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sql, extra := wrapForPage(c.sql, c.nargs, c.sort, c.limit, c.offset)
+			if sql != c.want {
+				t.Errorf("sql = %q, want %q", sql, c.want)
+			}
+			if !reflect.DeepEqual(extra, c.wantX) {
+				t.Errorf("extra = %#v, want %#v", extra, c.wantX)
+			}
+		})
+	}
+}
+
+func TestRunRequestValidate(t *testing.T) {
+	good := &runRequest{Sort: &sortSpec{Col: 3, Dir: "desc"}}
+	if err := good.validate(100); err != nil {
+		t.Fatalf("valid runRequest rejected: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		req  *runRequest
+		want string
+	}{
+		{"bad dir", &runRequest{Sort: &sortSpec{Col: 3, Dir: "DESC"}}, "sort.dir must be \"asc\" or \"desc\""},
+		{"zero col", &runRequest{Sort: &sortSpec{Col: 0, Dir: "asc"}}, "sort.col must be >= 1"},
+		{"limit zero", &runRequest{Limit: intPtr(0)}, "limit must be between 1 and 100"},
+		{"limit too big", &runRequest{Limit: intPtr(101)}, "limit must be between 1 and 100"},
+		{"offset negative", &runRequest{Offset: intPtr(-1)}, "offset must be >= 0"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := c.req.validate(100)
+			if err == nil {
+				t.Fatalf("expected error, got nil")
+			}
+			if err.Error() != c.want {
+				t.Errorf("error = %q, want %q", err.Error(), c.want)
+			}
+		})
+	}
+}
+
+func intPtr(v int) *int { return &v }
+
 func TestValidateDashboardSpec(t *testing.T) {
 	dbID := int64(1)
 	valid := &Dashboard{

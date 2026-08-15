@@ -347,3 +347,52 @@ func buildBoundSQL(tpl string, binds map[string]any, names []string) (string, []
 func isIdentChar(c byte) bool {
 	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
+
+// sortSpec holds one requested sort for a dashboard run: `col` is the 1-based
+// ordinal of the result column to sort by, `dir` is "asc" or "desc". Only
+// validated values ever reach SQL — the ordinal is an integer, the direction
+// is written from a switch, never from the raw request string.
+type sortSpec struct {
+	Col int    `json:"col"`
+	Dir string `json:"dir"`
+}
+
+// wrapForPage wraps a bound dashboard SELECT as a derived table and appends
+// ORDER BY (by ordinal, optional) + LIMIT/OFFSET (bound as the next two
+// positional args after `nargs`). It returns the SQL and the two extra args
+// to append. Sorting by column ordinal sidesteps duplicate/unnamed/quoted
+// column names, and nothing user-controlled is spliced into SQL as a string —
+// the ordinal is a validated integer, the direction comes from a switch, and
+// LIMIT/OFFSET are bound params.
+//
+// Any single SELECT (CTEs, UNION, DISTINCT ON, window functions, an inner
+// ORDER BY / LIMIT) is legal inside a derived table in Postgres, so no SQL
+// parsing is needed — only trailing whitespace and at most one trailing `;`
+// are stripped from the body before wrapping.
+func wrapForPage(sql string, nargs int, sort *sortSpec, limit, offset int) (string, []any) {
+	sql = strings.TrimRight(sql, " \t\r\n")
+	sql = strings.TrimSuffix(sql, ";")
+	sql = strings.TrimRight(sql, " \t\r\n")
+
+	var sb strings.Builder
+	sb.WriteString("SELECT * FROM (\n")
+	sb.WriteString(sql)
+	sb.WriteString("\n) AS q")
+	if sort != nil {
+		switch sort.Dir {
+		case "desc":
+			sb.WriteString(" ORDER BY ")
+			sb.WriteString(strconv.Itoa(sort.Col))
+			sb.WriteString(" DESC")
+		default: // "asc"
+			sb.WriteString(" ORDER BY ")
+			sb.WriteString(strconv.Itoa(sort.Col))
+			sb.WriteString(" ASC")
+		}
+	}
+	sb.WriteString(" LIMIT $")
+	sb.WriteString(strconv.Itoa(nargs + 1))
+	sb.WriteString(" OFFSET $")
+	sb.WriteString(strconv.Itoa(nargs + 2))
+	return sb.String(), []any{limit, offset}
+}

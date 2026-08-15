@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks"
-import type { Dashboard, Param, RunResult } from "../types"
+import type { Dashboard, Param, RunResult, SortSpec } from "../types"
 import { getDashboard, runDashboard } from "./lib/api"
 import { titleSlug } from "./lib/slug"
 
@@ -72,27 +72,41 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 	const [result, setResult] = useState<RunResult | null>(null)
 	const [running, setRunning] = useState(false)
 	const [error, setError] = useState("")
+	const [sort, setSort] = useState<SortSpec | null>(null)
+	const [offset, setOffset] = useState(0)
 
-	async function run() {
+	const PAGE_SIZE = 100
+
+	async function run(next?: { sort?: SortSpec | null; offset?: number }) {
+		// Use the values passed in (rather than state) so we don't race on a
+		// stale read when a header click both flips sort and resets offset in
+		// the same render.
+		const runSort = next && "sort" in next ? (next.sort ?? null) : sort
+		const runOffset = next && "offset" in next ? next.offset : offset
 		setRunning(true)
 		setError("")
-		const body: Record<string, unknown> = {}
+		const paramsBody: Record<string, unknown> = {}
 		for (const p of params) {
 			if (p.type === "bool") {
-				body[p.name] = values[p.name] === "true"
+				paramsBody[p.name] = values[p.name] === "true"
 				continue
 			}
 			const v = values[p.name] ?? ""
 			// Omit empty optional scalars so the server can apply its
 			// declared default; a missing required param surfaces as a 400.
 			if (p.type === "number") {
-				if (v !== "") body[p.name] = Number(v)
+				if (v !== "") paramsBody[p.name] = Number(v)
 				continue
 			}
-			if (v !== "" || p.required) body[p.name] = v
+			if (v !== "" || p.required) paramsBody[p.name] = v
 		}
 		try {
-			const r = await runDashboard(dashboard.id, body)
+			const r = await runDashboard(dashboard.id, {
+				params: paramsBody,
+				sort: runSort ?? undefined,
+				limit: PAGE_SIZE,
+				offset: runOffset,
+			})
 			setResult(r)
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Failed to run dashboard")
@@ -107,6 +121,23 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 		void run()
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [dashboard.id])
+
+	// Clicking a column header cycles the sort on that column: none → asc →
+	// desc → none. Any sort change resets the page to the first row.
+	function toggleSort(col: number) {
+		let next: SortSpec | null
+		if (sort && sort.col === col) {
+			if (sort.dir === "asc") next = { col, dir: "desc" }
+			else if (sort.dir === "desc") next = null
+			else next = { col, dir: "asc" }
+		} else {
+			next = { col, dir: "asc" }
+		}
+		setSort(next)
+		// Reset to the first page whenever the sort changes.
+		setOffset(0)
+		void run({ sort: next, offset: 0 })
+	}
 
 	return (
 		<div class="h-100 vstack">
@@ -132,7 +163,16 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 
 			<div class="flex-fill overflow-auto pt-3" style={{ minHeight: 0 }}>
 				{error && <div class="alert alert-danger py-2 m-3">{error}</div>}
-				<Results result={result} />
+				<Results
+					result={result}
+					sort={sort}
+					running={running}
+					onToggleSort={toggleSort}
+					onPage={(off) => {
+						setOffset(off)
+						void run({ offset: off })
+					}}
+				/>
 			</div>
 		</div>
 	)
@@ -244,7 +284,19 @@ function ParamInput({
 	)
 }
 
-function Results({ result }: { result: RunResult | null }) {
+function Results({
+	result,
+	sort,
+	running,
+	onToggleSort,
+	onPage,
+}: {
+	result: RunResult | null
+	sort: SortSpec | null
+	running: boolean
+	onToggleSort: (col: number) => void
+	onPage: (offset: number) => void
+}) {
 	if (!result) {
 		return (
 			<p class="text-body-secondary small">
@@ -253,7 +305,18 @@ function Results({ result }: { result: RunResult | null }) {
 		)
 	}
 
+	// Past the first page with no rows means we paged off the end (e.g. the
+	// data shrank between pages) — invite the user back rather than the
+	// generic empty state. Still show the pager so they can go back.
 	if (result.rows.length === 0) {
+		if (result.offset > 0) {
+			return (
+				<div class="vstack gap-2">
+					<Pager result={result} running={running} onPage={onPage} />
+					<p class="text-body-secondary mb-0">No more rows.</p>
+				</div>
+			)
+		}
 		return <p class="text-body-secondary mb-0">No rows returned.</p>
 	}
 
@@ -268,12 +331,6 @@ function Results({ result }: { result: RunResult | null }) {
 
 	return (
 		<div>
-			{result.truncated && (
-				<p class="text-warning-emphasis small m-3 mb-0">
-					Showing the first {result.rows.length} rows — add a LIMIT to this
-					query to see the rest.
-				</p>
-			)}
 			<div class="table-responsive">
 				<table class="table table-sm table-striped table-hover">
 					<thead>
@@ -281,12 +338,30 @@ function Results({ result }: { result: RunResult | null }) {
 							{result.columns.map((c, i) => (
 								<th
 									scope="col"
-									key={c}
+									key={`${c}-${i}`}
 									class={
 										isNumericType(result.types[i]) ? "text-end" : undefined
 									}
 								>
-									{c}
+									<button
+										type="button"
+										class="btn btn-link p-0 text-reset text-decoration-none fw-bold"
+										disabled={running}
+										aria-label={`Sort by ${c}`}
+										onClick={() => onToggleSort(i + 1)}
+									>
+										{c}
+										{sort && sort.col === i + 1 && (
+											<i
+												class={
+													sort.dir === "asc"
+														? "bi bi-sort-up ms-1"
+														: "bi bi-sort-down ms-1"
+												}
+												aria-hidden
+											/>
+										)}
+									</button>
 									{result.types[i] === "timestamp" && (
 										<span class="fw-normal text-body-secondary"> ({tz})</span>
 									)}
@@ -312,6 +387,49 @@ function Results({ result }: { result: RunResult | null }) {
 					</tbody>
 				</table>
 			</div>
+			<Pager result={result} running={running} onPage={onPage} />
+		</div>
+	)
+}
+
+// Pager renders the prev/next toolbar BELOW the table (so it never covers
+// rows). It is hidden entirely on a single page (offset 0 + no more) so
+// simple dashboards look exactly as before.
+function Pager({
+	result,
+	running,
+	onPage,
+}: {
+	result: RunResult
+	running: boolean
+	onPage: (offset: number) => void
+}) {
+	if (result.offset === 0 && !result.hasMore) return null
+
+	const first = result.offset + 1
+	const last = result.offset + result.rows.length
+
+	return (
+		<div class="hstack gap-2 flex-wrap p-3 pt-2">
+			<button
+				type="button"
+				class="btn btn-outline-secondary btn-sm"
+				disabled={running || result.offset === 0}
+				onClick={() => onPage(Math.max(0, result.offset - result.limit))}
+			>
+				‹ Prev
+			</button>
+			<span class="small text-body-secondary">
+				Rows {first}–{last}
+			</span>
+			<button
+				type="button"
+				class="btn btn-outline-secondary btn-sm"
+				disabled={running || !result.hasMore}
+				onClick={() => onPage(result.offset + result.limit)}
+			>
+				Next ›
+			</button>
 		</div>
 	)
 }
