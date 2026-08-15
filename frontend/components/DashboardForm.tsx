@@ -19,6 +19,7 @@ import {
 	updateDashboard,
 	verifyDashboard,
 } from "./lib/api"
+import { autoResize } from "./lib/autoResize"
 import { titleSlug } from "./lib/slug"
 import { submitSqlForm } from "./lib/sqlShortcut"
 
@@ -134,9 +135,18 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	// The first focusable input once the form is ready (not while loading).
 	const firstFieldRef = useRef<HTMLInputElement>(null)
 
+	// The SQL editor textarea, auto-resized to fit its content.
+	const sqlRef = useRef<HTMLTextAreaElement>(null)
+
 	// Focus the Title field once the form is ready (not while loading).
 	useEffect(() => {
 		if (!loading) firstFieldRef.current?.focus()
+	}, [loading])
+
+	// Grow/shrink the SQL editor once it (and its loaded value) is ready.
+	useEffect(() => {
+		const el = sqlRef.current
+		if (!loading && el) autoResize(el)
 	}, [loading])
 
 	// Load the available databases into the selector.
@@ -509,16 +519,19 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 								</label>
 								<textarea
 									id="dashboard-sql"
+									ref={sqlRef}
 									class="form-control font-monospace"
-									rows={6}
+									rows={3}
 									value={sql}
 									required
 									spellcheck={false}
 									placeholder="SELECT level, count(*) FROM logs GROUP BY level"
 									onInput={(e) => {
-										const sql = (e.target as HTMLTextAreaElement).value
+										const el = e.target as HTMLTextAreaElement
+										const sql = el.value
 										setSql(sql)
 										setParams((prev) => mergeParams(sql, prev))
+										autoResize(el)
 									}}
 									onKeyDown={(e) => submitSqlForm(e)}
 								/>

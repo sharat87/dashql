@@ -7,6 +7,7 @@ import {
 	listDatabases,
 	updateApi,
 } from "./lib/api"
+import { autoResize } from "./lib/autoResize"
 import { submitSqlForm } from "./lib/sqlShortcut"
 
 const namePattern = /^[a-z0-9][a-z0-9_-]*$/
@@ -49,10 +50,19 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 	// Name on create, Title on edit.
 	const firstFieldRef = useRef<HTMLInputElement>(null)
 
+	// The SQL editor textarea, auto-resized to fit its content.
+	const sqlRef = useRef<HTMLTextAreaElement>(null)
+
 	// Focus the first field once the form is ready (not while loading). Only
 	// one ref is actually attached per render (Name on create, Title on edit).
 	useEffect(() => {
 		if (!loading) firstFieldRef.current?.focus()
+	}, [loading])
+
+	// Grow/shrink the SQL editor once it (and its loaded value) is ready.
+	useEffect(() => {
+		const el = sqlRef.current
+		if (!loading && el) autoResize(el)
 	}, [loading])
 
 	// Load the available databases into the selector.
@@ -362,15 +372,18 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 								</label>
 								<textarea
 									id="api-sql"
+									ref={sqlRef}
 									class="form-control font-monospace"
-									rows={6}
+									rows={3}
 									value={sql}
 									required
 									spellcheck={false}
 									placeholder="INSERT INTO logs (level, message) VALUES ($level, $message)"
-									onInput={(e) =>
-										setSql((e.target as HTMLTextAreaElement).value)
-									}
+									onInput={(e) => {
+										const el = e.target as HTMLTextAreaElement
+										setSql(el.value)
+										autoResize(el)
+									}}
 									onKeyDown={(e) => submitSqlForm(e)}
 								/>
 								<div class="form-text">
