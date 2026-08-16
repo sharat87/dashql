@@ -36,6 +36,47 @@ function editRoute(id: number, title: string): string {
 	return `/d/${id}/${titleSlug(title)}/edit`
 }
 
+// pendingQueriesFromTranscript reconstructs the set of execute_sql awaiting a
+// user verdict from a saved chat transcript. A paused turn is persisted with
+// the assistant's execute_sql tool calls sitting unanswered at the tail (no
+// answering tool-role message), so on a page refresh the in-memory
+// pendingApproval state is gone but the transcript still records what must be
+// decided. This mirrors the server's pendingSQLQueries/pendingToolCall so the
+// client and server agree on exactly which queries are pending: an execute_sql
+// call is dismissed as soon as ANY tool-role message carrying its id exists.
+// Returns the pending queries in transcript order, or null when none.
+function pendingQueriesFromTranscript(
+	messages: ChatMessage[],
+): AgentPendingQuery[] | null {
+	// Every tool_call_id answered by a tool-role message anywhere in the
+	// transcript (the Go server's pendingToolCall scans the whole transcript,
+	// not just after the call, before clearing pending state).
+	const answered = new Set<string>()
+	for (const m of messages) {
+		if (m.role === "tool" && m.tool_call_id) answered.add(m.tool_call_id)
+	}
+
+	const pending: AgentPendingQuery[] = []
+	for (const m of messages) {
+		if (m.role !== "assistant") continue
+		for (const tc of m.tool_calls ?? []) {
+			if (tc.function.name !== "execute_sql" || answered.has(tc.id)) continue
+			let sql = ""
+			try {
+				const args = JSON.parse(tc.function.arguments) as {
+					sql?: unknown
+				}
+				if (typeof args.sql === "string") sql = args.sql
+			} catch {
+				// unparseable arguments leave the SQL empty; the approval list
+				// still shows the row so the user can deny it
+			}
+			pending.push({ toolCallId: tc.id, sql })
+		}
+	}
+	return pending.length > 0 ? pending : null
+}
+
 // The Agent tab's form is committed by the server after it runs the tool loop;
 // the client no longer executes tools. This file owns only the manual form
 // editing (the SQL textarea re-derives params via paramsFromSQL below).
@@ -169,6 +210,11 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 				setParams(d.params ?? [])
 				setDatabaseId(d.databaseId ?? "")
 				setChatMessages(msgs)
+				// A paused turn survives a page refresh as unanswered
+				// execute_sql calls in the stored transcript. Reconstruct the
+				// approval list (and lock the composer) so the user can resume
+				// with approve/deny instead of a stranded "Wants to run" line.
+				setPendingApproval(pendingQueriesFromTranscript(msgs))
 				setLoading(false)
 			})
 			.catch((err: unknown) => {
