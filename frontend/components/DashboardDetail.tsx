@@ -336,7 +336,7 @@ function Results({
 }) {
 	if (!result) {
 		return (
-			<p class="text-body-secondary small">
+			<p class="text-body-secondary m-3">
 				This dashboard runs automatically; results appear here.
 			</p>
 		)
