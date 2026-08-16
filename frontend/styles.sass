@@ -179,14 +179,20 @@ a, button, .btn, [role="button"], label, summary
 /* ===========================================================================
    Display / layout utilities
    =========================================================================== */
-.d-none
-  display: none !important
 .d-block
   display: block !important
 .d-flex
   display: flex !important
 .d-inline-flex
   display: inline-flex !important
+// `.d-none` must come last among the display utilities: an element is often
+// both `d-flex` (or `d-block`) AND toggled with `d-none`. All of these use
+// `!important` at equal specificity, so the one that wins is the one later in
+// the stylesheet. Putting `.d-none` last means hiding always beats showing —
+// the same ordering Bootstrap uses. (Responsive variants like d-lg-none are
+// defined further down inside their media query.)
+.d-none
+  display: none !important
 
 .flex-column
   flex-direction: column !important
