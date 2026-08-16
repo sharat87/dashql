@@ -1,25 +1,117 @@
-@import "bootstrap/scss/functions"
+/* ===========================================================================
+   DashQL styles — no external styling dependency.
+   ===========================================================================
+   This file replaced the Bootstrap import. It keeps the same design language
+   Bootstrap gave us (tokens, component classes, utility classes) but ships
+   only what this app actually uses. The class names in the TSX are unchanged.
 
-$color-mode-type: media-query
-$enable-gradients: true
-$enable-shadows: true
+   Conventions, matching the app's operating principles:
+     - Every color is a CSS variable token (`--bs-*` names kept for continuity
+       with existing custom rules). No hardcoded light-theme colors.
+     - Dark mode is automatic via `prefers-color-scheme: dark`, mirroring the
+       old `$color-mode-type: media-query`.
+     - Adaptive classes only (`bg-body`, `bg-body-secondary`, …), never
+       hardcoded `bg-white`/`text-dark`.
+     - Phone-first: spacing in rem, the shell uses 100dvh, no hard breakpoints
+       for layout (flex + gap, per AGENTS.md).
+   =========================================================================== */
 
-$primary: #0d6efd
+/* ---------------------------------------------------------------------------
+   Design tokens
+   ---------------------------------------------------------------------------
+   Color roles this app actually uses. `--bs-*` names are kept so the existing
+   custom rules below (`var(--bs-*)`) and the component/utility blocks resolve
+   identically to before. Two layers: `:root` is light, a `prefers-color-scheme:
+   dark` block overrides the dark-adaptive roles (lines, surfaces, emphasis
+   text). Static accents (primary/secondary/danger fills) are near-identical in
+   both, except emphasis/subtle tints which are the theme-dependent bits.
+   --------------------------------------------------------------------------- */
 
-$border-radius-sm: .2rem
-$border-radius: .25rem
-$border-radius-lg: .3rem
+:root
+  // Core functional roles — every component/text/surface hangs off these.
+  --bs-body-bg: #fff
+  --bs-body-color: #212529
+  --bs-secondary-color: #6c757d
+  --bs-tertiary-color: #6c757d
+  --bs-secondary-bg: #e9ecef
+  --bs-tertiary-bg: #f8f9fa
+  --bs-border-color: #dee2e6
+  --bs-border-width: 1px
+  --bs-border-radius: .25rem
+  --bs-border-radius-sm: .2rem
 
-$font-family-sans-serif: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif
+  // Fonts.
+  --bs-font-sans-serif: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif
+  --bs-font-monospace: SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace
 
-@import "bootstrap/scss/variables"
-@import "bootstrap/scss/variables-dark"
-@import "bootstrap/scss/bootstrap"
-@import "bootstrap-icons/font/bootstrap-icons"
+  // Brand / accent palette (static fills; the *-emphasis/-subtle roles below
+  // are the adaptive ones).
+  --bs-primary: #0d6efd
+  --bs-secondary: #6c757d
+  --bs-success: #198754
+  --bs-danger: #dc3545
+  --bs-warning: #ffc107
+
+  // Link color (dark-adaptive, defined in the dark block too).
+  --bs-link-color: #0d6efd
+
+  // Connections between surfaces and text — the adaptive soul of the theme.
+  --bs-primary-text-emphasis: #084298
+  --bs-secondary-text-emphasis: #565e64
+  --bs-success-text-emphasis: #0f5132
+  --bs-warning-text-emphasis: #664d03
+  --bs-danger-text-emphasis: #842029
+  --bs-primary-bg-subtle: #cfe2ff
+  --bs-secondary-bg-subtle: #e2e3e5
+  --bs-success-bg-subtle: #d1e7dd
+  --bs-danger-bg-subtle: #f8d7da
+  --bs-warning-bg-subtle: #fff3cd
+
+  // Component-internal roles (kept for the button/alert/table rules below).
+  --bs-btn-color: #212529
+  --bs-btn-bg: transparent
+  --bs-btn-border-color: transparent
+  --bs-btn-close-opacity: .5
+  --bs-nav-link-color: #212529
+  --bs-list-group-bg: #fff
+  --bs-list-group-action-color: #495057
+
+  color-scheme: light
+
+@media (prefers-color-scheme: dark)
+  :root
+    --bs-body-bg: #212529
+    --bs-body-color: #dee2e6
+    --bs-secondary-color: #adb5bd
+    --bs-tertiary-color: #adb5bd
+    --bs-secondary-bg: #343a40
+    --bs-tertiary-bg: #2b3035
+    --bs-border-color: #495057
+    --bs-link-color: #6ea8fe
+    --bs-primary-text-emphasis: #6ea8fe
+    --bs-secondary-text-emphasis: #a7acb1
+    --bs-success-text-emphasis: #75b798
+    --bs-warning-text-emphasis: #ffda6a
+    --bs-danger-text-emphasis: #ea868f
+    --bs-primary-bg-subtle: #031633
+    --bs-secondary-bg-subtle: #2b2f33
+    --bs-success-bg-subtle: #051b11
+    --bs-danger-bg-subtle: #2c0b0e
+    --bs-warning-bg-subtle: #332701
+    --bs-btn-color: #dee2e6
+    --bs-nav-link-color: #dee2e6
+    --bs-list-group-bg: #212529
+    --bs-list-group-action-color: #dee2e6
+
+    color-scheme: dark
+
+/* ===========================================================================
+   Base / reset
+   =========================================================================== */
 
 *
   scrollbar-width: thin
-  scrollbar-color: var(--bs-secondary) transparent
+  scrollbar-color: var(--bs-secondary-color) transparent
 
 // The app shell is exactly one viewport tall and never scrolls as a whole;
 // only inner panes scroll. 100dvh, not 100vh: on a phone browser 100vh is the
@@ -37,33 +129,44 @@ html, body
 // actual content out from under the hardware. env() resolves to 0 on
 // everything without a cutout, so this is a no-op on a normal screen.
 #app
-  @extend .vstack
   height: 100%
+  display: flex
+  flex-direction: column
   padding-top: env(safe-area-inset-top)
   padding-bottom: env(safe-area-inset-bottom)
   padding-left: env(safe-area-inset-left)
   padding-right: env(safe-area-inset-right)
 
-// Touch devices have no pointer, but they fake :hover: the browser applies it
-// to whatever you tapped and leaves it there until you tap somewhere else.
-// Bootstrap ships :hover unconditionally, so switch it off where hovering is
-// not a real thing. :focus-visible (keyboard) and :active (the press itself)
-// are left alone on purpose — those are the states that should still paint.
-@media (hover: none)
-  .btn:hover
-    color: var(--bs-btn-color)
-    background-color: var(--bs-btn-bg)
-    border-color: var(--bs-btn-border-color)
+// Body text defaults.
+body
+  margin: 0
+  font-family: var(--bs-font-sans-serif)
+  font-size: 1rem
+  font-weight: 400
+  line-height: 1.5
+  color: var(--bs-body-color)
+  -webkit-text-size-adjust: 100%
+  -webkit-tap-highlight-color: transparent
+  font-variant-numeric: tabular-nums
 
-  .btn-close:hover
-    opacity: var(--bs-btn-close-opacity)
+h1, h2, h3, h4, h5, h6
+  margin-bottom: .5rem
+  font-weight: 500
+  line-height: 1.2
+  color: inherit
 
-  .nav-link:hover
-    color: var(--bs-nav-link-color)
+p
+  margin-top: 0
+  margin-bottom: 1rem
 
-  .list-group-item-action:not(.active):hover
-    color: var(--bs-list-group-action-color)
-    background-color: var(--bs-list-group-bg)
+a
+  color: var(--bs-link-color)
+  text-decoration: underline
+
+// Consistent font everywhere (form controls inherit body font, not the UA's).
+button, input, select, textarea
+  font: inherit
+  color: inherit
 
 // Tap ergonomics, everywhere: kill the grey flash overlay the mobile browser
 // paints over a tapped control, and opt out of double-tap-to-zoom on controls
@@ -73,14 +176,771 @@ a, button, .btn, [role="button"], label, summary
   -webkit-tap-highlight-color: transparent
   touch-action: manipulation
 
-// Tabular (monospaced-width) digits everywhere: counts, timestamps, IDs.
-// Digits get equal width so data columns line up under one another. Set at
-// body so every component inherits it; the slight extra air between digits in
-// running text is the accepted tradeoff for consistent column alignment.
-// Right-alignment in tables is handled by the text-end utility on numeric
-// columns.
-body
-  font-variant-numeric: tabular-nums
+/* ===========================================================================
+   Display / layout utilities
+   =========================================================================== */
+.d-none
+  display: none !important
+.d-block
+  display: block !important
+.d-flex
+  display: flex !important
+.d-inline-flex
+  display: inline-flex !important
+
+.flex-column
+  flex-direction: column !important
+.flex-wrap
+  flex-wrap: wrap !important
+
+.flex-fill
+  flex: 1 1 auto !important
+.flex-grow-0
+  flex-grow: 0 !important
+.flex-grow-1
+  flex-grow: 1 !important
+.flex-shrink-0
+  flex-shrink: 0 !important
+
+.align-items-start
+  align-items: flex-start !important
+.align-items-center
+  align-items: center !important
+.align-items-end
+  align-items: flex-end !important
+.align-self-start
+  align-self: flex-start !important
+.align-middle
+  vertical-align: middle !important
+
+.justify-content-center
+  justify-content: center !important
+.justify-content-end
+  justify-content: flex-end !important
+.justify-content-between
+  justify-content: space-between !important
+
+// Vertical and horizontal stacks: flex containers with a gap. Used all over
+// the app as the primary layout primitive (AGENTS.md: flex + gap, not grid).
+.vstack
+  display: flex
+  flex-direction: column
+  align-self: stretch
+.hstack
+  display: flex
+  flex-direction: row
+  align-items: center
+  align-self: stretch
+
+@for $i from 0 through 4
+  .gap-#{$i}
+    gap: #{$i * .25rem} !important
+
+.overflow-auto
+  overflow: auto !important
+.overflow-hidden
+  overflow: hidden !important
+.overflow-y-auto
+  overflow-y: auto !important
+
+// Bootstrap has min-vw-100 / min-vh-100 but no min-height: 0 utility, yet
+// flex children that should scroll (overflow-y: auto) need it to shrink below
+// their content height — otherwise a long thread blows the pane out and pushes
+// the composer off-screen (see the Agent chat tab in DashboardForm).
+.min-h-0
+  min-height: 0 !important
+
+/* ===========================================================================
+   Spacing utilities
+   =========================================================================== */
+@for $i from 0 through 5
+  .m-#{$i}
+    margin: #{$i * .25rem} !important
+  .mx-#{$i}
+    margin-left: #{$i * .25rem} !important
+    margin-right: #{$i * .25rem} !important
+  .my-#{$i}
+    margin-top: #{$i * .25rem} !important
+    margin-bottom: #{$i * .25rem} !important
+
+@for $i from 0 through 5
+  .mt-#{$i}
+    margin-top: #{$i * .25rem} !important
+  .mb-#{$i}
+    margin-bottom: #{$i * .25rem} !important
+  .ms-#{$i}
+    margin-left: #{$i * .25rem} !important
+  .me-#{$i}
+    margin-right: #{$i * .25rem} !important
+
+@for $i from 0 through 5
+  .p-#{$i}
+    padding: #{$i * .25rem} !important
+  .px-#{$i}
+    padding-left: #{$i * .25rem} !important
+    padding-right: #{$i * .25rem} !important
+  .py-#{$i}
+    padding-top: #{$i * .25rem} !important
+    padding-bottom: #{$i * .25rem} !important
+
+@for $i from 0 through 5
+  .pt-#{$i}
+    padding-top: #{$i * .25rem} !important
+  .pb-#{$i}
+    padding-bottom: #{$i * .25rem} !important
+  .ps-#{$i}
+    padding-left: #{$i * .25rem} !important
+  .pe-#{$i}
+    padding-right: #{$i * .25rem} !important
+
+// Auto margins (e.g. ms-auto to push a button to the end of a flex row).
+.ms-auto
+  margin-left: auto !important
+.me-auto
+  margin-right: auto !important
+
+/* ===========================================================================
+   Sizing
+   =========================================================================== */
+.w-auto
+  width: auto !important
+.w-100
+  width: 100% !important
+.h-100
+  height: 100% !important
+
+/* ===========================================================================
+   Position
+   =========================================================================== */
+.position-relative
+  position: relative !important
+.position-absolute
+  position: absolute !important
+.position-fixed
+  position: fixed !important
+.position-sticky
+  position: sticky !important
+.top-0
+  top: 0 !important
+.start-0
+  left: 0 !important
+.end-0
+  right: 0 !important
+
+/* ===========================================================================
+   Borders / shadows
+   =========================================================================== */
+.border
+  border: var(--bs-border-width) solid var(--bs-border-color) !important
+.border-top
+  border-top: var(--bs-border-width) solid var(--bs-border-color) !important
+.border-end
+  border-right: var(--bs-border-width) solid var(--bs-border-color) !important
+
+.rounded
+  border-radius: var(--bs-border-radius) !important
+
+.shadow-lg
+  box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.175) !important
+
+/* ===========================================================================
+   Text utilities
+   =========================================================================== */
+.text-primary
+  color: var(--bs-primary) !important
+.text-danger
+  color: var(--bs-danger) !important
+.text-body-secondary
+  color: var(--bs-secondary-color) !important
+.text-body-tertiary
+  color: var(--bs-tertiary-color) !important
+.text-primary-emphasis
+  color: var(--bs-primary-text-emphasis) !important
+.text-success-emphasis
+  color: var(--bs-success-text-emphasis) !important
+.text-warning-emphasis
+  color: var(--bs-warning-text-emphasis) !important
+.text-secondary-emphasis
+  color: var(--bs-secondary-text-emphasis) !important
+
+.text-center
+  text-align: center !important
+.text-end
+  text-align: right !important
+.text-nowrap
+  white-space: nowrap !important
+.text-truncate
+  overflow: hidden
+  text-overflow: ellipsis
+  white-space: nowrap
+.text-break
+  overflow-wrap: break-word !important
+  word-break: break-word !important
+.text-uppercase
+  text-transform: uppercase !important
+.text-decoration-none
+  text-decoration: none !important
+.text-reset
+  color: inherit !important
+
+.fw-normal
+  font-weight: 400 !important
+.fw-semibold
+  font-weight: 600 !important
+.fw-bold
+  font-weight: 700 !important
+.fs-4
+  font-size: calc(1.275rem + 0.3vw) !important
+.font-monospace
+  font-family: var(--bs-font-monospace) !important
+
+// Headings used as display text (h1.h3, etc.).
+.h3
+  font-size: calc(1.3rem + 0.6vw) !important
+.h5
+  font-size: 1.25rem !important
+
+.small
+  font-size: .875rem !important
+
+/* ===========================================================================
+   Background utilities (adaptive — never hardcoded light themes)
+   =========================================================================== */
+.bg-body
+  background-color: var(--bs-body-bg) !important
+.bg-body-secondary
+  background-color: var(--bs-secondary-bg) !important
+.bg-body-tertiary
+  background-color: var(--bs-tertiary-bg) !important
+.bg-black
+  background-color: #000 !important
+.bg-primary-subtle
+  background-color: var(--bs-primary-bg-subtle) !important
+
+/* ===========================================================================
+   Container
+   ===========================================================================
+   A centered, padded content column. The app uses plain `container` (fluid at
+   small widths) rather than grid row/col layouts — consistent with AGENTS.md.
+   --------------------------------------------------------------------------- */
+.container
+  width: 100%
+  padding-right: calc(1.5rem * 0.5)
+  padding-left: calc(1.5rem * 0.5)
+  margin-right: auto
+  margin-left: auto
+
+// Responsive display helpers used by the window layout (desktop sidebar vs
+// mobile drawer). Only the breakpoints actually used are defined.
+@media (min-width: 992px)
+  .d-lg-none
+    display: none !important
+  .d-lg-block
+    display: block !important
+
+/* ===========================================================================
+   Buttons
+   ===========================================================================
+   The app uses three fills (primary, secondary, danger), three outline
+   variants, a link button, a small size, a spinner button mixin, and a close
+   (X) button. Nothing more.
+   --------------------------------------------------------------------------- */
+.btn
+  display: inline-block
+  padding: .375rem .75rem
+  font-size: 1rem
+  font-weight: 400
+  line-height: 1.5
+  color: var(--bs-btn-color)
+  text-align: center
+  text-decoration: none
+  vertical-align: middle
+  cursor: pointer
+  user-select: none
+  background-color: var(--bs-btn-bg)
+  border: var(--bs-border-width) solid var(--bs-btn-border-color)
+  border-radius: var(--bs-border-radius)
+  transition: color .15s ease-in-out, background-color .15s ease-in-out, border-color .15s ease-in-out
+
+  &:focus-visible
+    outline: 0
+    box-shadow: 0 0 0 .25rem color-mix(in srgb, var(--bs-primary) 25%, transparent)
+
+  &:disabled
+    pointer-events: none
+    opacity: .65
+
+.btn-sm
+  padding: .25rem .5rem
+  font-size: .875rem
+  border-radius: var(--bs-border-radius-sm)
+
+.btn-primary
+  color: #fff
+  background-color: var(--bs-primary)
+  border-color: var(--bs-primary)
+  &:hover
+    background-color: color-mix(in srgb, var(--bs-primary) 85%, #000)
+    border-color: color-mix(in srgb, var(--bs-primary) 80%, #000)
+
+.btn-secondary
+  color: #fff
+  background-color: var(--bs-secondary)
+  border-color: var(--bs-secondary)
+
+.btn-success
+  color: #fff
+  background-color: var(--bs-success)
+  border-color: var(--bs-success)
+
+.btn-danger
+  color: #fff
+  background-color: var(--bs-danger)
+  border-color: var(--bs-danger)
+
+.btn-outline-primary
+  color: var(--bs-primary)
+  border-color: var(--bs-primary)
+  &:hover
+    color: #fff
+    background-color: var(--bs-primary)
+    border-color: var(--bs-primary)
+
+.btn-outline-secondary
+  color: var(--bs-secondary-color)
+  border-color: var(--bs-secondary-color)
+  &:hover
+    color: #fff
+    background-color: var(--bs-secondary)
+    border-color: var(--bs-secondary)
+
+.btn-outline-danger
+  color: var(--bs-danger)
+  border-color: var(--bs-danger)
+  &:hover
+    color: #fff
+    background-color: var(--bs-danger)
+    border-color: var(--bs-danger)
+
+.btn-link
+  font-weight: 400
+  color: var(--bs-link-color)
+  text-decoration: underline
+  &:hover
+    color: var(--bs-link-color)
+
+// Dense icon close button (modals, dismissibles). Purely a glyph.
+.btn-close
+  box-sizing: content-box
+  width: 1em
+  height: 1em
+  padding: .25em .25em
+  color: #000
+  background: transparent url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%23000'><path d='M.293.293a1 1 0 0 1 1.414 0L8 6.586 14.293.293a1 1 0 1 1 1.414 1.414L9.414 8l6.293 6.293a1 1 0 0 1-1.414 1.414L8 9.414l-6.293 6.293a1 1 0 0 1-1.414-1.414L6.586 8 .293 1.707a1 1 0 0 1 0-1.414z'/></svg>") center / 1em auto no-repeat
+  border: 0
+  border-radius: var(--bs-border-radius)
+  opacity: var(--bs-btn-close-opacity)
+
+// Touch devices have no pointer, but they fake :hover: the browser applies it
+// to whatever you tapped and leaves it there until you tap somewhere else.
+// Switch off hover where it is not a real thing. :focus-visible (keyboard) and
+// :active (the press itself) are left alone — those states should still paint.
+@media (hover: none)
+  .btn:hover
+    color: var(--bs-btn-color)
+    background-color: var(--bs-btn-bg)
+    border-color: var(--bs-btn-border-color)
+  .btn-close:hover
+    opacity: var(--bs-btn-close-opacity)
+
+/* ===========================================================================
+   Forms
+   ===========================================================================
+   The app uses labeled text inputs/selects/textarea (`form-control`), helper
+   text (`form-text`), labels (`form-label` / `col-form-label`), checkboxes
+   (`form-check`) and a `.is-invalid` error state. No fancy widget controls.
+   --------------------------------------------------------------------------- */
+.form-label
+  margin-bottom: .5rem
+  font-weight: 500
+
+.form-control
+  display: block
+  width: 100%
+  padding: .375rem .75rem
+  font-size: 1rem
+  font-weight: 400
+  line-height: 1.5
+  color: var(--bs-body-color)
+  appearance: none
+  background-color: var(--bs-body-bg)
+  background-clip: padding-box
+  border: var(--bs-border-width) solid var(--bs-border-color)
+  border-radius: var(--bs-border-radius)
+  transition: border-color .15s ease-in-out, box-shadow .15s ease-in-out
+
+  &::placeholder
+    color: var(--bs-secondary-color)
+    opacity: 1
+
+  &:focus
+    color: var(--bs-body-color)
+    background-color: var(--bs-body-bg)
+    border-color: color-mix(in srgb, var(--bs-primary) 40%, var(--bs-border-color))
+    outline: 0
+    box-shadow: 0 0 0 .25rem color-mix(in srgb, var(--bs-primary) 25%, transparent)
+
+  &:disabled
+    background-color: var(--bs-secondary-bg)
+    opacity: 1
+
+.form-control-sm
+  min-height: calc(1.5em + .5rem + 2px)
+  padding: .25rem .5rem
+  font-size: .875rem
+  border-radius: var(--bs-border-radius-sm)
+
+// Select dropdowns (e.g. "Database" pickers) share the text-input look plus a
+// custom chevron so they don't fall back to the UA's default arrow styling.
+.form-select
+  display: block
+  width: 100%
+  padding: .375rem 2.25rem .375rem .75rem
+  font-size: 1rem
+  font-weight: 400
+  line-height: 1.5
+  color: var(--bs-body-color)
+  appearance: none
+  background-color: var(--bs-body-bg)
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%236c757d'><path d='M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708z'/></svg>")
+  background-repeat: no-repeat
+  background-position: right .75rem center
+  background-size: 16px 12px
+  border: var(--bs-border-width) solid var(--bs-border-color)
+  border-radius: var(--bs-border-radius)
+  transition: border-color .15s ease-in-out, box-shadow .15s ease-in-out
+
+  &:focus
+    border-color: color-mix(in srgb, var(--bs-primary) 40%, var(--bs-border-color))
+    outline: 0
+    box-shadow: 0 0 0 .25rem color-mix(in srgb, var(--bs-primary) 25%, transparent)
+
+.form-select.is-invalid
+  border-color: var(--bs-danger)
+  &:focus
+    box-shadow: 0 0 0 .25rem color-mix(in srgb, var(--bs-danger) 25%, transparent)
+
+// Error state applied alongside .form-control.
+.form-control.is-invalid, .is-invalid.form-control
+  border-color: var(--bs-danger)
+  &:focus
+    box-shadow: 0 0 0 .25rem color-mix(in srgb, var(--bs-danger) 25%, transparent)
+
+.form-text
+  margin-top: .25rem
+  font-size: .875em
+  color: var(--bs-secondary-color)
+
+// Chained form checkboxes (e.g. the agent's "run as root" toggles).
+.form-check
+  display: flex
+  align-items: center
+  gap: .5rem
+  margin-bottom: .125rem
+
+.form-check-input
+  flex-shrink: 0
+  width: 1em
+  height: 1em
+  margin-top: .25em
+  vertical-align: top
+  appearance: none
+  background-color: var(--bs-body-bg)
+  background-position: center
+  background-repeat: no-repeat
+  background-size: contain
+  border: var(--bs-border-width) solid var(--bs-border-color)
+  border-radius: .25em
+
+  &:checked
+    background-color: var(--bs-primary)
+    border-color: var(--bs-primary)
+    background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%23fff'><path d='M10.97 4.97a.75.75 0 0 1 1.071 1.05l-4.992 5.99a.75.75 0 0 1-1.052.019L2.5 8.5a.75.75 0 0 1 1.04-1.08l2.793 2.65 7.068-8.1z'/></svg>")
+
+  &:focus
+    border-color: color-mix(in srgb, var(--bs-primary) 40%, var(--bs-border-color))
+    box-shadow: 0 0 0 .25rem color-mix(in srgb, var(--bs-primary) 25%, transparent)
+    outline: 0
+
+// A label that sits inline with form-controls in a row (e.g. "Parameters"
+// heading next to a field) rather than stacked above.
+.col-form-label
+  padding-top: calc(.375rem + var(--bs-border-width))
+  padding-bottom: calc(.375rem + var(--bs-border-width))
+  margin-bottom: 0
+  font-size: inherit
+  font-weight: 500
+
+/* ===========================================================================
+   Alerts
+   =========================================================================== */
+.alert
+  position: relative
+  padding: 1rem 1rem
+  margin-bottom: 1rem
+  border: var(--bs-border-width) solid transparent
+  border-radius: var(--bs-border-radius)
+
+.alert-danger
+  color: var(--bs-danger-text-emphasis)
+  background-color: var(--bs-danger-bg-subtle)
+  border-color: color-mix(in srgb, var(--bs-danger-text-emphasis) 25%, transparent)
+
+.alert-warning
+  color: var(--bs-warning-text-emphasis)
+  background-color: var(--bs-warning-bg-subtle)
+  border-color: color-mix(in srgb, var(--bs-warning-text-emphasis) 25%, transparent)
+
+.alert-success
+  color: var(--bs-success-text-emphasis)
+  background-color: var(--bs-success-bg-subtle)
+  border-color: color-mix(in srgb, var(--bs-success-text-emphasis) 25%, transparent)
+
+// A link rendered inside an alert (e.g. "Add a database first").
+.alert-link
+  font-weight: 700
+  color: inherit
+  text-decoration: underline
+
+/* ===========================================================================
+   Spinner (CSS-only, no JS)
+   =========================================================================== */
+.spinner-border
+  display: inline-block
+  width: 2rem
+  height: 2rem
+  vertical-align: -0.125em
+  border: .25em solid currentcolor
+  border-right-color: transparent
+  border-radius: 50%
+  animation: dashql-spin .75s linear infinite
+
+.spinner-border-sm
+  width: 1rem
+  height: 1rem
+  border-width: .2em
+
+@keyframes dashql-spin
+  100%
+    transform: rotate(360deg)
+
+/* ===========================================================================
+   Badge
+   =========================================================================== */
+.badge
+  display: inline-block
+  padding: .35em .65em
+  font-size: .75em
+  font-weight: 700
+  line-height: 1
+  color: var(--bs-body-color)
+  text-align: center
+  white-space: nowrap
+  vertical-align: baseline
+  border-radius: var(--bs-border-radius)
+
+/* ===========================================================================
+   Tables
+   ===========================================================================
+   Data tables use `.table` plus size/striped/hover/borderless variants.
+   `table-responsive` wraps a table in a horizontal scroll pane; `align-middle`
+   vertically centers cells (used on detail rows).
+   --------------------------------------------------------------------------- */
+.table
+  width: 100%
+  margin-bottom: 1rem
+  vertical-align: top
+  border-color: var(--bs-border-color)
+  border-collapse: collapse
+
+  > :not(caption) > * > *
+    padding: .5rem .5rem
+    border-bottom-width: var(--bs-border-width)
+
+  > tbody
+    vertical-align: inherit
+
+.table-sm
+  > :not(caption) > * > *
+    padding: .25rem .25rem
+
+.table-striped
+  > tbody > tr:nth-of-type(odd)
+    background-color: color-mix(in srgb, var(--bs-body-bg) 60%, var(--bs-secondary-bg))
+
+.table-hover
+  > tbody > tr:hover
+    background-color: color-mix(in srgb, var(--bs-secondary-bg) 45%, var(--bs-body-bg))
+
+.table-borderless
+  > :not(caption) > * > *
+    border-bottom-width: 0
+
+.table-responsive
+  overflow-x: auto
+  -webkit-overflow-scrolling: touch
+
+/* ===========================================================================
+   Nav / tabs / list-group (sidebar + form tabs)
+   =========================================================================== */
+.nav
+  display: flex
+  flex-wrap: wrap
+  padding-left: 0
+  margin-bottom: 0
+  list-style: none
+
+.nav-link
+  display: block
+  padding: .5rem 1rem
+  font-size: 1rem
+  font-weight: 400
+  color: var(--bs-nav-link-color)
+  text-decoration: none
+  background: none
+  border: 0
+  transition: color .15s ease-in-out, background-color .15s ease-in-out
+  cursor: pointer
+
+  &:hover
+    color: var(--bs-nav-link-color)
+
+.nav-link.active
+  color: var(--bs-primary)
+
+// The sidebar relies on nav-link + background tint utilities (bg-primary-subtle,
+// text-primary); it does not use Bootstrap's .nav-pills/.nav-underline.
+@media (hover: none)
+  .nav-link:hover
+    color: var(--bs-nav-link-color)
+
+.nav-tabs
+  border-bottom: var(--bs-border-width) solid var(--bs-border-color)
+
+  .nav-link
+    margin-bottom: calc(-1 * var(--bs-border-width))
+    border: var(--bs-border-width) solid transparent
+    border-top-left-radius: var(--bs-border-radius)
+    border-top-right-radius: var(--bs-border-radius)
+
+    &:hover
+      border-color: transparent
+
+    &.active
+      color: var(--bs-primary)
+      background-color: var(--bs-body-bg)
+      border-color: var(--bs-border-color) var(--bs-border-color) var(--bs-body-bg)
+
+.list-group
+  display: flex
+  flex-direction: column
+  padding-left: 0
+  margin-bottom: 0
+  border-radius: var(--bs-border-radius)
+
+.list-group-flush
+  border-radius: 0
+  .list-group-item
+    border-width: 0 0 var(--bs-border-width)
+
+.list-group-item
+  position: relative
+  display: block
+  padding: .5rem 1rem
+  color: var(--bs-body-color)
+  background-color: var(--bs-list-group-bg)
+  border: var(--bs-border-width) solid var(--bs-border-color)
+  text-decoration: none
+
+/* ===========================================================================
+   Modal (hand-rolled; the DOM is produced by components/Modal.tsx)
+   =========================================================================== */
+.modal
+  position: fixed
+  top: 0
+  left: 0
+  z-index: 1055
+  width: 100%
+  height: 100%
+  overflow-x: hidden
+  overflow-y: auto
+  outline: 0
+
+.modal-dialog
+  position: relative
+  width: auto
+  margin: .5rem
+  pointer-events: none
+
+.modal-dialog-centered
+  display: flex
+  align-items: center
+  min-height: calc(100% - 1rem)
+
+@media (min-width: 576px)
+  .modal-dialog
+    max-width: 500px
+    margin: 1.75rem auto
+  .modal-dialog-centered
+    min-height: calc(100% - 3.5rem)
+
+.modal-content
+  position: relative
+  display: flex
+  flex-direction: column
+  width: 100%
+  color: var(--bs-body-color)
+  background-color: var(--bs-body-bg)
+  background-clip: padding-box
+  border: var(--bs-border-width) solid var(--bs-border-color)
+  border-radius: var(--bs-border-radius)
+  pointer-events: auto
+
+.modal-header
+  display: flex
+  flex-shrink: 0
+  align-items: center
+  justify-content: space-between
+  padding: 1rem 1rem
+  border-bottom: var(--bs-border-width) solid var(--bs-border-color)
+  border-top-left-radius: calc(var(--bs-border-radius) - 1px)
+  border-top-right-radius: calc(var(--bs-border-radius) - 1px)
+
+.modal-title
+  margin-bottom: 0
+  line-height: 1.5
+  font-weight: 500
+  font-size: 1.25rem
+
+.modal-body
+  position: relative
+  flex: 1 1 auto
+  padding: 1rem
+
+.modal-footer
+  display: flex
+  flex-shrink: 0
+  flex-wrap: wrap
+  align-items: center
+  justify-content: flex-end
+  padding: .75rem
+  border-top: var(--bs-border-width) solid var(--bs-border-color)
+  border-bottom-right-radius: calc(var(--bs-border-radius) - 1px)
+  border-bottom-left-radius: calc(var(--bs-border-radius) - 1px)
+
+/* ===========================================================================
+   App-specific custom rules
+   =========================================================================== */
 
 // Resize handle for the desktop sidebar. The hit area is a few pixels wider
 // than the visible line so it's easy to grab with a mouse.
@@ -131,18 +991,10 @@ body
     width: var(--bs-border-width)
     margin: 0
 
-// Bootstrap has min-vw-100 / min-vh-100 but no min-height: 0 utility, yet
-// flex children that should scroll (overflow-y: auto) need it to shrink below
-// their content height — otherwise a long thread blows the pane out and pushes
-// the composer off-screen (see the Agent chat tab in DashboardForm). Defining
-// it here keeps the Agent chat layout on Bootstrap's `min-h-0` convention.
-.min-h-0
-  min-height: 0
-
 // Markdown-rendered chat bubbles. marked emits vanilla HTML (p, ul, pre,
-// code, h1-h6, blockquote, table, a, hr) that Bootstrap utilities can't reach
-// inline, so it gets its own scoped rules here. All colors are theme-adaptive
-// CSS variables, never hardcoded light values.
+// code, h1-h6, blockquote, table, a, hr) that utilities can't reach inline, so
+// it gets its own scoped rules here. All colors are theme-adaptive CSS
+// variables, never hardcoded light values.
 .markdown
   white-space: normal
   // Reset anything the previous line of text or a bare link may have set.
@@ -223,10 +1075,10 @@ body
     font-weight: 600
 
 // Read-only SQL view (agent's execute_sql approval card). The highlighter emits
-// a handful of token classes; they're colored with adaptive Bootstrap CSS
-// variables so they hold in both light and dark themes — never hardcoded light
-// values. The user reads the exact query here before approving it, so
-// readability is the point.
+// a handful of token classes; they're colored with adaptive CSS variables so
+// they hold in both light and dark themes — never hardcoded light values. The
+// user reads the exact query here before approving it, so readability is the
+// point.
 .sql-highlight
   white-space: pre-wrap
   overflow-wrap: anywhere
@@ -247,3 +1099,8 @@ body
   .sql-com
     color: var(--bs-secondary-text-emphasis)
     font-style: italic
+
+// Sidebar section label ("DASHBOARDS"). Small, uppercase, muted.
+.sidebar-label
+  font-size: .75rem
+  letter-spacing: .05em
