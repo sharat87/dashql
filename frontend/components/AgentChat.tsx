@@ -386,18 +386,18 @@ function MessageBubble({ msg }: { msg: ChatMessage }) {
 		<div class="d-flex flex-column gap-1">
 			{msg.content && (
 				<div
-					class="bg-body-secondary rounded px-3 py-2 text-break"
+					class="bg-body-tertiary rounded px-3 py-2 text-break"
 					style={{ maxWidth: "85%" }}
 				>
 					<Markdown text={msg.content} />
+					{toolCalls.map((tc, i) => (
+						<div key={i} class="small text-body-secondary">
+							<i class="bi bi-wrench-adjustable me-1" />
+							{toolActivityLabel(tc.function.name, tc.function.arguments)}
+						</div>
+					))}
 				</div>
 			)}
-			{toolCalls.map((tc, i) => (
-				<div key={i} class="small text-body-secondary">
-					<i class="bi bi-wrench-adjustable me-1" />
-					{toolActivityLabel(tc.function.name, tc.function.arguments)}
-				</div>
-			))}
 		</div>
 	)
 }
