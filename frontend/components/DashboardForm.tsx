@@ -99,11 +99,15 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		if (!loading) firstFieldRef.current?.focus()
 	}, [loading])
 
-	// Grow/shrink the SQL editor once it (and its loaded value) is ready.
+	// Grow/shrink the SQL editor to fit its content: once the loaded value is
+	// ready, and again whenever the SQL changes — including when the agent
+	// rewrites it programmatically (setSql in sendChat), which the onInput
+	// handler never sees. The textarea lives in the always-visible left pane,
+	// so sqlRef.current is valid whenever !loading.
 	useEffect(() => {
 		const el = sqlRef.current
 		if (!loading && el) autoResize(el)
-	}, [loading])
+	}, [loading, sql])
 
 	// Load the available databases into the selector.
 	useEffect(() => {

@@ -376,7 +376,7 @@ function Results({
 								<th
 									scope="col"
 									key={`${c}-${i}`}
-									class={`position-sticky top-0 bg-body ${isNumericType(result.types[i]) ? "text-end" : undefined}`}
+									class={`position-sticky top-0 bg-body text-nowrap ${isNumericType(result.types[i]) ? "text-end" : ""}`}
 									style={{ zIndex: 2 }}
 								>
 									<button
