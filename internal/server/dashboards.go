@@ -525,6 +525,13 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 		writeRunErr(w, err)
 		return
 	}
+	// pgx requires the result set to be closed before the connection can be
+	// used again — a Commit on a busy connection would fail with "conn busy".
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		writeRunErr(w, err)
+		return
+	}
 	if err := bg.Commit(ctx); err != nil {
 		writeErr(w, err)
 		return
