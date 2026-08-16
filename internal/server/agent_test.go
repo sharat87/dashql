@@ -918,6 +918,44 @@ func TestPendingToolCall(t *testing.T) {
 	}
 }
 
+// TestPendingSQLQueries verifies pendingSQLQueries collects every unanswered
+// execute_sql across the transcript, in order, and drops answered ones and
+// other tool types. Pure — no DB needed.
+func TestPendingSQLQueries(t *testing.T) {
+	assistantWith := func(toolCalls ...ChatToolCall) ChatMessage {
+		return ChatMessage{Role: "assistant", Content: ptr(""), ToolCalls: toolCalls}
+	}
+	sqlCall := func(id, sql string) ChatToolCall {
+		return ChatToolCall{ID: id, Type: "function", Function: ChatFunction{Name: "execute_sql", Arguments: `{"sql":"` + sql + `"}`}}
+	}
+	setTitle := ChatToolCall{ID: "call_t", Type: "function", Function: ChatFunction{Name: "set_title", Arguments: `{"title":"X"}`}}
+
+	tr := []ChatMessage{
+		{Role: "user", Content: ptr("inspect")},
+		assistantWith(sqlCall("call_1", "SELECT 1"), sqlCall("call_2", "SELECT 2"), setTitle),
+	}
+	got := pendingSQLQueries(tr)
+	if len(got) != 2 || got[0].ToolCallID != "call_1" || got[1].ToolCallID != "call_2" {
+		t.Fatalf("expected [call_1 call_2], got %#v", got)
+	}
+	if got[0].SQL != "SELECT 1" || got[1].SQL != "SELECT 2" {
+		t.Fatalf("SQL not parsed: %#v", got)
+	}
+
+	// Once answered, a query drops out of the pending set.
+	tr = append(tr, ChatMessage{Role: "tool", ToolCallID: "call_1", Name: "execute_sql", Content: ptr("1 row")})
+	got = pendingSQLQueries(tr)
+	if len(got) != 1 || got[0].ToolCallID != "call_2" {
+		t.Fatalf("answered call_1 should drop out, got %#v", got)
+	}
+
+	// No pending queries → nil.
+	tr = append(tr, ChatMessage{Role: "tool", ToolCallID: "call_2", Name: "execute_sql", Content: ptr("2 rows")})
+	if got := pendingSQLQueries(tr); got != nil {
+		t.Fatalf("expected nil when nothing is pending, got %#v", got)
+	}
+}
+
 // TestExecuteAgentQuery verifies an approved query reads bounded rows back into
 // a compact model-facing transcript, that it runs read-only (writes fail), and
 // that bad SQL surfaces a clean error string. DB-backed; skips without DB_URL.

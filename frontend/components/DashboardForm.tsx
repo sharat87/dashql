@@ -83,12 +83,15 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
 	const [chatSending, setChatSending] = useState(false)
 	const [chatError, setChatError] = useState("")
-	// The agent's pending execute_sql awaiting user consent. When set, the
-	// turn is paused and the chat UI shows an approval card for this query;
-	// approving/denying resumes the turn via an `approval` verdict. Cleared
-	// when the turn resumes and the server keeps going.
-	const [pendingApproval, setPendingApproval] =
-		useState<AgentPendingQuery | null>(null)
+	// The agent's pending execute_sql awaiting user consent, as one approval
+	// list (several queries can be pending together). When non-empty the turn
+	// is paused and the chat UI shows an approval card per query; a single
+	// submit sends a verdict for each (checked → approve, unchecked → deny),
+	// resuming the turn via the `approvals` field. Cleared when the turn
+	// resumes and the server keeps going.
+	const [pendingApproval, setPendingApproval] = useState<
+		AgentPendingQuery[] | null
+	>(null)
 	// The id of the dashboard the agent is editing. In create mode this starts
 	// 0 and flips to the id the server creates on the agent's first persisted
 	// edit; in edit mode it's the route id. Used both to tell the server which
@@ -211,13 +214,13 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	// runAgentTurn drives the Agent chat, sending one transcript to the server
 	// (which owns the whole tool loop) and committing the returned form and
 	// transcript wholesale — no local tool mutation here. It is the single path
-	// for a fresh user message (approval undefined, messages staged by sendChat)
-	// and for resuming a paused turn from the approval card (approval set):
-	// both re-send this turn's transcript, so a verdict resolves the pending
-	// execute_sql in it and the loop keeps going.
+	// for a fresh user message (approvals undefined, messages staged by
+	// sendChat) and for resuming a paused turn from the approval list
+	// (approvals set): both re-send this turn's transcript, so the verdicts
+	// resolve the pending execute_sql in it and the loop keeps going.
 	async function runAgentTurn(
 		messages: ChatMessage[],
-		approval?: AgentApproval,
+		approvals?: AgentApproval[],
 	) {
 		if (chatSending) return
 		setChatError("")
@@ -227,7 +230,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 				messages,
 				form: { title, description, sql, params, databaseId },
 				dashboardId: agentDashboardId,
-				approval,
+				approvals,
 			})
 
 			// The dashboard the agent acted on — in create mode the server may
@@ -255,11 +258,13 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 				)
 			}
 
-			// A paused turn: park the pending query for the approval card and
-			// stop — the transcript needs the user's verdict before the loop
-			// can continue. Persist what exists so far, then wait.
-			if (res.awaitingApproval && res.pendingQuery) {
-				setPendingApproval(res.pendingQuery)
+			// A paused turn: park the pending query list for the approval card
+			// and stop — the transcript needs the user's verdicts before the
+			// loop can continue. Persist what exists so far, then wait.
+			if (res.awaitingApproval && res.pendingQueries) {
+				const queries =
+					res.pendingQueries.length > 0 ? res.pendingQueries : null
+				setPendingApproval(queries)
 				if (resolvedId) {
 					try {
 						await saveDashboardChat(String(resolvedId), res.messages)
@@ -309,28 +314,32 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		await runAgentTurn(transcript)
 	}
 
-	// approveQuery resumes the paused turn with an approval verdict; the server
-	// runs the pending query (read-only) and continues the loop from the parked
-	// transcript.
-	async function approveQuery() {
-		const p = pendingApproval
-		if (!p) return
-		await runAgentTurn(chatMessages, {
+	// submitApprovals resumes a paused turn with the user's verdicts for every
+	// pending query in the list: each checked query is approved (runs
+	// read-only), each unchecked one is denied. The server applies them all and
+	// continues the loop from the parked transcript.
+	async function submitApprovals(approvedIds: ReadonlySet<string>) {
+		const pending = pendingApproval
+		if (!pending || pending.length === 0) return
+		const approvals: AgentApproval[] = pending.map((p) => ({
 			toolCallId: p.toolCallId,
-			approved: true,
-		})
+			approved: approvedIds.has(p.toolCallId),
+			// No reason for the unchecked ones — the agent just reads "denied".
+		}))
+		await runAgentTurn(chatMessages, { approvals })
 	}
 
-	// denyQuery resumes the paused turn with a denial verdict plus the user's
-	// optional reason, which the agent reads as guidance for its next attempt.
-	async function denyQuery(reason: string) {
-		const p = pendingApproval
-		if (!p) return
-		await runAgentTurn(chatMessages, {
+	// denyAll resumes a paused turn denying every pending query. It carries the
+	// user's optional reason as guidance for the agent's next attempt.
+	async function denyAll(reason: string) {
+		const pending = pendingApproval
+		if (!pending || pending.length === 0) return
+		const approvals: AgentApproval[] = pending.map((p) => ({
 			toolCallId: p.toolCallId,
 			approved: false,
 			reason,
-		})
+		}))
+		await runAgentTurn(chatMessages, { approvals })
 	}
 
 	async function handleSave(e: Event) {
@@ -719,8 +728,8 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 							error={chatError}
 							onSend={sendChat}
 							pendingApproval={pendingApproval}
-							onApprove={approveQuery}
-							onDeny={denyQuery}
+							onSubmitApprovals={submitApprovals}
+							onDenyAll={denyAll}
 						/>
 					</div>
 				</div>

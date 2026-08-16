@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks"
+import { useEffect, useRef, useState } from "preact/hooks"
 import type { AgentPendingQuery, ChatMessage } from "../types"
 import { formatAndHighlightSql } from "./lib/sql"
 import { Markdown } from "./Markdown"
@@ -8,26 +8,28 @@ interface AgentChatProps {
 	sending: boolean
 	error: string
 	onSend: (text: string) => void
-	// A pending execute_sql awaiting the user's consent. When present the turn
-	// is paused: the SQL is shown and Approve/Deny let the user continue.
-	pendingApproval: AgentPendingQuery | null
-	onApprove: () => void
-	onDeny: (reason: string) => void
+	// Pending execute_sql awaiting the user's consent. When present the turn is
+	// paused: every query is shown as one list with a checkbox each, and a
+	// single submit (checked → approve, unchecked → deny) lets the user
+	// continue.
+	pendingApproval: AgentPendingQuery[] | null
+	onSubmitApprovals: (approvedIds: ReadonlySet<string>) => void
+	onDenyAll: (reason: string) => void
 }
 
 // Presentational chat UI for the Agent tab of the dashboard form: the message
 // thread on top and a pinned composer at the bottom. The transcript, the tool
 // loop, and the sending/error state all live in DashboardForm so they survive
-// tab switches; this component only renders what it's told. The pendingQuery
-// approval card is the one interactive element beyond the composer.
+// tab switches; this component only renders what it's told. The pendingApproval
+// approval list is the one interactive element beyond the composer.
 export function AgentChat({
 	messages,
 	sending,
 	error,
 	onSend,
 	pendingApproval,
-	onApprove,
-	onDeny,
+	onSubmitApprovals,
+	onDenyAll,
 }: AgentChatProps) {
 	const textareaRef = useRef<HTMLTextAreaElement>(null)
 	const threadRef = useRef<HTMLDivElement>(null)
@@ -39,7 +41,7 @@ export function AgentChat({
 	}, [])
 
 	// Keep the thread pinned to its latest message: on every new message (or
-	// the Thinking… indicator or an approval card), scroll to the bottom.
+	// the Thinking… indicator or an approval list), scroll to the bottom.
 	useEffect(() => {
 		const el = threadRef.current
 		if (el) el.scrollTop = el.scrollHeight
@@ -70,8 +72,7 @@ export function AgentChat({
 				{messages.length === 0 && !sending ? (
 					<p class="text-body-secondary small mb-0">
 						Ask me to write or tweak the SQL. I can see the schema of the
-						selected database, and I can inspect data with queries you approve
-						one at a time.
+						selected database, and I can inspect data with queries you approve.
 					</p>
 				) : (
 					messages.map((m, i) => <MessageBubble key={i} msg={m} />)
@@ -86,11 +87,11 @@ export function AgentChat({
 					</div>
 				)}
 				{pendingApproval && (
-					<ApprovalCard
-						query={pendingApproval}
+					<ApprovalList
+						queries={pendingApproval}
 						busy={sending}
-						onApprove={onApprove}
-						onDeny={onDeny}
+						onSubmitApprovals={onSubmitApprovals}
+						onDenyAll={onDenyAll}
 					/>
 				)}
 			</div>
@@ -99,7 +100,7 @@ export function AgentChat({
 				<div class="alert alert-danger py-2 small mb-0 mx-3">{error}</div>
 			)}
 
-			{/* Composer. Disabled while a query awaits approval so the transcript
+			{/* Composer. Disabled while queries await approval so the transcript
 					stays on a single branch until the user decides. */}
 			<div class="d-flex gap-2 p-3 border-top align-items-start">
 				<textarea
@@ -109,7 +110,7 @@ export function AgentChat({
 					disabled={!!pendingApproval}
 					placeholder={
 						pendingApproval
-							? "Waiting for your approval of the query above…"
+							? "Waiting for your approval of the queries above…"
 							: "Ask me to write or tweak the SQL…"
 					}
 					onKeyDown={(e) => {
@@ -168,96 +169,193 @@ function toolActivityLabel(name: string, argsJson: string): string {
 	}
 }
 
-// ApprovalCard is the inline consent prompt for a pending execute_sql: it shows
-// the exact query the agent wants to run and the two verdicts. Deny optionally
-// collects a short reason the agent reads as guidance.
-function ApprovalCard({
-	query,
+// ApprovalList is the inline consent prompt for the pending execute_sql batch.
+// It shows every query the agent wants to run with a checkbox each, so the user
+// checks the ones to allow and submits once. While a submit is in flight (busy)
+// the whole card flips to a working state — spinner + message — so it's obvious
+// something is happening, instead of a frozen disabled button.
+function ApprovalList({
+	queries,
 	busy,
-	onApprove,
-	onDeny,
+	onSubmitApprovals,
+	onDenyAll,
 }: {
-	query: AgentPendingQuery
+	queries: AgentPendingQuery[]
 	busy: boolean
-	onApprove: () => void
-	onDeny: (reason: string) => void
+	onSubmitApprovals: (approvedIds: ReadonlySet<string>) => void
+	onDenyAll: (reason: string) => void
 }) {
-	const [reason, setReason] = useState("")
+	// Which queries are checked for approval. Default - checked. Persisted so
+	// the working state (busy) can re-render the checked set while disabled.
+	const [checked, setChecked] = useState<Set<string>>(
+		() => new Set(queries.map((q) => q.toolCallId)),
+	)
 	const [denying, setDenying] = useState(false)
+	const [reason, setReason] = useState("")
 
-	function confirmDeny() {
-		onDeny(reason.trim())
+	const allChecked = queries.every((q) => checked.has(q.toolCallId))
+
+	function toggleAll(next: boolean) {
+		setChecked(
+			next ? new Set(queries.map((q) => q.toolCallId)) : new Set<string>(),
+		)
 	}
 
-	// Format + highlight once per query (pure over the SQL string).
-	const sqlHtml = useMemo(() => formatAndHighlightSql(query.sql), [query.sql])
+	function toggleOne(id: string) {
+		setChecked((prev) => {
+			const next = new Set(prev)
+			if (next.has(id)) {
+				next.delete(id)
+			} else {
+				next.add(id)
+			}
+			return next
+		})
+	}
 
-	// Deny button toggles into an inline reason input before committing.
+	function confirmSubmit() {
+		onSubmitApprovals(checked)
+	}
+
+	function confirmDenyAll() {
+		onDenyAll(reason.trim())
+	}
+
 	return (
 		<div class="border rounded px-3 py-2 bg-body-secondary">
-			<div class="d-flex align-items-center gap-2 small text-body-secondary mb-1">
-				<i class="bi bi-shield-lock" />
-				<span>I want to run this query — approve it?</span>
-			</div>
-			<pre
-				class="sql-highlight bg-body p-2 rounded mb-2 overflow-auto small"
-				style={{ whiteSpace: "pre-wrap" }}
-				dangerouslySetInnerHTML={{ __html: sqlHtml }}
-			/>
-			{!denying ? (
-				<div class="d-flex gap-2">
-					<button
-						type="button"
-						class="btn btn-sm btn-success"
-						disabled={busy}
-						onClick={onApprove}
-					>
-						<i class="bi bi-check-lg me-1" />
-						Approve &amp; run
-					</button>
-					<button
-						type="button"
-						class="btn btn-sm btn-outline-danger"
-						disabled={busy}
-						onClick={() => setDenying(true)}
-					>
-						<i class="bi bi-x-lg me-1" />
-						Deny
-					</button>
+			{/* Working state while a verdict is in flight: the old single-query
+					card just disabled the button with no feedback, so the user had no
+					idea anything was running. Now the whole card shows a spinner. */}
+			{busy ? (
+				<div class="d-flex align-items-center gap-2 text-body-secondary">
+					<span
+						class="spinner-border spinner-border-sm text-primary"
+						role="status"
+					/>
+					<span>
+						Running the approved query
+						{queries.length > 1 ? "s" : ""}…
+					</span>
 				</div>
 			) : (
-				<div class="vstack gap-2">
-					<input
-						class="form-control form-control-sm"
-						placeholder="Optional reason (tells the agent what's not allowed)…"
-						value={reason}
-						onChange={(e) => setReason((e.target as HTMLInputElement).value)}
-						onKeyDown={(e) => {
-							if (e.key === "Enter") {
-								e.preventDefault()
-								confirmDeny()
-							}
-						}}
-					/>
-					<div class="d-flex gap-2">
-						<button
-							type="button"
-							class="btn btn-sm btn-danger"
-							disabled={busy}
-							onClick={confirmDeny}
-						>
-							Deny &amp; tell agent
-						</button>
-						<button
-							type="button"
-							class="btn btn-sm btn-outline-secondary"
-							disabled={busy}
-							onClick={() => setDenying(false)}
-						>
-							Cancel
-						</button>
+				<>
+					<div class="d-flex align-items-center gap-2 small text-body-secondary mb-1">
+						<i class="bi bi-shield-lock" />
+						<span>
+							I want to run these query{queries.length > 1 ? "ies" : ""} — check
+							the ones to approve:
+						</span>
 					</div>
-				</div>
+
+					<div class="vstack gap-2 mb-2">
+						<label
+							class="form-check d-flex align-items-center gap-2 mb-0"
+							style={{ cursor: "pointer" }}
+						>
+							<input
+								type="checkbox"
+								class="form-check-input mt-0"
+								checked={allChecked}
+								disabled={busy}
+								onChange={(e) =>
+									toggleAll((e.target as HTMLInputElement).checked)
+								}
+							/>
+							<span class="small fw-semibold text-body-secondary">
+								All {queries.length}
+							</span>
+						</label>
+						{queries.map((q) => (
+							<div key={q.toolCallId} class="border rounded px-2 py-1 bg-body">
+								<label
+									class="form-check d-flex align-items-start gap-2 mb-1"
+									style={{ cursor: "pointer" }}
+								>
+									<input
+										type="checkbox"
+										class="form-check-input mt-1"
+										checked={checked.has(q.toolCallId)}
+										disabled={busy}
+										onChange={() => toggleOne(q.toolCallId)}
+									/>
+									<span class="small text-body-secondary">
+										{queries.length > 1
+											? `Query ${queries.indexOf(q) + 1}`
+											: "Query"}
+									</span>
+								</label>
+								<pre
+									class="sql-highlight bg-body-secondary p-2 rounded mb-0 overflow-auto small"
+									style={{
+										whiteSpace: "pre-wrap",
+										marginLeft: "1.5em",
+									}}
+									dangerouslySetInnerHTML={{
+										__html: formatAndHighlightSql(q.sql),
+									}}
+								/>
+							</div>
+						))}
+					</div>
+
+					{!denying ? (
+						<div class="d-flex flex-wrap gap-2">
+							<button
+								type="button"
+								class="btn btn-sm btn-success"
+								disabled={busy || checked.size === 0}
+								onClick={confirmSubmit}
+							>
+								<i class="bi bi-check-lg me-1" />
+								Approve &amp; run {checked.size > 0 ? `(${checked.size})` : ""}
+							</button>
+							<button
+								type="button"
+								class="btn btn-sm btn-outline-danger"
+								disabled={busy}
+								onClick={() => setDenying(true)}
+							>
+								<i class="bi bi-x-lg me-1" />
+								Deny all
+							</button>
+						</div>
+					) : (
+						<div class="vstack gap-2">
+							<input
+								class="form-control form-control-sm"
+								placeholder="Optional reason (tells the agent what's not allowed)…"
+								value={reason}
+								onChange={(e) =>
+									setReason((e.target as HTMLInputElement).value)
+								}
+								onKeyDown={(e) => {
+									if (e.key === "Enter") {
+										e.preventDefault()
+										confirmDenyAll()
+									}
+								}}
+							/>
+							<div class="d-flex gap-2">
+								<button
+									type="button"
+									class="btn btn-sm btn-danger"
+									disabled={busy}
+									onClick={confirmDenyAll}
+								>
+									Deny all &amp; tell agent
+								</button>
+								<button
+									type="button"
+									class="btn btn-sm btn-outline-secondary"
+									disabled={busy}
+									onClick={() => setDenying(false)}
+								>
+									Cancel
+								</button>
+							</div>
+						</div>
+					)}
+				</>
 			)}
 		</div>
 	)

@@ -199,10 +199,11 @@ export interface AgentChatForm {
 // brand-new one. When databaseId is "" we send 0 — an empty database is not
 // valid here, and 0 is the backend's sentinel for "no database".
 // AgentChatResult carries the outcome of one agentChat request. When the server
-// pauses for user consent on an execute_sql (the agent wants to read data but
-// approval is required first), awaitingApproval is true and pendingQuery names
-// the exact query awaiting the verdict; the client shows an approval card and
-// resumes with an `approval` verdict on a follow-up request.
+// pauses for user consent on one or more execute_sql (the agent wants to read
+// data but approval is required first), awaitingApproval is true and
+// pendingQueries lists every query awaiting a verdict; the client shows one
+// approval list and resumes with a verdict per query via `approvals` on a
+// follow-up request.
 export interface AgentChatResult {
 	messages: ChatMessage[]
 	form: AgentChatForm
@@ -213,17 +214,17 @@ export interface AgentChatResult {
 	// stopped is true when the turn ended because the model stopped calling
 	// tools; false means the server hit its tool-call cap.
 	stopped: boolean
-	// awaitingApproval is true when the turn paused on an execute_sql that needs
-	// the user's consent before it runs. pendingQuery describes that query.
+	// awaitingApproval is true when the turn paused on execute_sql that need
+	// the user's consent before they run. pendingQueries lists those queries.
 	awaitingApproval?: boolean
-	pendingQuery?: AgentPendingQuery
+	pendingQueries?: AgentPendingQuery[]
 }
 
 export async function agentChat(body: {
 	messages: ChatMessage[]
 	form: AgentChatForm
 	dashboardId: number
-	approval?: AgentApproval
+	approvals?: AgentApproval[]
 }): Promise<AgentChatResult> {
 	return request<AgentChatResult>("/api/agent/chat", {
 		method: "POST",
@@ -237,7 +238,7 @@ export async function agentChat(body: {
 				databaseId: body.form.databaseId === "" ? 0 : body.form.databaseId,
 			},
 			dashboardId: body.dashboardId,
-			approval: body.approval,
+			approvals: body.approvals,
 		},
 	})
 }

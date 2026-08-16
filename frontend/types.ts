@@ -127,18 +127,21 @@ export type ChatMessage =
 	  }
 	| { role: "tool"; tool_call_id: string; name?: string; content: string }
 
-// AgentPendingQuery is an execute_sql the agent wants to run that is waiting on
-// the user's approval. The SQL is the exact query; the client answers it with an
-// AgentApproval on the next request.
+// AgentPendingQuery is one execute_sql the agent wants to run that is waiting on
+// the user's approval. The SQL is the exact query; the client renders each as a
+// checkbox in a single approval list and answers them all with
+// AgentApproval[] on the next request. The server pauses a turn and hands back
+// every pending query together, so the user reviews and approves them at once.
 export interface AgentPendingQuery {
 	toolCallId: string
 	sql: string
 }
 
-// AgentApproval is a user's verdict on a pending execute_sql (mirrors
+// AgentApproval is a user's verdict on one pending execute_sql (mirrors
 // internal/server agentApproval). Approved runs the query server-side
 // (read-only); denied records a denial the agent can read, with the user's
-// optional reason.
+// optional reason. The client sends a verdict for EVERY query it was asked
+// about — checked ones approved, the rest denied.
 export interface AgentApproval {
 	toolCallId: string
 	approved: boolean

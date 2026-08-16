@@ -127,31 +127,34 @@ type agentForm struct {
 // agent is editing: 0 means the dashboard does not exist yet and is created on
 // the agent's first persisted edit (see agentChat).
 //
-// Approval, when present, resolves an execute_sql the agent issued on a prior
-// request that the server paused for user consent. It is the ONLY way an
-// execute_sql ever runs — the transcript the client re-sends still ends in the
-// assistant's unanswered tool call, and this field supplies the user's verdict
-// (see resolveApproval). No autonomous execution path exists.
+// Approvals, when present, resolve one or more execute_sql the agent issued on
+// a prior request that the server paused for user consent. It is the ONLY way
+// an execute_sql ever runs — the transcript the client re-sends still ends with
+// the assistant's unanswered tool calls, and this field supplies the user's
+// verdict for each (see resolveApprovals). The client sends a verdict for every
+// query it was asked about, approving the checked ones and denying the rest, so
+// no pending query is left unresolved. No autonomous execution path exists.
 type agentChatRequest struct {
-	Messages    []ChatMessage  `json:"messages"`
-	Form        *agentForm     `json:"form"`
-	DashboardID int64          `json:"dashboardId"`
-	Approval    *agentApproval `json:"approval,omitempty"`
+	Messages    []ChatMessage   `json:"messages"`
+	Form        *agentForm      `json:"form"`
+	DashboardID int64           `json:"dashboardId"`
+	Approvals   []agentApproval `json:"approvals,omitempty"`
 }
 
-// agentApproval is a user's verdict on a single pending execute_sql, attached
-// to the request that resumes the paused turn. Approved runs the query and the
-// server appends real rows as the tool result; denied appends a denial message
-// (with the user's optional reason) telling the agent not to proceed.
+// agentApproval is a user's verdict on one pending execute_sql, attached to the
+// request that resumes a paused turn. Approved runs the query and the server
+// appends real rows as the tool result; denied appends a denial message (with
+// the user's optional reason) telling the agent not to proceed.
 type agentApproval struct {
 	ToolCallID string `json:"toolCallId"`
 	Approved   bool   `json:"approved"`
 	Reason     string `json:"reason,omitempty"`
 }
 
-// agentPendingQuery describes an execute_sql the agent wants to run that is
-// waiting on the user's approval control. The client renders it as an inline
-// approval card and answers via the `approval` field on a follow-up request.
+// agentPendingQuery describes one execute_sql the agent wants to run that is
+// waiting on the user's approval control. The client renders all pending
+// queries it's sent as an approval list and answers each via the `approvals`
+// field on a follow-up request.
 type agentPendingQuery struct {
 	ToolCallID string `json:"toolCallId"`
 	SQL        string `json:"sql"`
@@ -193,7 +196,9 @@ func systemPrompt() string {
 	b.WriteString("that aren't in the schema.\n")
 	b.WriteString("- You may run read-only SELECT queries against the database (execute_sql) to inspect the shape of the data — ")
 	b.WriteString("column vocabulary, date formats, sample rows, join-key formats. Keep them minimal and small-result, and always ")
-	b.WriteString("LIMIT them. Every execute_sql must be approved by the user before it runs. If the user denies a query, ")
+	b.WriteString("LIMIT them. Every execute_sql must be approved by the user before it runs. If you need several inspections, ")
+	b.WriteString("issue all the execute_sql calls you need in a single assistant message — they are presented to the user as one ")
+	b.WriteString("approval list they can check and submit at once. If the user denies a query, ")
 	b.WriteString("they may include a reason; adjust your next attempt accordingly and do not repeatedly retry the same query.\n")
 
 	return b.String()
@@ -823,25 +828,27 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 	transcript := req.Messages
 	stopped := false
 
-	// A resume request carries an Approval verdict for a pending execute_sql
-	// whose assistant tool call sits unresolved at the tail of the transcript.
-	// Resolve it here — the ONLY place an execute_sql is ever executed — before
-	// the loop runs more LLM turns.
-	if req.Approval != nil {
-		resolved, pending := s.resolveApproval(r.Context(), uid, dash, &transcript, req.Approval)
-		if !resolved {
-			http.Error(w, jsonError(fmt.Errorf("approval %q does not match a pending query", req.Approval.ToolCallID)), http.StatusBadRequest)
+	// A resume request carries Approval verdicts for the pending execute_sql
+	// queries whose assistant tool calls sit unresolved at the tail of the
+	// transcript. Resolve them here — the ONLY place an execute_sql is ever
+	// executed — before the loop runs more LLM turns. Every query the user was
+	// asked about must be covered: checked ones run, unchecked ones record a
+	// denial.
+	if len(req.Approvals) > 0 {
+		stillPending, err := s.resolveApprovals(r.Context(), uid, dash, &transcript, req.Approvals)
+		if err != nil {
+			http.Error(w, jsonError(err), http.StatusBadRequest)
 			return
 		}
-		if pending {
-			// The resumed transcript somehow needs a second approval; hand it back.
+		if stillPending {
+			// The resumed transcript somehow needs more approvals; hand them back.
 			writeJSON(w, http.StatusOK, map[string]any{
 				"messages":         transcript,
 				"form":             dashboardToAgentForm(dash),
 				"dashboardId":      dash.ID,
 				"stopped":          false,
 				"awaitingApproval": true,
-				"pendingQuery":     approvalPending(transcript),
+				"pendingQueries":   pendingSQLQueries(transcript),
 			})
 			return
 		}
@@ -864,29 +871,17 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 			stopped = true
 			break
 		}
+		// execute_sql is never run autonomously. Collect every execute_sql in
+		// this message, execute the non-SQL calls as usual, then pause once for
+		// ALL of the pending queries together — so the user sees one approval
+		// list instead of a separate prompt per query.
+		sqlCalls := []ChatToolCall{}
 		for _, call := range calls {
-			// execute_sql is never run autonomously: if the agent issued one
-			// with no answering tool message yet, pause the whole turn and ask
-			// the user for consent. The client renders an approval card and
-			// resumes with an `approval` verdict on a follow-up request.
-			if call.Function.Name == toolExecuteSQL && pendingToolCall(transcript, call.ID) != nil {
-				var sql string
-				if args := map[string]any{}; json.Unmarshal([]byte(call.Function.Arguments), &args) == nil {
-					if v, ok := args["sql"].(string); ok {
-						sql = v
-					}
-				}
-				writeJSON(w, http.StatusOK, map[string]any{
-					"messages":         transcript,
-					"form":             dashboardToAgentForm(dash),
-					"dashboardId":      dash.ID,
-					"stopped":          false,
-					"awaitingApproval": true,
-					"pendingQuery":     agentPendingQuery{ToolCallID: call.ID, SQL: sql},
-				})
-				return
+			if call.Function.Name == toolExecuteSQL &&
+				pendingToolCall(transcript, call.ID) != nil {
+				sqlCalls = append(sqlCalls, call)
+				continue
 			}
-
 			result, changed := s.executeTool(r.Context(), uid, dash, call)
 			// A successful tool call mutates the dashboard; persist it so the
 			// edit IS the save. On the first persisted edit in create mode the
@@ -909,6 +904,20 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 				Content:    &result,
 			})
 		}
+		if len(sqlCalls) > 0 {
+			// Pause: collect the current pending query set (all questions the
+			// user still owes a verdict on) and hand it to the client as one
+			// approval list. The client resumes with a verdict for each.
+			writeJSON(w, http.StatusOK, map[string]any{
+				"messages":         transcript,
+				"form":             dashboardToAgentForm(dash),
+				"dashboardId":      dash.ID,
+				"stopped":          false,
+				"awaitingApproval": true,
+				"pendingQueries":   pendingSQLQueries(transcript),
+			})
+			return
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -919,81 +928,77 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// resolveApproval applies a user's verdict to the pending execute_sql named by
-// the approval: it locates the unanswered assistant tool call, runs the query
-// (approved) or records a denial (denied), and appends the tool-role result
-// message — the shape the model consumes — to *transcript (the caller's slice
-// is grown by reference). It returns whether the approval matched a genuine
-// pending query, and whether that resolution left yet another unresolved
-// execute_sql behind (multiple back-to-back approvals on one request).
-func (s *Server) resolveApproval(ctx context.Context, userID int64, dash *Dashboard, transcript *[]ChatMessage, ap *agentApproval) (matched, stillPending bool) {
-	call := pendingToolCall(*transcript, ap.ToolCallID)
-	if call == nil {
-		return false, false
-	}
-	var sql string
-	if args := map[string]any{}; json.Unmarshal([]byte(call.Function.Arguments), &args) == nil {
-		sql, _ = args["sql"].(string)
-	}
-
-	var content string
-	if ap.Approved {
-		dbID := int64(0)
-		if dash.DatabaseID != nil {
-			dbID = *dash.DatabaseID
+// resolveApprovals applies the user's verdicts to the pending execute_sql
+// queries named by the approvals: for each it locates the unanswered assistant
+// tool call, runs the query (approved) or records a denial (denied), and appends
+// the tool-role result message — the shape the model consumes — to *transcript
+// (the caller's slice is grown by reference). It returns whether any pending
+// execute_sql still lies unresolved after all verdicts are applied, and an
+// error if any verdict does not match a genuine pending query (the client must
+// always send a verdict for every query it was asked about).
+func (s *Server) resolveApprovals(ctx context.Context, userID int64, dash *Dashboard, transcript *[]ChatMessage, approvals []agentApproval) (stillPending bool, err error) {
+	for _, ap := range approvals {
+		call := pendingToolCall(*transcript, ap.ToolCallID)
+		if call == nil {
+			return false, fmt.Errorf("approval %q does not match a pending query", ap.ToolCallID)
 		}
-		if dbID <= 0 {
-			content = "error: no database selected; cannot run the query"
-		} else {
-			content = s.executeAgentQuery(ctx, userID, dbID, sql)
+		var sql string
+		if args := map[string]any{}; json.Unmarshal([]byte(call.Function.Arguments), &args) == nil {
+			sql, _ = args["sql"].(string)
 		}
-	} else {
-		content = "denied: " + ap.Reason
-	}
 
-	*transcript = append(*transcript, ChatMessage{
-		Role:       "tool",
-		ToolCallID: call.ID,
-		Name:       call.Function.Name,
-		Content:    &content,
-	})
-
-	// Detect a further unanswered execute_sql still lying unresolved (the model
-	// can only issue one tool that needs consent; if one lingers it's abnormal,
-	// so surface it rather than looping).
-	for _, m := range *transcript {
-		if m.Role == "assistant" {
-			for _, c := range m.ToolCalls {
-				if c.Function.Name == toolExecuteSQL && pendingToolCall(*transcript, c.ID) != nil {
-					return true, true
-				}
+		var content string
+		if ap.Approved {
+			dbID := int64(0)
+			if dash.DatabaseID != nil {
+				dbID = *dash.DatabaseID
 			}
+			if dbID <= 0 {
+				content = "error: no database selected; cannot run the query"
+			} else {
+				content = s.executeAgentQuery(ctx, userID, dbID, sql)
+			}
+		} else {
+			content = "denied: " + ap.Reason
 		}
+
+		*transcript = append(*transcript, ChatMessage{
+			Role:       "tool",
+			ToolCallID: call.ID,
+			Name:       call.Function.Name,
+			Content:    &content,
+		})
 	}
-	return true, false
+
+	// Any execute_sql still lying unanswered is abnormal (the client should
+	// have sent a verdict for every query it was asked about); surface it
+	// rather than looping silently.
+	return pendingSQLQueries(*transcript) != nil, nil
 }
 
-// approvalPending returns the first currently-unanswered execute_sql as an
-// agentPendingQuery, or nil if none is pending. Used to report a pending query
-// back on a pause response.
-func approvalPending(messages []ChatMessage) *agentPendingQuery {
+// pendingSQLQueries returns every currently-unanswered execute_sql as an
+// agentPendingQuery, in transcript order, or nil if none is pending. Used to
+// report the full approval list back on a pause response.
+func pendingSQLQueries(messages []ChatMessage) []agentPendingQuery {
+	var out []agentPendingQuery
 	for _, m := range messages {
 		if m.Role != "assistant" {
 			continue
 		}
 		for _, c := range m.ToolCalls {
-			if c.Function.Name == toolExecuteSQL {
-				if p := pendingToolCall(messages, c.ID); p != nil {
-					var sql string
-					if args := map[string]any{}; json.Unmarshal([]byte(p.Function.Arguments), &args) == nil {
-						sql, _ = args["sql"].(string)
-					}
-					return &agentPendingQuery{ToolCallID: p.ID, SQL: sql}
+			if c.Function.Name != toolExecuteSQL {
+				continue
+			}
+			if p := pendingToolCall(messages, c.ID); p != nil {
+				var sql string
+				if args := map[string]any{}; json.Unmarshal([]byte(p.Function.Arguments), &args) == nil {
+					sql, _ = args["sql"].(string)
 				}
+				out = append(out, agentPendingQuery{ToolCallID: p.ID, SQL: sql})
 			}
 		}
 	}
-	return nil
+	return out
 }
 
 // --- GET/PUT /api/dashboards/{id}/chat --------------------------------------
