@@ -197,7 +197,7 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 				</form>
 			)}
 
-			<div class="flex-fill overflow-auto pt-3" style={{ minHeight: 0 }}>
+			<div class="flex-fill overflow-hidden pt-3" style={{ minHeight: 0 }}>
 				{error ? (
 					<div class="alert alert-danger py-2 m-3">{error}</div>
 				) : (
@@ -367,18 +367,17 @@ function Results({
 	const frac = decimalsPerColumn(result)
 
 	return (
-		<div>
-			<div class="table-responsive">
+		<div class="d-flex flex-column h-100 overflow-hidden">
+			<div class="table-responsive min-h-0" style={{ overflowY: "auto" }}>
 				<table class="table table-sm table-striped table-hover">
 					<thead>
-						<tr class="border-top">
+						<tr>
 							{result.columns.map((c, i) => (
 								<th
 									scope="col"
 									key={`${c}-${i}`}
-									class={
-										isNumericType(result.types[i]) ? "text-end" : undefined
-									}
+									class={`position-sticky top-0 bg-body ${isNumericType(result.types[i]) ? "text-end" : undefined}`}
+									style={{ zIndex: 2 }}
 								>
 									<button
 										type="button"
