@@ -24,6 +24,7 @@ import { paramsFromSQL } from "./lib/params"
 import { titleSlug } from "./lib/slug"
 import { submitSqlForm } from "./lib/sqlShortcut"
 import { PreviewDashboard } from "./PreviewDashboard"
+import { Tabs } from "./Tabs"
 
 // Dashboard detail route: /d/{id}/{title-slug} (id is the key; the
 // slug is presentational).
@@ -141,16 +142,9 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	const [agentDashboardId, setAgentDashboardId] = useState<number>(
 		mode === "edit" && editId ? Number(editId) : 0,
 	)
-	// Which tab of the right-hand pane is showing. Both tab bodies stay mounted
-	// and are toggled with d-none so scroll position and composer text survive
-	// switching.
+	// Which tab of the right-hand pane is showing. Controlled — the "Fix it"
+	// button switches to the Agent tab programmatically; see handleFixIt.
 	const [activeTab, setActiveTab] = useState<"agent" | "schema">("agent")
-	// Which tab of the left-hand pane is showing — same toggle pattern: both
-	// bodies stay mounted (d-none to switch) so the form's scroll and the
-	// preview's run state survive tab switches.
-	const [activeLeftTab, setActiveLeftTab] = useState<"details" | "preview">(
-		"details",
-	)
 
 	// The first focusable input once the form is ready (not while loading).
 	const firstFieldRef = useRef<HTMLInputElement>(null)
@@ -499,330 +493,326 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	return (
 		<div class="h-100 overflow-auto">
 			<div class="query-form-split">
-				{/* Left: the dashboard form plus a live preview of the current
-					(unsaved) SQL, as two tabs — same pattern as the right-hand
-					pane. Both tab bodies stay mounted (d-none to switch) so the
-					form's scroll and the preview's run state survive switching. */}
+				{/* Left pane: the dashboard form plus a live preview of the
+					current (unsaved) SQL, as two tabs. */}
 				<div class="query-form-pane d-flex flex-column">
-					<nav
-						class="nav nav-tabs flex-shrink-0 pt-1 px-1 gap-1"
-						aria-label="Form tabs"
-					>
-						<button
-							type="button"
-							class={`nav-link${activeLeftTab === "details" ? " active" : ""}`}
-							onClick={() => setActiveLeftTab("details")}
-						>
-							Dashboard Details
-						</button>
-						<button
-							type="button"
-							class={`nav-link${activeLeftTab === "preview" ? " active" : ""}`}
-							onClick={() => setActiveLeftTab("preview")}
-						>
-							Preview
-						</button>
-					</nav>
-
-					<div
-						class={`container py-4 flex-grow-1 min-h-0${activeLeftTab === "details" ? "" : " d-none"}`}
-					>
-						<h1 class="h3 mb-4">
-							{mode === "create" ? "New dashboard" : "Edit dashboard"}
-						</h1>
-
-						<form onSubmit={handleSave} class="vstack gap-4">
-							{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
-
-							{mode === "create" &&
-								databases.length === 0 &&
-								databasesLoaded && (
-									<div class="alert alert-warning py-2 mb-0 small">
-										No databases configured yet.{" "}
-										<a href="/databases/new" class="alert-link">
-											Add a database
-										</a>{" "}
-										first — every dashboard runs against one.
-									</div>
-								)}
-
-							<div>
-								<label class="form-label" for="dashboard-title">
-									Title
-								</label>
-								<input
-									id="dashboard-title"
-									type="text"
-									ref={firstFieldRef}
-									class="form-control"
-									value={title}
-									required
-									placeholder="e.g. Errors by level"
-									onInput={(e) =>
-										setTitle((e.target as HTMLInputElement).value)
-									}
-								/>
-							</div>
-
-							<div>
-								<label class="form-label" for="dashboard-description">
-									Description
-								</label>
-								<textarea
-									id="dashboard-description"
-									class="form-control"
-									rows={2}
-									value={description}
-									placeholder="What does this dashboard show? (optional)"
-									onInput={(e) =>
-										setDescription((e.target as HTMLTextAreaElement).value)
-									}
-								/>
-							</div>
-
-							<div>
-								<label class="form-label" for="dashboard-database">
-									Database
-								</label>
-								<select
-									id="dashboard-database"
-									class={`form-select${databaseTouched && databaseId === "" ? " is-invalid" : ""}`}
-									value={databaseId}
-									required
-									onChange={(e) => {
-										setDatabaseId(Number((e.target as HTMLSelectElement).value))
-										setDatabaseTouched(true)
-									}}
-								>
-									<option value="" disabled>
-										{databases.length === 0 && !databasesLoaded
-											? "Loading databases…"
-											: "Choose a database…"}
-									</option>
-									{databases.map((d) => (
-										<option key={d.id} value={d.id}>
-											{d.title}
-										</option>
-									))}
-								</select>
-								<div class="form-text">
-									The Postgres connection this dashboard runs against.
-								</div>
-							</div>
-
-							<div>
-								<label class="form-label" for="dashboard-sql">
-									SQL
-								</label>
-								<textarea
-									id="dashboard-sql"
-									ref={sqlRef}
-									class="form-control font-monospace"
-									rows={3}
-									value={sql}
-									required
-									spellcheck={false}
-									placeholder="SELECT level, count(*) FROM logs GROUP BY level"
-									onInput={(e) => {
-										const el = e.target as HTMLTextAreaElement
-										const sql = el.value
-										setSql(sql)
-										setParams(paramsFromSQL(sql))
-										autoResize(el)
-									}}
-									onKeyDown={(e) => submitSqlForm(e)}
-								/>
-								<div class="form-text">
-									SELECT … — write your query with $param placeholders.
-								</div>
-							</div>
-
-							<section class="vstack gap-2">
-								<header class="d-flex align-items-center">
-									<span class="col-form-label pt-0 mb-0">Parameters</span>
-								</header>
-
-								{params.length === 0 ? (
-									<p class="text-body-secondary small mb-0">
-										No parameters yet. Write a <code>$placeholder</code> in your
-										SQL to declare one.
-									</p>
-								) : (
-									<p class="text-body-secondary small mb-0">
-										Derived from the <code>$placeholders</code> in your SQL —
-										one per placeholder, nothing to set.
-									</p>
-								)}
-
-								<div class="d-flex flex-wrap gap-2">
-									{params.map((p) => (
-										<span
-											key={p.name}
-											class="border rounded px-2 py-1 d-inline-flex align-items-center gap-2"
-										>
-											<span class="font-monospace small fw-semibold">
-												${p.name}
-											</span>
-											{p.type && (
-												<span class="text-body-secondary small">{p.type}</span>
-											)}
-										</span>
-									))}
-								</div>
-							</section>
-
-							{verifyOutcome && (
-								<div class="alert alert-danger py-2 mb-0 d-flex flex-wrap gap-2 align-items-center">
-									<span class="flex-grow-1">
-										<i class="bi bi-x-circle me-1" />
-										{verifyOutcome}
-									</span>
-									<button
-										type="button"
-										class="btn btn-sm btn-outline-danger text-nowrap"
-										onClick={() => void handleFixIt()}
-									>
-										<i class="bi bi-wrench-adjustable me-1" />
-										Fix it
-									</button>
-								</div>
-							)}
-
-							<div class="d-flex flex-wrap gap-2 align-items-center">
-								<button type="submit" class="btn btn-primary" disabled={saving}>
-									{saving ? "Saving…" : "Save"}
-								</button>
-								<a
-									class="btn btn-outline-secondary"
-									href={
-										mode === "edit" && editId
-											? detailRoute(Number(editId), title)
-											: "/"
-									}
-								>
-									Cancel
-								</a>
-								{mode === "edit" && editId && (
+					<Tabs
+						label="Form tabs"
+						tabs={[
+							{
+								key: "details",
+								label: "Dashboard Details",
+								bodyClass: "container py-4",
+								children: (
 									<>
-										<span class="flex-grow-1" />
-										<button
-											type="button"
-											class="btn btn-outline-danger"
-											disabled={deleting}
-											onClick={() => void handleDelete()}
-										>
-											<i class="bi bi-trash3 me-1" />
-											{deleting ? "Deleting…" : "Delete"}
-										</button>
-									</>
-								)}
-							</div>
-						</form>
-					</div>
+										<h1 class="h3 mb-4">
+											{mode === "create" ? "New dashboard" : "Edit dashboard"}
+										</h1>
 
-					<div
-						class={`d-flex flex-column flex-grow-1 min-h-0${activeLeftTab === "preview" ? "" : " d-none"}`}
-					>
-						<PreviewDashboard
-							databaseId={databaseId}
-							sql={sql}
-							params={params}
-						/>
-					</div>
+										<form onSubmit={handleSave} class="vstack gap-4">
+											{error && (
+												<div class="alert alert-danger py-2 mb-0">{error}</div>
+											)}
+
+											{mode === "create" &&
+												databases.length === 0 &&
+												databasesLoaded && (
+													<div class="alert alert-warning py-2 mb-0 small">
+														No databases configured yet.{" "}
+														<a href="/databases/new" class="alert-link">
+															Add a database
+														</a>{" "}
+														first — every dashboard runs against one.
+													</div>
+												)}
+
+											<div>
+												<label class="form-label" for="dashboard-title">
+													Title
+												</label>
+												<input
+													id="dashboard-title"
+													type="text"
+													ref={firstFieldRef}
+													class="form-control"
+													value={title}
+													required
+													placeholder="e.g. Errors by level"
+													onInput={(e) =>
+														setTitle((e.target as HTMLInputElement).value)
+													}
+												/>
+											</div>
+
+											<div>
+												<label class="form-label" for="dashboard-description">
+													Description
+												</label>
+												<textarea
+													id="dashboard-description"
+													class="form-control"
+													rows={2}
+													value={description}
+													placeholder="What does this dashboard show? (optional)"
+													onInput={(e) =>
+														setDescription(
+															(e.target as HTMLTextAreaElement).value,
+														)
+													}
+												/>
+											</div>
+
+											<div>
+												<label class="form-label" for="dashboard-database">
+													Database
+												</label>
+												<select
+													id="dashboard-database"
+													class={`form-select${databaseTouched && databaseId === "" ? " is-invalid" : ""}`}
+													value={databaseId}
+													required
+													onChange={(e) => {
+														setDatabaseId(
+															Number((e.target as HTMLSelectElement).value),
+														)
+														setDatabaseTouched(true)
+													}}
+												>
+													<option value="" disabled>
+														{databases.length === 0 && !databasesLoaded
+															? "Loading databases…"
+															: "Choose a database…"}
+													</option>
+													{databases.map((d) => (
+														<option key={d.id} value={d.id}>
+															{d.title}
+														</option>
+													))}
+												</select>
+												<div class="form-text">
+													The Postgres connection this dashboard runs against.
+												</div>
+											</div>
+
+											<div>
+												<label class="form-label" for="dashboard-sql">
+													SQL
+												</label>
+												<textarea
+													id="dashboard-sql"
+													ref={sqlRef}
+													class="form-control font-monospace"
+													rows={3}
+													value={sql}
+													required
+													spellcheck={false}
+													placeholder="SELECT level, count(*) FROM logs GROUP BY level"
+													onInput={(e) => {
+														const el = e.target as HTMLTextAreaElement
+														const sql = el.value
+														setSql(sql)
+														setParams(paramsFromSQL(sql))
+														autoResize(el)
+													}}
+													onKeyDown={(e) => submitSqlForm(e)}
+												/>
+												<div class="form-text">
+													SELECT … — write your query with $param placeholders.
+												</div>
+											</div>
+
+											<section class="vstack gap-2">
+												<header class="d-flex align-items-center">
+													<span class="col-form-label pt-0 mb-0">
+														Parameters
+													</span>
+												</header>
+
+												{params.length === 0 ? (
+													<p class="text-body-secondary small mb-0">
+														No parameters yet. Write a <code>$placeholder</code>{" "}
+														in your SQL to declare one.
+													</p>
+												) : (
+													<p class="text-body-secondary small mb-0">
+														Derived from the <code>$placeholders</code> in your
+														SQL — one per placeholder, nothing to set.
+													</p>
+												)}
+
+												<div class="d-flex flex-wrap gap-2">
+													{params.map((p) => (
+														<span
+															key={p.name}
+															class="border rounded px-2 py-1 d-inline-flex align-items-center gap-2"
+														>
+															<span class="font-monospace small fw-semibold">
+																${p.name}
+															</span>
+															{p.type && (
+																<span class="text-body-secondary small">
+																	{p.type}
+																</span>
+															)}
+														</span>
+													))}
+												</div>
+											</section>
+
+											{verifyOutcome && (
+												<div class="alert alert-danger py-2 mb-0 d-flex flex-wrap gap-2 align-items-center">
+													<span class="flex-grow-1">
+														<i class="bi bi-x-circle me-1" />
+														{verifyOutcome}
+													</span>
+													<button
+														type="button"
+														class="btn btn-sm btn-outline-danger text-nowrap"
+														onClick={() => void handleFixIt()}
+													>
+														<i class="bi bi-wrench-adjustable me-1" />
+														Fix it
+													</button>
+												</div>
+											)}
+
+											<div class="d-flex flex-wrap gap-2 align-items-center">
+												<button
+													type="submit"
+													class="btn btn-primary"
+													disabled={saving}
+												>
+													{saving ? "Saving…" : "Save"}
+												</button>
+												<a
+													class="btn btn-outline-secondary"
+													href={
+														mode === "edit" && editId
+															? detailRoute(Number(editId), title)
+															: "/"
+													}
+												>
+													Cancel
+												</a>
+												{mode === "edit" && editId && (
+													<>
+														<span class="flex-grow-1" />
+														<button
+															type="button"
+															class="btn btn-outline-danger"
+															disabled={deleting}
+															onClick={() => void handleDelete()}
+														>
+															<i class="bi bi-trash3 me-1" />
+															{deleting ? "Deleting…" : "Delete"}
+														</button>
+													</>
+												)}
+											</div>
+										</form>
+									</>
+								),
+							},
+							{
+								key: "preview",
+								label: "Preview",
+								bodyClass: "d-flex flex-column",
+								children: (
+									<PreviewDashboard
+										databaseId={databaseId}
+										sql={sql}
+										params={params}
+									/>
+								),
+							},
+						]}
+					/>
 				</div>
 
 				<div class="query-form-divider" aria-hidden="true" />
 
-				{/* Right: schema of the selected database. */}
-				{/* Right: schema of the selected database, plus the Agent chat.
-							The pane is a flex column so the active tab fills it: only the
-							tab content scrolls, the tabs themselves stay put. Both tab
-							bodies stay mounted (toggled with d-none) so scroll position
-							and composer text survive switching. */}
+				{/* Right pane: the selected database's schema, plus the Agent
+					chat, as two tabs. */}
 				<div class="query-form-pane d-flex flex-column">
-					<nav
-						class="nav nav-tabs flex-shrink-0 pt-1 px-1 gap-1"
-						aria-label="Detail tabs"
-					>
-						<button
-							type="button"
-							class={`nav-link${activeTab === "agent" ? " active" : ""}`}
-							onClick={() => setActiveTab("agent")}
-						>
-							Agent
-						</button>
-						<button
-							type="button"
-							class={`nav-link${activeTab === "schema" ? " active" : ""}`}
-							onClick={() => setActiveTab("schema")}
-						>
-							Schema
-						</button>
-					</nav>
-
-					<div
-						class={`container py-4 flex-grow-1 min-h-0${activeTab === "schema" ? "" : " d-none"}`}
-					>
-						{!databaseId && (
-							<div class="text-body-secondary small">
-								Choose a database to see its schema here.
-							</div>
-						)}
-						{databaseId && schemaLoading && (
-							<div class="d-flex align-items-center gap-2 text-body-secondary small">
-								<div
-									class="spinner-border spinner-border-sm text-primary"
-									role="status"
-								/>
-								Loading schema…
-							</div>
-						)}
-						{databaseId && !schemaLoading && schemaError && (
-							<div class="text-danger small">{schemaError}</div>
-						)}
-						{databaseId &&
-							!schemaLoading &&
-							!schemaError &&
-							schema &&
-							schema.length === 0 && (
-								<div class="text-body-secondary small">No tables found.</div>
-							)}
-						{databaseId &&
-							!schemaLoading &&
-							!schemaError &&
-							schema &&
-							schema.length > 0 && (
-								<div class="vstack gap-4">
-									{schema.map((t) => (
-										<div key={`${t.schema}.${t.name}`}>
-											<div class="small fw-semibold text-body-secondary mb-1">
-												{t.schema}.{t.name}
+					<Tabs
+						label="Detail tabs"
+						activeKey={activeTab}
+						onTabChange={(k) => setActiveTab(k as "agent" | "schema")}
+						tabs={[
+							{
+								key: "agent",
+								label: "Agent",
+								bodyClass: "d-flex flex-column",
+								children: (
+									<AgentChat
+										messages={chatMessages}
+										sending={chatSending}
+										error={chatError}
+										onSend={sendChat}
+										pendingApproval={pendingApproval}
+										onSubmitApprovals={submitApprovals}
+										onDenyAll={denyAll}
+									/>
+								),
+							},
+							{
+								key: "schema",
+								label: "Schema",
+								bodyClass: "container py-4",
+								children: (
+									<>
+										{!databaseId && (
+											<div class="text-body-secondary small">
+												Choose a database to see its schema here.
 											</div>
-											<pre
-												class="p-3 bg-body-secondary rounded mb-0 overflow-auto"
-												style={{ fontSize: ".8rem" }}
-											>
-												{t.ddl}
-											</pre>
-										</div>
-									))}
-								</div>
-							)}
-					</div>
-
-					<div
-						class={`d-flex flex-column flex-grow-1 min-h-0${activeTab === "agent" ? "" : " d-none"}`}
-					>
-						<AgentChat
-							messages={chatMessages}
-							sending={chatSending}
-							error={chatError}
-							onSend={sendChat}
-							pendingApproval={pendingApproval}
-							onSubmitApprovals={submitApprovals}
-							onDenyAll={denyAll}
-						/>
-					</div>
+										)}
+										{databaseId && schemaLoading && (
+											<div class="d-flex align-items-center gap-2 text-body-secondary small">
+												<div
+													class="spinner-border spinner-border-sm text-primary"
+													role="status"
+												/>
+												Loading schema…
+											</div>
+										)}
+										{databaseId && !schemaLoading && schemaError && (
+											<div class="text-danger small">{schemaError}</div>
+										)}
+										{databaseId &&
+											!schemaLoading &&
+											!schemaError &&
+											schema &&
+											schema.length === 0 && (
+												<div class="text-body-secondary small">
+													No tables found.
+												</div>
+											)}
+										{databaseId &&
+											!schemaLoading &&
+											!schemaError &&
+											schema &&
+											schema.length > 0 && (
+												<div class="vstack gap-4">
+													{schema.map((t) => (
+														<div key={`${t.schema}.${t.name}`}>
+															<div class="small fw-semibold text-body-secondary mb-1">
+																{t.schema}.{t.name}
+															</div>
+															<pre
+																class="p-3 bg-body-secondary rounded mb-0 overflow-auto"
+																style={{ fontSize: ".8rem" }}
+															>
+																{t.ddl}
+															</pre>
+														</div>
+													))}
+												</div>
+											)}
+									</>
+								),
+							},
+						]}
+					/>
 				</div>
 			</div>
 		</div>
