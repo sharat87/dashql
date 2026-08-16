@@ -450,14 +450,6 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 	if req.Params == nil {
 		req.Params = map[string]any{}
 	}
-	limit := maxDashboardRows
-	if req.Limit != nil {
-		limit = *req.Limit
-	}
-	offset := 0
-	if req.Offset != nil {
-		offset = *req.Offset
-	}
 
 	binds := bindParams(d.Params, req.Params)
 
@@ -472,27 +464,59 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(ctx)
 
-	sql, args := buildBoundSQL(d.SQL, binds, orderOf(d.Params))
+	resp, err := runPagedQuery(ctx, conn, d.SQL, d.Params, binds, &req)
+	if err != nil {
+		writeRunErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// runPagedQuery runs a (read-only) SQL template on an already-connected
+// database, binding the flattened param values and paging/ordering the result
+// server-side. It is the shared runtime for saved-dashboard runs and the
+// unsaved-dashboard preview: the SQL and param specs come from the caller
+// rather than a stored row, so both the run and the edit-time preview stay in
+// lockstep. Connection management (and its error mapping) stays with the
+// caller.
+//
+// The query runs in a read-only transaction so it can never write to or lock
+// rows on the target database — even if a SQL body slips past the
+// validation-time guardrail (a data-modifying CTE, a side-effecting function,
+// `SELECT ... FOR UPDATE`, …). Postgres refuses any non-read-only operation in
+// this mode.
+func runPagedQuery(
+	ctx context.Context,
+	conn *pgx.Conn,
+	sqlTpl string,
+	paramSpec []BindParam,
+	binds map[string]any,
+	req *runRequest,
+) (map[string]any, error) {
+	limit := maxDashboardRows
+	if req.Limit != nil {
+		limit = *req.Limit
+	}
+	offset := 0
+	if req.Offset != nil {
+		offset = *req.Offset
+	}
+
+	sql, args := buildBoundSQL(sqlTpl, binds, orderOf(paramSpec))
 	sql, extra := wrapForPage(sql, len(args), req.Sort, limit, offset)
 	args = append(args, extra...)
-	// Run the query in a read-only transaction so a dashboard can never write
-	// to or lock rows on the target database — even if a saved SQL body slips
-	// past the validation-time guardrail (a data-modifying CTE, a
-	// side-effecting function, `SELECT ... FOR UPDATE`, …). Postgres refuses
-	// any non-read-only operation in this mode.
+
 	bg, err := conn.BeginTx(ctx, pgx.TxOptions{
 		AccessMode: pgx.ReadOnly,
 		IsoLevel:   pgx.RepeatableRead,
 	})
 	if err != nil {
-		writeErr(w, err)
-		return
+		return nil, err
 	}
 	rows, err := bg.Query(ctx, sql, args...)
 	if err != nil {
 		_ = bg.Rollback(ctx)
-		writeRunErr(w, err)
-		return
+		return nil, err
 	}
 	defer rows.Close()
 	defer bg.Rollback(ctx) // no-op after a successful Commit; safety net otherwise
@@ -516,33 +540,29 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		vals, err := rows.Values()
 		if err != nil {
-			writeRunErr(w, err)
-			return
+			return nil, err
 		}
 		out = append(out, vals)
 	}
 	if err := rows.Err(); err != nil {
-		writeRunErr(w, err)
-		return
+		return nil, err
 	}
 	// pgx requires the result set to be closed before the connection can be
 	// used again — a Commit on a busy connection would fail with "conn busy".
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		writeRunErr(w, err)
-		return
+		return nil, err
 	}
 	if err := bg.Commit(ctx); err != nil {
-		writeErr(w, err)
-		return
+		return nil, err
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"columns": columnNames,
 		"types":   columnTypes,
 		"rows":    out,
 		"offset":  offset,
 		"limit":   limit,
 		"hasMore": hasMore,
-	})
+	}, nil
 }

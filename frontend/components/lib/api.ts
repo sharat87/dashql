@@ -175,6 +175,30 @@ export function runDashboard(
 	})
 }
 
+// PreviewOptions is the body shipped to POST /api/databases/preview — a live
+// run of the edit page's CURRENT, unsaved SQL against a database. It carries
+// the connection, the SQL being edited, the param specs (name + type, for the
+// input widgets and binding), and the same run options as a saved run so the
+// preview renders exactly like the saved view.
+export interface PreviewOptions {
+	databaseId: number
+	sql: string
+	params: Param[]
+	values: Record<string, unknown>
+	sort?: SortSpec
+	limit?: number
+	offset?: number
+}
+
+// previewDashboard runs the current (unsaved) dashboard SQL against the given
+// database and returns the same RunResult shape as runDashboard.
+export function previewDashboard(opts: PreviewOptions): Promise<RunResult> {
+	return request<RunResult>("/api/databases/preview", {
+		method: "POST",
+		body: opts,
+	})
+}
+
 // --- agent chat ------------------------------------------------------------
 
 // The Agent tab's view of the current form, sent to the backend alongside a

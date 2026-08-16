@@ -63,7 +63,7 @@ export function DashboardDetail({ id }: DashboardDetailProps) {
 }
 
 // PAGE_SIZE is the rows requested per run — the server's maxDashboardRows.
-const PAGE_SIZE = 100
+export const PAGE_SIZE = 100
 
 // The live dashboard: a fixed header + parameter form on top and a scrolling
 // results pane beneath. All run state lives here.
@@ -259,7 +259,7 @@ function Header({
 	)
 }
 
-function ParamLabel({ param }: { param: Param }) {
+export function ParamLabel({ param }: { param: Param }) {
 	return (
 		<label class="form-label m-0" for={`param-${param.name}`}>
 			{param.name}
@@ -267,7 +267,7 @@ function ParamLabel({ param }: { param: Param }) {
 	)
 }
 
-function ParamInput({
+export function ParamInput({
 	param,
 	values,
 	setValues,
@@ -321,7 +321,7 @@ function ParamInput({
 	)
 }
 
-function Results({
+export function Results({
 	result,
 	sort,
 	running,
@@ -431,7 +431,7 @@ function Results({
 // Pager renders the prev/next toolbar BELOW the table (so it never covers
 // rows). It is hidden entirely on a single page (offset 0 + no more) so
 // simple dashboards look exactly as before.
-function Pager({
+export function Pager({
 	result,
 	running,
 	onPage,

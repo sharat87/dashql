@@ -23,6 +23,7 @@ import { autoResize } from "./lib/autoResize"
 import { paramsFromSQL } from "./lib/params"
 import { titleSlug } from "./lib/slug"
 import { submitSqlForm } from "./lib/sqlShortcut"
+import { PreviewDashboard } from "./PreviewDashboard"
 
 // Dashboard detail route: /d/{id}/{title-slug} (id is the key; the
 // slug is presentational).
@@ -103,6 +104,12 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	// and are toggled with d-none so scroll position and composer text survive
 	// switching.
 	const [activeTab, setActiveTab] = useState<"agent" | "schema">("agent")
+	// Which tab of the left-hand pane is showing — same toggle pattern: both
+	// bodies stay mounted (d-none to switch) so the form's scroll and the
+	// preview's run state survive tab switches.
+	const [activeLeftTab, setActiveLeftTab] = useState<"details" | "preview">(
+		"details",
+	)
 
 	// The first focusable input once the form is ready (not while loading).
 	const firstFieldRef = useRef<HTMLInputElement>(null)
@@ -443,9 +450,34 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	return (
 		<div class="h-100 overflow-auto">
 			<div class="query-form-split">
-				{/* Left: the dashboard form. */}
-				<div class="query-form-pane">
-					<div class="container py-4">
+				{/* Left: the dashboard form plus a live preview of the current
+					(unsaved) SQL, as two tabs — same pattern as the right-hand
+					pane. Both tab bodies stay mounted (d-none to switch) so the
+					form's scroll and the preview's run state survive switching. */}
+				<div class="query-form-pane d-flex flex-column">
+					<nav
+						class="nav nav-tabs flex-shrink-0 pt-1 px-1 gap-1"
+						aria-label="Form tabs"
+					>
+						<button
+							type="button"
+							class={`nav-link${activeLeftTab === "details" ? " active" : ""}`}
+							onClick={() => setActiveLeftTab("details")}
+						>
+							Dashboard Details
+						</button>
+						<button
+							type="button"
+							class={`nav-link${activeLeftTab === "preview" ? " active" : ""}`}
+							onClick={() => setActiveLeftTab("preview")}
+						>
+							Preview
+						</button>
+					</nav>
+
+					<div
+						class={`container py-4 flex-grow-1 min-h-0${activeLeftTab === "details" ? "" : " d-none"}`}
+					>
 						<h1 class="h3 mb-4">
 							{mode === "create" ? "New dashboard" : "Edit dashboard"}
 						</h1>
@@ -637,6 +669,16 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 								)}
 							</div>
 						</form>
+					</div>
+
+					<div
+						class={`d-flex flex-column flex-grow-1 min-h-0${activeLeftTab === "preview" ? "" : " d-none"}`}
+					>
+						<PreviewDashboard
+							databaseId={databaseId}
+							sql={sql}
+							params={params}
+						/>
 					</div>
 				</div>
 
