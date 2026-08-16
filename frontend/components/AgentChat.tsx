@@ -87,7 +87,13 @@ export function AgentChat({
 					</div>
 				)}
 				{pendingApproval && (
+					// Key the list by which queries are pending so a NEW approval
+					// batch mounts a fresh ApprovalList. Otherwise the component is
+					// reused (pendingApproval never drops to null between rounds)
+					// and its useState seed — "all checked" — never re-runs, leaking
+					// the previous round's selection and count into the next one.
 					<ApprovalList
+						key={pendingApproval.map((q) => q.toolCallId).join(",")}
 						queries={pendingApproval}
 						busy={sending}
 						onSubmitApprovals={onSubmitApprovals}
