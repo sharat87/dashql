@@ -1111,3 +1111,9 @@ a, button, .btn, [role="button"], label, summary
 .sidebar-label
   font-size: .75rem
   letter-spacing: .05em
+
+// Bootstrap Icons font + glyph classes. The original Bootstrap import that
+// provided these was dropped during the migration, which broke every icon.
+// Load boostrap-icons.scss directly so the `.bi` classes get their @font-face
+// and glyph map back (fonts are copied to dist/fonts by build.mjs).
+@import "bootstrap-icons/font/bootstrap-icons"

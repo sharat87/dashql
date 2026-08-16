@@ -83,7 +83,7 @@ export function Tabs({ label, tabs, activeKey, onTabChange }: TabsProps) {
 						</button>
 					)
 				})}
-			</nav>
+			</div>
 			{tabs.map((tab) => {
 				const selected = tab.key === activeTab
 				return (
