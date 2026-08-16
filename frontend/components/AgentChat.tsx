@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "preact/hooks"
+import { useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { AgentPendingQuery, ChatMessage } from "../types"
+import { formatAndHighlightSql } from "./lib/sql"
 import { Markdown } from "./Markdown"
 
 interface AgentChatProps {
@@ -188,6 +189,9 @@ function ApprovalCard({
 		onDeny(reason.trim())
 	}
 
+	// Format + highlight once per query (pure over the SQL string).
+	const sqlHtml = useMemo(() => formatAndHighlightSql(query.sql), [query.sql])
+
 	// Deny button toggles into an inline reason input before committing.
 	return (
 		<div class="border rounded px-3 py-2 bg-body-secondary">
@@ -196,11 +200,10 @@ function ApprovalCard({
 				<span>I want to run this query — approve it?</span>
 			</div>
 			<pre
-				class="bg-body p-2 rounded mb-2 overflow-auto small text-break"
+				class="sql-highlight bg-body p-2 rounded mb-2 overflow-auto small"
 				style={{ whiteSpace: "pre-wrap" }}
-			>
-				{query.sql}
-			</pre>
+				dangerouslySetInnerHTML={{ __html: sqlHtml }}
+			/>
 			{!denying ? (
 				<div class="d-flex gap-2">
 					<button

@@ -221,3 +221,29 @@ body
 
   th
     font-weight: 600
+
+// Read-only SQL view (agent's execute_sql approval card). The highlighter emits
+// a handful of token classes; they're colored with adaptive Bootstrap CSS
+// variables so they hold in both light and dark themes — never hardcoded light
+// values. The user reads the exact query here before approving it, so
+// readability is the point.
+.sql-highlight
+  white-space: pre-wrap
+  overflow-wrap: anywhere
+  font-family: var(--bs-font-monospace)
+  font-size: .85rem
+  line-height: 1.45
+
+  .sql-kw
+    color: var(--bs-primary-text-emphasis)
+    font-weight: 600
+
+  .sql-str
+    color: var(--bs-success-text-emphasis)
+
+  .sql-num
+    color: var(--bs-warning-text-emphasis)
+
+  .sql-com
+    color: var(--bs-secondary-text-emphasis)
+    font-style: italic
