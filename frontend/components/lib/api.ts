@@ -8,6 +8,8 @@
 // password", "not logged in yet") to show inline, not a reason to redirect.
 
 import type {
+	AgentApproval,
+	AgentPendingQuery,
 	Api,
 	ChatMessage,
 	Dashboard,
@@ -196,6 +198,11 @@ export interface AgentChatForm {
 // dashboardId is the dashboard being edited: 0 means the agent is building a
 // brand-new one. When databaseId is "" we send 0 — an empty database is not
 // valid here, and 0 is the backend's sentinel for "no database".
+// AgentChatResult carries the outcome of one agentChat request. When the server
+// pauses for user consent on an execute_sql (the agent wants to read data but
+// approval is required first), awaitingApproval is true and pendingQuery names
+// the exact query awaiting the verdict; the client shows an approval card and
+// resumes with an `approval` verdict on a follow-up request.
 export interface AgentChatResult {
 	messages: ChatMessage[]
 	form: AgentChatForm
@@ -206,12 +213,17 @@ export interface AgentChatResult {
 	// stopped is true when the turn ended because the model stopped calling
 	// tools; false means the server hit its tool-call cap.
 	stopped: boolean
+	// awaitingApproval is true when the turn paused on an execute_sql that needs
+	// the user's consent before it runs. pendingQuery describes that query.
+	awaitingApproval?: boolean
+	pendingQuery?: AgentPendingQuery
 }
 
 export async function agentChat(body: {
 	messages: ChatMessage[]
 	form: AgentChatForm
 	dashboardId: number
+	approval?: AgentApproval
 }): Promise<AgentChatResult> {
 	return request<AgentChatResult>("/api/agent/chat", {
 		method: "POST",
@@ -225,6 +237,7 @@ export async function agentChat(body: {
 				databaseId: body.form.databaseId === "" ? 0 : body.form.databaseId,
 			},
 			dashboardId: body.dashboardId,
+			approval: body.approval,
 		},
 	})
 }

@@ -181,6 +181,12 @@ func TestAppendEphemeralContext(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
+// quoteLiteral wraps a string as a single-quoted Postgres literal, escaping
+// embedded single quotes, for constructing test SQL with literal filters.
+func quoteLiteral(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
 // --- tool execution (pure, no DB needed) -----------------------------------
 
 // TestParamsFromSQL verifies params are a pure function of the SQL: one
@@ -882,5 +888,73 @@ func TestCreateDashboardBadSQLFailsSave(t *testing.T) {
 	}
 	if n != 0 {
 		t.Errorf("bad-SQL save should not have created a row, got %d", n)
+	}
+}
+
+// --- execute_sql approval infrastructure -----------------------------------
+
+func TestPendingToolCall(t *testing.T) {
+	mk := func(id, name, args string) ChatMessage {
+		return ChatMessage{Role: "assistant", Content: ptr(""), ToolCalls: []ChatToolCall{{
+			ID: id, Type: "function", Function: ChatFunction{Name: name, Arguments: args},
+		}}}
+	}
+
+	// A fresh, unanswered execute_sql is pending.
+	tr := []ChatMessage{mk("call_q", "execute_sql", `{"sql":"SELECT 1"}`)}
+	if p := pendingToolCall(tr, "call_q"); p == nil || p.ID != "call_q" {
+		t.Fatalf("expected call_q pending, got %#v", p)
+	}
+
+	// An answering tool message clears the pending state.
+	tr = append(tr, ChatMessage{Role: "tool", ToolCallID: "call_q", Name: "execute_sql", Content: ptr("ok")})
+	if p := pendingToolCall(tr, "call_q"); p != nil {
+		t.Fatalf("call_q should no longer be pending after a tool answer, got %#v", p)
+	}
+
+	// Non-matching ids are not pending.
+	if p := pendingToolCall(tr, "nope"); p != nil {
+		t.Fatalf("call id should not be pending, got %#v", p)
+	}
+}
+
+// TestExecuteAgentQuery verifies an approved query reads bounded rows back into
+// a compact model-facing transcript, that it runs read-only (writes fail), and
+// that bad SQL surfaces a clean error string. DB-backed; skips without DB_URL.
+func TestExecuteAgentQuery(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
+
+	// Insert a recognizable row (with a unique name) into migration_log via the
+	// pool so the query has something to return.
+	unique := fmt.Sprintf("agent-exec-%d", time.Now().UnixNano())
+	if _, err := s.db.Exec(context.Background(),
+		`INSERT INTO migration_log (migration_name) VALUES ($1)`, unique); err != nil {
+		t.Fatalf("seed migration_log: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.db.Exec(context.Background(), `DELETE FROM migration_log WHERE migration_name = $1`, unique)
+	})
+
+	// A bounded distinct query returns the seeded name. (No bound params — the
+	// tool receives only raw SQL, so literal over filters here.)
+	got := s.executeAgentQuery(context.Background(), uid, dbID,
+		`SELECT migration_name FROM migration_log WHERE migration_name = `+quoteLiteral(unique)+` LIMIT 5`)
+	if !strings.Contains(got, unique) {
+		t.Fatalf("expected the seeded name in result, got %q", got)
+	}
+
+	// Read-only enforcement: a write attempt must fail (the whole point of the
+	// access-mode boundary).
+	got = s.executeAgentQuery(context.Background(), uid, dbID,
+		`DELETE FROM migration_log WHERE migration_name = `+quoteLiteral(unique))
+	if !strings.Contains(got, "error:") {
+		t.Fatalf("write query should fail read-only, got %q", got)
+	}
+
+	// Bad SQL surfaces a clean error, not a panic.
+	got = s.executeAgentQuery(context.Background(), uid, dbID, `SELECT nonexistent_col FROM migration_log`)
+	if !strings.Contains(got, "error:") {
+		t.Fatalf("bad SQL should report error, got %q", got)
 	}
 }
