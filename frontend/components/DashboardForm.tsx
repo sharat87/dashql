@@ -78,6 +78,18 @@ function pendingQueriesFromTranscript(
 	return pending.length > 0 ? pending : null
 }
 
+// dashboardApprovalKey is the sessionStorage marker we write the instant the
+// user submits an approval verdict (Approve / Deny all) and clear once its
+// resume request returns. Its whole job is to let the next page load tell
+// "the user already decided" apart from "the user never got here" — a reload
+// mid-flight otherwise rebuilds an identical, pristine approval card for a
+// decision that was already made and then lost with the aborted request. On
+// reload we detect the marker and fail loudly ("that query never ran, approve
+// again") instead of silently pretending the card is untouched.
+function dashboardApprovalKey(dashboardId: number): string {
+	return `dashql:agent-approval-inflight:${dashboardId}`
+}
+
 // The Agent tab's form is committed by the server after it runs the tool loop;
 // the client no longer executes tools. This file owns only the manual form
 // editing (the SQL textarea re-derives params via paramsFromSQL below).
@@ -208,7 +220,24 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 				// execute_sql calls in the stored transcript. Reconstruct the
 				// approval list (and lock the composer) so the user can resume
 				// with approve/deny instead of a stranded "Wants to run" line.
-				setPendingApproval(pendingQueriesFromTranscript(msgs))
+				const pending = pendingQueriesFromTranscript(msgs)
+				setPendingApproval(pending)
+				// A verdict may have been in flight when this page vanished (the
+				// user clicked Approve, then reloaded before the request landed).
+				// No durable record of that verdict exists, and the server never
+				// got it — so the query did NOT run. The approval card below is a
+				// genuinely fresh decision, but the user deserves to know their
+				// last one was silently dropped: fail loudly, don't pretend.
+				if (
+					pending &&
+					sessionStorage.getItem(dashboardApprovalKey(Number(editId))) !== null
+				) {
+					sessionStorage.removeItem(dashboardApprovalKey(Number(editId)))
+					setChatError(
+						"An approval you submitted was lost when this page reloaded — " +
+							"the query below never ran. Review and approve it again.",
+					)
+				}
 				setLoading(false)
 			})
 			.catch((err: unknown) => {
@@ -346,6 +375,12 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			// as-is (the user message stays).
 			setChatError(err instanceof Error ? err.message : "Agent request failed")
 		} finally {
+			// Any resume request that made it back clears the in-flight approval
+			// marker; one that never returns (page reloaded) leaves it for the
+			// next load to detect and report loudly.
+			if (approvals) {
+				sessionStorage.removeItem(dashboardApprovalKey(agentDashboardId))
+			}
 			setChatSending(false)
 		}
 	}
@@ -373,6 +408,11 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			approved: approvedIds.has(p.toolCallId),
 			// No reason for the unchecked ones — the agent just reads "denied".
 		}))
+		// Mark this verdict as in-flight so a reload before it lands can report
+		// it loudly instead of rebuilding a pristine approve card for a decision
+		// the user already made. Cleared by runAgentTurn's finally once any
+		// response returns.
+		sessionStorage.setItem(dashboardApprovalKey(agentDashboardId), "1")
 		// runAgentTurn takes the verdict list directly; passing { approvals }
 		// here would re-wrap it so the wire sends an object instead of the
 		// []agentApproval the server expects.
@@ -389,6 +429,9 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			approved: false,
 			reason,
 		}))
+		// Same in-flight marker as submitApprovals: if this Deny is lost to a
+		// reload, the next load reports it loudly rather than silently undoing it.
+		sessionStorage.setItem(dashboardApprovalKey(agentDashboardId), "1")
 		await runAgentTurn(chatMessages, approvals)
 	}
 
