@@ -379,7 +379,10 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			approved: approvedIds.has(p.toolCallId),
 			// No reason for the unchecked ones — the agent just reads "denied".
 		}))
-		await runAgentTurn(chatMessages, { approvals })
+		// runAgentTurn takes the verdict list directly; passing { approvals }
+		// here would re-wrap it so the wire sends an object instead of the
+		// []agentApproval the server expects.
+		await runAgentTurn(chatMessages, approvals)
 	}
 
 	// denyAll resumes a paused turn denying every pending query. It carries the
@@ -392,7 +395,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			approved: false,
 			reason,
 		}))
-		await runAgentTurn(chatMessages, { approvals })
+		await runAgentTurn(chatMessages, approvals)
 	}
 
 	async function handleSave(e: Event) {
