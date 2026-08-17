@@ -51,7 +51,7 @@ export function DashboardDetail({ id }: DashboardDetailProps) {
 			<div class="h-100 overflow-auto">
 				<div class="container py-5 vstack gap-3">
 					<div class="alert alert-danger py-2 mb-0">{error}</div>
-					<a class="btn btn-outline-secondary align-self-start" href="/">
+					<a role="button" class="btn-outline-secondary align-self-start" href="/">
 						Back to databases
 					</a>
 				</div>
@@ -185,7 +185,7 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 								<td colspan="2">
 									<button
 										type="submit"
-										class="btn btn-primary btn-sm"
+										class="btn btn-primary small"
 										disabled={running}
 									>
 										{running ? "Running…" : "Apply"}
@@ -234,19 +234,20 @@ function Header({
 				{onRefresh && (
 					<button
 						type="button"
-						class="btn btn-outline-primary btn-sm"
+						class="btn btn-outline-primary small"
 						disabled={running}
 						onClick={onRefresh}
 					>
-						<i class="bi bi-arrow-clockwise me-1" />
+						<i class="bi bi-arrow-clockwise" />
 						{running ? "Refreshing…" : "Refresh"}
 					</button>
 				)}
 				<a
-					class="btn btn-outline-secondary btn-sm"
+					role="button"
+					class="btn-outline-secondary small"
 					href={`/d/${dashboard.id}/${titleSlug(dashboard.title)}/edit`}
 				>
-					<i class="bi bi-pencil me-1" />
+					<i class="bi bi-pencil" />
 					Edit
 				</a>
 			</div>
@@ -449,7 +450,7 @@ export function Pager({
 		<div class="hstack gap-2 flex-wrap p-3 pt-2">
 			<button
 				type="button"
-				class="btn btn-outline-secondary btn-sm"
+				class="btn btn-outline-secondary small"
 				disabled={running || result.offset === 0}
 				onClick={() => onPage(Math.max(0, result.offset - result.limit))}
 			>
@@ -460,7 +461,7 @@ export function Pager({
 			</span>
 			<button
 				type="button"
-				class="btn btn-outline-secondary btn-sm"
+				class="btn btn-outline-secondary small"
 				disabled={running || !result.hasMore}
 				onClick={() => onPage(result.offset + result.limit)}
 			>

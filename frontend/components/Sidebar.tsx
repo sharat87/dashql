@@ -91,7 +91,7 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 				{/* Dashboards listed inline. flex-shrink-0 keeps this section at natural height so the scroll container shows a scrollbar instead of compressing the dashboard rows. */}
 				<div class="vstack gap-1 mt-2 flex-shrink-0">
 					<div class="d-flex align-items-center">
-						<span class="sidebar-label small text-uppercase text-body-secondary me-1">
+						<span class="small text-uppercase text-body-secondary me-1">
 							Dashboards
 						</span>
 						<span class="flex-grow-1" />
@@ -130,16 +130,16 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 					href="/account"
 					title="Account settings"
 				>
-					<i class="bi bi-person-gear me-1" />
+					<i class="bi bi-person-gear" />
 					{user.email}
 				</a>
 				<button
 					type="button"
-					class="btn btn-sm btn-outline-secondary"
+					class="btn small btn-outline-secondary"
 					onClick={handleLogout}
 					disabled={loggingOut}
 				>
-					<i class="bi bi-door-closed me-1" />
+					<i class="bi bi-door-closed" />
 					Logout
 				</button>
 			</div>

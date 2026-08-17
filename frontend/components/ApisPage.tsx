@@ -51,7 +51,7 @@ export function ApisPage() {
 						Write endpoints your other apps can call.
 					</p>
 				</div>
-				<a class="btn btn-primary btn-sm" href="/apis/new">
+				<a role="button" class="btn-primary small" href="/apis/new">
 					New API
 				</a>
 			</header>
@@ -67,7 +67,7 @@ export function ApisPage() {
 					<p class="text-body-secondary mb-0">
 						No APIs yet — create your first write endpoint.
 					</p>
-					<a class="btn btn-primary" href="/apis/new">
+					<a role="button" class="btn-primary" href="/apis/new">
 						New API
 					</a>
 				</div>
@@ -92,7 +92,7 @@ export function ApisPage() {
 										class="badge bg-body-tertiary text-body-secondary border"
 										title="API key configured"
 									>
-										<i class="bi bi-key me-1" />
+										<i class="bi bi-key" />
 										key
 									</span>
 								) : null}
@@ -101,7 +101,7 @@ export function ApisPage() {
 								) : (
 									<button
 										type="button"
-										class="btn btn-outline-danger btn-sm"
+										class="btn btn-outline-danger small"
 										aria-label={`Delete ${q.title}`}
 										onClick={() => void handleDelete(q)}
 									>

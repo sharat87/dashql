@@ -63,7 +63,7 @@ export function AccountPage({ user }: AccountPageProps) {
 
 			{saved && (
 				<div class="alert alert-success py-2 mb-0 small" role="status">
-					<i class="bi bi-check-circle me-1" />
+					<i class="bi bi-check-circle" />
 					Password updated.
 				</div>
 			)}

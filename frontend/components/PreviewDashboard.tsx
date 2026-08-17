@@ -148,11 +148,11 @@ export function PreviewDashboard({
 				<span class="flex-grow-1" />
 				<button
 					type="button"
-					class="btn btn-outline-secondary btn-sm"
+					class="btn btn-outline-secondary small"
 					disabled={running}
 					onClick={() => void run()}
 				>
-					<i class="bi bi-arrow-clockwise me-1" />
+					<i class="bi bi-arrow-clockwise" />
 					{running ? "Running…" : "Refresh"}
 				</button>
 			</div>
@@ -187,7 +187,7 @@ export function PreviewDashboard({
 								<td colspan="2">
 									<button
 										type="submit"
-										class="btn btn-primary btn-sm"
+										class="btn btn-primary small"
 										disabled={running}
 									>
 										{running ? "Running…" : "Apply"}

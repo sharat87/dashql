@@ -308,20 +308,20 @@ function ApprovalList({
 						<div class="d-flex flex-wrap gap-2">
 							<button
 								type="button"
-								class="btn btn-sm btn-success"
+								class="btn small btn-success"
 								disabled={busy || checked.size === 0}
 								onClick={confirmSubmit}
 							>
-								<i class="bi bi-check-lg me-1" />
+								<i class="bi bi-check-lg" />
 								Approve &amp; run {checked.size > 0 ? `(${checked.size})` : ""}
 							</button>
 							<button
 								type="button"
-								class="btn btn-sm btn-outline-danger"
+								class="btn small btn-outline-danger"
 								disabled={busy}
 								onClick={() => setDenying(true)}
 							>
-								<i class="bi bi-x-lg me-1" />
+								<i class="bi bi-x-lg" />
 								Deny all
 							</button>
 						</div>
@@ -344,7 +344,7 @@ function ApprovalList({
 							<div class="d-flex gap-2">
 								<button
 									type="button"
-									class="btn btn-sm btn-danger"
+									class="btn small btn-danger"
 									disabled={busy}
 									onClick={confirmDenyAll}
 								>
@@ -352,7 +352,7 @@ function ApprovalList({
 								</button>
 								<button
 									type="button"
-									class="btn btn-sm btn-outline-secondary"
+									class="btn small btn-outline-secondary"
 									disabled={busy}
 									onClick={() => setDenying(false)}
 								>
@@ -398,7 +398,7 @@ function MessageBubble({ msg }: { msg: ChatMessage }) {
 					<Markdown text={msg.content} />
 					{toolCalls.map((tc, i) => (
 						<div key={i} class="small text-body-secondary">
-							<i class="bi bi-wrench-adjustable me-1" />
+							<i class="bi bi-wrench-adjustable" />
 							{toolActivityLabel(tc.function.name, tc.function.arguments)}
 						</div>
 					))}

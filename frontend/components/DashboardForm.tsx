@@ -705,15 +705,15 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 											{verifyOutcome && (
 												<div class="alert alert-danger py-2 mb-0 d-flex flex-wrap gap-2 align-items-center">
 													<span class="flex-grow-1">
-														<i class="bi bi-x-circle me-1" />
+														<i class="bi bi-x-circle" />
 														{verifyOutcome}
 													</span>
 													<button
 														type="button"
-														class="btn btn-sm btn-outline-danger text-nowrap"
+														class="btn small btn-outline-danger text-nowrap"
 														onClick={() => void handleFixIt()}
 													>
-														<i class="bi bi-wrench-adjustable me-1" />
+														<i class="bi bi-wrench-adjustable" />
 														Fix it
 													</button>
 												</div>
@@ -746,7 +746,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 															disabled={deleting}
 															onClick={() => void handleDelete()}
 														>
-															<i class="bi bi-trash3 me-1" />
+															<i class="bi bi-trash3" />
 															{deleting ? "Deleting…" : "Delete"}
 														</button>
 													</>

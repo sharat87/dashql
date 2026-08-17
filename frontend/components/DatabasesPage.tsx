@@ -35,7 +35,7 @@ export function DatabasesPage() {
 						The Postgres connections your dashboards and APIs run against.
 					</p>
 				</div>
-				<a class="btn btn-primary btn-sm" href="/databases/new">
+				<a role="button" class="btn-primary small" href="/databases/new">
 					New database
 				</a>
 			</header>
@@ -51,7 +51,7 @@ export function DatabasesPage() {
 					<p class="text-body-secondary mb-0">
 						No databases configured yet — add your first Postgres connection.
 					</p>
-					<a class="btn btn-primary" href="/databases/new">
+					<a role="button" class="btn-primary" href="/databases/new">
 						New database
 					</a>
 				</div>

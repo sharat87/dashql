@@ -220,7 +220,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 						</div>
 					</div>
 
-					<a class="btn btn-primary" href={`/apis/${createdId ?? 0}`}>
+					<a role="button" class="btn-primary" href={`/apis/${createdId ?? 0}`}>
 						Go to API
 					</a>
 				</div>
@@ -422,7 +422,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 								{/* No Cancel on the New API form — nothing sensibly to back out
 						    to mid-create, and it reads as a second submit-ish action. */}
 								{mode !== "create" && (
-									<a class="btn btn-outline-secondary" href="/">
+									<a role="button" class="btn-outline-secondary" href="/">
 										Cancel
 									</a>
 								)}

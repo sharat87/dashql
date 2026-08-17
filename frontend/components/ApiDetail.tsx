@@ -48,7 +48,7 @@ export function ApiDetail({ id }: ApiDetailProps) {
 			<div class="h-100 overflow-auto">
 				<div class="container py-5 vstack gap-3">
 					<div class="alert alert-danger py-2 mb-0">{error}</div>
-					<a class="btn btn-outline-secondary align-self-start" href="/apis">
+					<a role="button" class="btn-outline-secondary align-self-start" href="/apis">
 						Back to APIs
 					</a>
 				</div>
@@ -73,10 +73,11 @@ function Header({ api }: { api: Api }) {
 				<h1 class="h3 mb-0">{api.title}</h1>
 				<span class="flex-grow-1" />
 				<a
-					class="btn btn-outline-secondary btn-sm"
+					role="button"
+					class="btn-outline-secondary small"
 					href={`/apis/${api.id}/edit`}
 				>
-					<i class="bi bi-pencil me-1" />
+					<i class="bi bi-pencil" />
 					Edit
 				</a>
 				<DeleteButton id={api.id} />
@@ -94,7 +95,7 @@ function DeleteButton({ id }: { id: number }) {
 	return (
 		<button
 			type="button"
-			class="btn btn-outline-danger btn-sm"
+			class="btn btn-outline-danger small"
 			disabled={busy}
 			onClick={async () => {
 				// Confirm via the native dialog (same as the Databases page),
@@ -115,7 +116,7 @@ function DeleteButton({ id }: { id: number }) {
 				}
 			}}
 		>
-			<i class="bi bi-trash3 me-1" />
+			<i class="bi bi-trash3" />
 			{busy ? "Deleting…" : "Delete"}
 		</button>
 	)
