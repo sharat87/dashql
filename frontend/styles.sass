@@ -17,9 +17,7 @@
 /*
 	Design tokens
 
-	Color roles this app actually uses. `--*` names are kept so the existing
-	custom rules below (`var(--*)`) and the component/utility blocks resolve
-	identically to before. Two layers: `:root` is light, a `prefers-color-scheme:
+	Color roles this app actually uses. Two layers: `:root` is light, a `prefers-color-scheme:
 	dark` block overrides the dark-adaptive roles (lines, surfaces, emphasis
 	text). Static accents (primary/secondary/danger fills) are near-identical in
 	both, except emphasis/subtle tints which are the theme-dependent bits.
@@ -346,8 +344,6 @@ a, button, .btn, [role="button"], label, summary
 
 .fw-normal
 	font-weight: 400 !important
-.fw-semibold
-	font-weight: 600 !important
 .fw-bold
 	font-weight: 700 !important
 .fs-4

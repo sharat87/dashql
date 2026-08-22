@@ -689,7 +689,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 															key={p.name}
 															class="border rounded px-2 py-1 d-inline-flex align-items-center gap-2"
 														>
-															<span class="font-monospace small fw-semibold">
+															<span class="font-monospace small fw-bold">
 																${p.name}
 															</span>
 															{p.type && (
@@ -838,7 +838,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 												<div class="vstack gap-4">
 													{schema.map((t) => (
 														<div key={`${t.schema}.${t.name}`}>
-															<div class="small fw-semibold text-body-secondary mb-1">
+															<div class="small fw-bold text-body-secondary mb-1">
 																{t.schema}.{t.name}
 															</div>
 															<pre

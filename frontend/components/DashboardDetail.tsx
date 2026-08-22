@@ -51,7 +51,11 @@ export function DashboardDetail({ id }: DashboardDetailProps) {
 			<div class="h-100 overflow-auto">
 				<div class="container py-5 vstack gap-3">
 					<div class="alert alert-danger py-2 mb-0">{error}</div>
-					<a role="button" class="btn-outline-secondary align-self-start" href="/">
+					<a
+						role="button"
+						class="btn-outline-secondary align-self-start"
+						href="/"
+					>
 						Back to databases
 					</a>
 				</div>

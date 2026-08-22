@@ -267,7 +267,7 @@ function ApprovalList({
 									toggleAll((e.target as HTMLInputElement).checked)
 								}
 							/>
-							<span class="small fw-semibold text-body-secondary">
+							<span class="small fw-bold text-body-secondary">
 								All {queries.length}
 							</span>
 						</label>

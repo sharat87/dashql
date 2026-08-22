@@ -75,7 +75,7 @@ export function DatabasesPage() {
 								<tr key={d.id}>
 									<td>
 										<a
-											class="text-decoration-none fw-semibold d-inline-flex align-items-center gap-2"
+											class="text-decoration-none fw-bold d-inline-flex align-items-center gap-2"
 											href={`/databases/${d.id}/edit`}
 										>
 											<i class="bi bi-database text-body-tertiary" />

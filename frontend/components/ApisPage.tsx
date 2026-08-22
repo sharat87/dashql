@@ -82,7 +82,7 @@ export function ApisPage() {
 									href={`/apis/${q.id}`}
 								>
 									<i class="bi bi-hdd-network text-body-tertiary" />
-									<span class="fw-semibold text-truncate">{q.title}</span>
+									<span class="fw-bold text-truncate">{q.title}</span>
 									<span class="small text-body-secondary text-truncate">
 										{q.name}
 									</span>

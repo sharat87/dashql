@@ -48,7 +48,11 @@ export function ApiDetail({ id }: ApiDetailProps) {
 			<div class="h-100 overflow-auto">
 				<div class="container py-5 vstack gap-3">
 					<div class="alert alert-danger py-2 mb-0">{error}</div>
-					<a role="button" class="btn-outline-secondary align-self-start" href="/apis">
+					<a
+						role="button"
+						class="btn-outline-secondary align-self-start"
+						href="/apis"
+					>
 						Back to APIs
 					</a>
 				</div>
@@ -224,7 +228,7 @@ function WriteDetail({ api }: { api: Api }) {
 								key={p.name}
 								class="border rounded px-2 py-1 d-inline-flex align-items-center gap-2"
 							>
-								<span class="font-monospace small fw-semibold">${p.name}</span>
+								<span class="font-monospace small fw-bold">${p.name}</span>
 								{p.type && (
 									<span class="text-body-secondary small">{p.type}</span>
 								)}
