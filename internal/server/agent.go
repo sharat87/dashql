@@ -189,7 +189,9 @@ func systemPrompt() string {
 
 	b.WriteString("TOOL GUIDANCE\n")
 	b.WriteString("- Prefer replace_in_sql for small, targeted edits: its `old` argument must be an exact substring ")
-	b.WriteString("of the current SQL that occurs exactly once.\n")
+	b.WriteString("of the current SQL that occurs exactly once. Consecutive replace_in_sql calls in a single message are ")
+	b.WriteString("applied to the SQL and then verified together as one change — so use several in one message when a ")
+	b.WriteString("column must move in more than one place at once (e.g. SELECT, GROUP BY).\n")
 	b.WriteString("- Use set_sql for full rewrites or brand-new queries. When you set a brand-new or fully-rewritten query ")
 	b.WriteString("and the dashboard has no title yet, also set an appropriate descriptive title (set_title) rather than ")
 	b.WriteString("leaving it empty.\n")
@@ -558,6 +560,121 @@ func pendingToolCall(messages []ChatMessage, id string) *ChatToolCall {
 	return found
 }
 
+// countReplacements returns how many times old occurs as a substring of src,
+// along with the index of its first occurrence (or -1 when it never occurs).
+// Used by the replace_in_sql machinery to enforce the "old must occur exactly
+// once" rule (count) and to know where to splice (idx).
+func countReplacements(old, src string) (count int, idx int) {
+	idx = -1
+	count = 0
+	from := 0
+	for {
+		i := strings.Index(src[from:], old)
+		if i == -1 {
+			break
+		}
+		count++
+		if count == 1 {
+			idx = from + i
+		}
+		from += i + 1
+		if count > 1 {
+			break
+		}
+	}
+	return count, idx
+}
+
+// executeReplaceBatch applies a run of consecutive replace_in_sql calls from a
+// single assistant message as one atomic change. The model issues several
+// replace_in_sql calls together when it wants a set of coordinated edits to the
+// SQL — and those edits are often individually invalid, because each half of a
+// coupled change (e.g. a column used in both SELECT and GROUP BY) only becomes
+// valid once all halves are applied. Verifying each replacement in isolation
+// would reject exactly those coupled batches, which is why this applies every
+// replacement to a working copy first and then verifies the combined SQL once
+// against the selected database.
+//
+// The batch is all-or-nothing: dash is only mutated (and so only persisted by
+// the caller) when every replacement matches exactly once and the combined SQL
+// verifies. Each call gets its own result string: "ok" for the whole batch on
+// success, or the specific error (a bad match, or the combined verification
+// failure) on failure. The callers guarantee every element is a replace_in_sql.
+func (s *Server) executeReplaceBatch(ctx context.Context, userID int64, dash *Dashboard, calls []ChatToolCall) ([]string, bool) {
+	results := make([]string, len(calls))
+
+	dbID := int64(0)
+	if dash.DatabaseID != nil {
+		dbID = *dash.DatabaseID
+	}
+	if dbID <= 0 {
+		for i := range results {
+			results[i] = "error: no database selected, can't verify SQL"
+		}
+		return results, false
+	}
+
+	// Phase 1: apply each replacement to a working copy, in order. A
+	// replacement may target text an earlier one in the batch introduced, so
+	// each match is found against the evolving copy — never against dash.SQL
+	// and never touching the dashboard until the whole batch verifies.
+	workSQL := dash.SQL
+	for i, call := range calls {
+		var args map[string]any
+		if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
+			results[i] = "error: invalid arguments"
+			for j := i + 1; j < len(results); j++ {
+				results[j] = "error: not applied (an earlier replace_in_sql failed)"
+			}
+			return results, false
+		}
+		old, ok1 := args["old"].(string)
+		new, ok2 := args["new"].(string)
+		if !ok1 || !ok2 {
+			results[i] = "error: missing old/new"
+			for j := i + 1; j < len(results); j++ {
+				results[j] = "error: not applied (an earlier replace_in_sql failed)"
+			}
+			return results, false
+		}
+		count, idx := countReplacements(old, workSQL)
+		switch count {
+		case 0:
+			results[i] = "error: old not found"
+			for j := i + 1; j < len(results); j++ {
+				results[j] = "error: not applied (an earlier replace_in_sql failed)"
+			}
+			return results, false
+		case 1:
+			workSQL = workSQL[:idx] + new + workSQL[idx+len(old):]
+		default:
+			results[i] = "error: old appears more than once"
+			for j := i + 1; j < len(results); j++ {
+				results[j] = "error: not applied (an earlier replace_in_sql failed)"
+			}
+			return results, false
+		}
+	}
+
+	// Phase 2: verify the combined SQL once against the database. On failure
+	// nothing is committed; every call in the batch sees the same error so the
+	// model knows the batch as a whole didn't land.
+	newParams, msg := s.verifyFormSQL(ctx, userID, dbID, workSQL)
+	if msg != "" {
+		for i := range results {
+			results[i] = "error: verification failed: " + msg
+		}
+		return results, false
+	}
+
+	dash.SQL = workSQL
+	dash.Params = newParams
+	for i := range results {
+		results[i] = "ok"
+	}
+	return results, true
+}
+
 // executeTool applies a single assistant tool call to the dashboard row the
 // agent is editing and returns the one-line result ("ok" or "error: ...") that
 // becomes the tool-role message content, plus whether a field actually changed
@@ -618,25 +735,11 @@ func (s *Server) executeTool(ctx context.Context, userID int64, dash *Dashboard,
 		if !ok1 || !ok2 {
 			return "error: missing old/new", false
 		}
-		idx := -1
-		count := 0
-		from := 0
-		for {
-			i := strings.Index(dash.SQL[from:], old)
-			if i == -1 {
-				break
+		count, idx := countReplacements(old, dash.SQL)
+		if count != 1 {
+			if count == 0 {
+				return "error: old not found", false
 			}
-			count++
-			idx = from + i
-			from = idx + 1
-			if count > 1 {
-				break
-			}
-		}
-		if count == 0 {
-			return "error: old not found", false
-		}
-		if count > 1 {
 			return "error: old appears more than once", false
 		}
 		newSQL := dash.SQL[:idx] + new + dash.SQL[idx+len(old):]
@@ -880,33 +983,69 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 		// ALL of the pending queries together — so the user sees one approval
 		// list instead of a separate prompt per query.
 		sqlCalls := []ChatToolCall{}
+		rest := []ChatToolCall{}
 		for _, call := range calls {
 			if call.Function.Name == toolExecuteSQL &&
 				pendingToolCall(transcript, call.ID) != nil {
 				sqlCalls = append(sqlCalls, call)
 				continue
 			}
-			result, changed := s.executeTool(r.Context(), uid, dash, call)
-			// A successful tool call mutates the dashboard; persist it so the
-			// edit IS the save. On the first persisted edit in create mode the
-			// row is created here.
-			if changed {
-				if dash.ID == 0 {
-					if err := s.createDashboardRow(r.Context(), uid, dash); err != nil {
-						writeErr(w, err)
-						return
-					}
-				} else if err := s.updateDashboardRow(r.Context(), uid, dash); err != nil {
+			rest = append(rest, call)
+		}
+
+		// persist commits a mutation to the dashboard row. A successful tool
+		// call mutates the dashboard; persisting it IS the save. On the first
+		// persisted edit in create mode the row is created here.
+		persist := func() bool {
+			if dash.ID == 0 {
+				if err := s.createDashboardRow(r.Context(), uid, dash); err != nil {
 					writeErr(w, err)
-					return
+					return false
 				}
+			} else if err := s.updateDashboardRow(r.Context(), uid, dash); err != nil {
+				writeErr(w, err)
+				return false
 			}
+			return true
+		}
+		appendToolResult := func(call ChatToolCall, result string) {
 			transcript = append(transcript, ChatMessage{
 				Role:       "tool",
 				ToolCallID: call.ID,
 				Name:       call.Function.Name,
 				Content:    &result,
 			})
+		}
+
+		// Run the non-approval calls in order, but treat each run of consecutive
+		// replace_in_sql calls as a single atomic batch (see executeReplaceBatch):
+		// the model issues several replacements together for coupled edits that
+		// are only valid once every replacement is applied, so they are applied
+		// to the SQL and verified as one change rather than each in isolation.
+		for j := 0; j < len(rest); {
+			call := rest[j]
+			if call.Function.Name == "replace_in_sql" {
+				k := j
+				for k < len(rest) && rest[k].Function.Name == "replace_in_sql" {
+					k++
+				}
+				batch := rest[j:k]
+				results, changed := s.executeReplaceBatch(r.Context(), uid, dash, batch)
+				if changed && !persist() {
+					return
+				}
+				for m, call := range batch {
+					appendToolResult(call, results[m])
+				}
+				j = k
+				continue
+			}
+			result, changed := s.executeTool(r.Context(), uid, dash, call)
+			if changed && !persist() {
+				return
+			}
+			appendToolResult(call, result)
+			j++
 		}
 		if len(sqlCalls) > 0 {
 			// Pause: collect the current pending query set (all questions the

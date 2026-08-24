@@ -322,6 +322,138 @@ func TestExecuteToolErrors(t *testing.T) {
 	}
 }
 
+// TestCountReplacements verifies countReplacements counts substring
+// occurrences and reports the index of the first. Pure — no DB needed.
+func TestCountReplacements(t *testing.T) {
+	cases := []struct {
+		old, src string
+		count    int
+		idx      int
+	}{
+		{"SELECT", "SELECT 1", 1, 0},
+		{"x", "SELECT a WHERE a = x", 1, 19},
+		{"a", "SELECT a, a FROM t", 2, 7},
+		{"zzz", "SELECT 1", 0, -1},
+	}
+	for _, c := range cases {
+		count, idx := countReplacements(c.old, c.src)
+		if count != c.count || idx != c.idx {
+			t.Errorf("countReplacements(%q,%q) = (%d,%d), want (%d,%d)", c.old, c.src, count, idx, c.count, c.idx)
+		}
+	}
+}
+
+// TestExecuteReplaceBatchCouple verifies the batch-apply behavior that this
+// change exists for: two replace_in_sql calls in one message that are each
+// individually invalid but jointly valid are applied and verified together as
+// one change, so both succeed rather than both failing. DB-backed; skips
+// without DB_URL.
+func TestExecuteReplaceBatchCouple(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
+
+	// Deliberately the dashboard-210 shape: switching a column that appears in
+	// BOTH the SELECT and the GROUP BY. Each half on its own is invalid SQL
+	// (select a column while grouping by a different one), so verifying them
+	// individually rejects the batch nobody could have intended to split.
+	dash := &Dashboard{
+		SQL:        "SELECT migration_name FROM migration_log GROUP BY migration_name",
+		DatabaseID: dbPtr(dbID),
+	}
+	batch := []ChatToolCall{
+		newToolCall("replace_in_sql", `{"old":"SELECT migration_name","new":"SELECT created_at"}`),
+		newToolCall("replace_in_sql", `{"old":"GROUP BY migration_name","new":"GROUP BY created_at"}`),
+	}
+
+	results, changed := s.executeReplaceBatch(context.Background(), uid, dash, batch)
+	if !changed {
+		t.Fatalf("batch should have changed the dashboard")
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected 2 results, got %d: %#v", len(results), results)
+	}
+	for i, r := range results {
+		if r != "ok" {
+			t.Fatalf("result %d = %q, want ok", i, r)
+		}
+	}
+	want := "SELECT created_at FROM migration_log GROUP BY created_at"
+	if dash.SQL != want {
+		t.Fatalf("dash.SQL = %q, want %q", dash.SQL, want)
+	}
+	// The combined SQL is valid, so its params re-derived cleanly (none here).
+	if dash.Params == nil {
+		t.Fatalf("params should be a non-nil, empty set after a batch SQL edit")
+	}
+}
+
+// TestExecuteReplaceBatchBadMatchFailsWholeBatch verifies a single bad match
+// inside a batch aborts the whole batch: later replacements are not applied and
+// the dashboard is left untouched. DB-backed; skips without DB_URL.
+func TestExecuteReplaceBatchBadMatchFailsWholeBatch(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
+
+	dash := &Dashboard{
+		SQL:        "SELECT migration_name FROM migration_log GROUP BY migration_name",
+		DatabaseID: dbPtr(dbID),
+	}
+	// First replace targets text that doesn't exist (typo), second is a
+	// perfectly good edit. The batch must not apply either.
+	batch := []ChatToolCall{
+		newToolCall("replace_in_sql", `{"old":"SELECT nope_column","new":"SELECT created_at"}`),
+		newToolCall("replace_in_sql", `{"old":"GROUP BY migration_name","new":"GROUP BY created_at"}`),
+	}
+
+	results, changed := s.executeReplaceBatch(context.Background(), uid, dash, batch)
+	if changed {
+		t.Fatal("batch with a bad match should not change the dashboard")
+	}
+	if !strings.Contains(results[0], "old not found") {
+		t.Fatalf("result 0 = %q, want a not-found error", results[0])
+	}
+	if !strings.Contains(results[1], "not applied") {
+		t.Fatalf("result 1 = %q, want a not-applied marker", results[1])
+	}
+	if dash.SQL != "SELECT migration_name FROM migration_log GROUP BY migration_name" {
+		t.Fatalf("dash.SQL should be untouched, got %q", dash.SQL)
+	}
+}
+
+// TestExecuteReplaceBatchVerifyFailureFailsWholeBatch verifies that when the
+// combined SQL of a batch genuinely fails verification, no edit is applied and
+// every call in the batch reports the verification error. DB-backed; skips
+// without DB_URL.
+func TestExecuteReplaceBatchVerifyFailureFailsWholeBatch(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
+
+	dash := &Dashboard{
+		SQL:        "SELECT migration_name FROM migration_log GROUP BY migration_name",
+		DatabaseID: dbPtr(dbID),
+	}
+	// Each edit is individually fine, but the combined SQL references a column
+	// that doesn't exist, so the joint verification fails — and the whole batch
+	// is rejected, not half-applied.
+	batch := []ChatToolCall{
+		newToolCall("replace_in_sql", `{"old":"SELECT migration_name","new":"SELECT bogus_col"}`),
+		newToolCall("replace_in_sql", `{"old":"GROUP BY migration_name","new":"GROUP BY bogus_col"}`),
+	}
+
+	results, changed := s.executeReplaceBatch(context.Background(), uid, dash, batch)
+	if changed {
+		t.Fatal("batch that doesn't verify should not change the dashboard")
+	}
+	for i, r := range results {
+		if !strings.Contains(r, "verification failed") {
+			t.Fatalf("result %d = %q, want a verification-failed error", i, r)
+		}
+	}
+	if dash.SQL != "SELECT migration_name FROM migration_log GROUP BY migration_name" {
+		t.Fatalf("dash.SQL should be untouched, got %q", dash.SQL)
+	}
+}
+
 // TestDashboardFormRoundTrip verifies the Dashboard <-> agentForm conversion
 // preserves every field. Params are just names now (derived from the SQL), so
 // they copy straight across. Pure — no DB needed.
