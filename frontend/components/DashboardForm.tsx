@@ -543,6 +543,18 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 						label="Form tabs"
 						tabs={[
 							{
+								key: "preview",
+								label: "Preview",
+								bodyClass: "d-flex flex-column",
+								children: (
+									<PreviewDashboard
+										databaseId={databaseId}
+										sql={sql}
+										params={params}
+									/>
+								),
+							},
+							{
 								key: "details",
 								label: "Dashboard Details",
 								bodyClass: "container py-4",
@@ -754,18 +766,6 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 											</div>
 										</form>
 									</>
-								),
-							},
-							{
-								key: "preview",
-								label: "Preview",
-								bodyClass: "d-flex flex-column",
-								children: (
-									<PreviewDashboard
-										databaseId={databaseId}
-										sql={sql}
-										params={params}
-									/>
 								),
 							},
 						]}
