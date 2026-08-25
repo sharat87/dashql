@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -68,15 +69,14 @@ func sendEmail(ctx context.Context, to, subject, text string) error {
 	return nil
 }
 
-// requestBaseURL is the origin to build emailed links against, taken from
-// the request itself: https when the request arrived over TLS (directly or
-// via a proxy setting X-Forwarded-Proto), and whatever Host the client used.
-func requestBaseURL(r *http.Request) string {
-	scheme := "http"
-	if isHTTPS(r) {
-		scheme = "https"
-	}
-	return scheme + "://" + r.Host
+// baseURL is the origin to build emailed links against, from BASE_URL
+// (required at boot). It is deliberately NOT taken from the request: forgot
+// is a public endpoint, so anyone could send a Host header of their choosing
+// and have the owner's inbox receive a real reset link pointing at their
+// domain. A trailing slash is tolerated so the paths below always join
+// cleanly.
+func baseURL() string {
+	return strings.TrimRight(os.Getenv("BASE_URL"), "/")
 }
 
 // sendVerificationEmail issues a fresh verify token for the user (replacing
@@ -87,7 +87,7 @@ func (s *Server) sendVerificationEmail(r *http.Request, userID int64, email stri
 	if err != nil {
 		return err
 	}
-	link := requestBaseURL(r) + "/verify?token=" + token
+	link := baseURL() + "/verify?token=" + token
 	return sendEmail(r.Context(), email, "Verify your DashQL email",
 		"Click to verify your email address and finish setting up DashQL:\n\n"+
 			link+"\n\n"+
@@ -101,7 +101,7 @@ func (s *Server) sendResetEmail(r *http.Request, userID int64, email string) err
 	if err != nil {
 		return err
 	}
-	link := requestBaseURL(r) + "/reset?token=" + token
+	link := baseURL() + "/reset?token=" + token
 	return sendEmail(r.Context(), email, "Reset your DashQL password",
 		"Click to choose a new DashQL password:\n\n"+
 			link+"\n\n"+

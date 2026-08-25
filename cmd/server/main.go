@@ -30,6 +30,11 @@ func main() {
 	if os.Getenv("RESEND_FROM") == "" {
 		log.Fatal("RESEND_FROM environment variable is required")
 	}
+	// Emailed links are built from BASE_URL, never from the request's Host
+	// header (which anyone hitting the public forgot endpoint controls).
+	if os.Getenv("BASE_URL") == "" {
+		log.Fatal("BASE_URL environment variable is required")
+	}
 
 	database, err := db.Connect(dbURL)
 	if err != nil {

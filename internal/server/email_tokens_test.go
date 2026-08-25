@@ -37,24 +37,19 @@ func TestEmailTokenHash(t *testing.T) {
 
 // TestRequestBaseURL covers the origin emailed links are built against: the
 // Host the client used, over https only when TLS or the proxy header says so.
-func TestRequestBaseURL(t *testing.T) {
+func TestBaseURL(t *testing.T) {
 	cases := []struct {
-		host  string
-		proto string // X-Forwarded-Proto; "" leaves the header unset
-		want  string
+		env  string
+		want string
 	}{
-		{"localhost:7050", "", "http://localhost:7050"},
-		{"dashql.example.com", "https", "https://dashql.example.com"},
-		{"dashql.example.com", "http", "http://dashql.example.com"},
+		{"https://dashql.example.com", "https://dashql.example.com"},
+		{"https://dashql.example.com/", "https://dashql.example.com"},
+		{"http://localhost:7050", "http://localhost:7050"},
 	}
 	for _, c := range cases {
-		r := httptest.NewRequest(http.MethodGet, "/", nil)
-		r.Host = c.host
-		if c.proto != "" {
-			r.Header.Set("X-Forwarded-Proto", c.proto)
-		}
-		if got := requestBaseURL(r); got != c.want {
-			t.Errorf("requestBaseURL(host=%q, proto=%q) = %q, want %q", c.host, c.proto, got, c.want)
+		t.Setenv("BASE_URL", c.env)
+		if got := baseURL(); got != c.want {
+			t.Errorf("baseURL() with BASE_URL=%q = %q, want %q", c.env, got, c.want)
 		}
 	}
 }

@@ -49,8 +49,9 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   expiry: verify 24h, reset 1h; one live token per user+purpose) in
   `internal/server/email_tokens.go`. Mail goes out through Resend's HTTP API
   in `internal/server/email.go` — plain text, no SDK. A send failure is a
-  500, never swallowed. Link URLs are built from the request's `Host` and
-  `X-Forwarded-Proto`; there is no base-URL env var.
+  500, never swallowed. Link URLs are built from `BASE_URL`, never from the
+  request's `Host` header — `/forgot` is public, so a request-derived origin
+  would let anyone mail the owner a reset link pointing at their own domain.
 
 ## API contract
 
@@ -104,8 +105,9 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 ## Environment
 
 - Minimal env vars. `.env` holds `DB_URL`, `DEEPINFRA_API_KEY` (agent chat),
-  `RESEND_API_KEY` + `RESEND_FROM` (verification and reset mail). All four
-  are required at boot — the server refuses to start without them. `PORT`
+  `RESEND_API_KEY` + `RESEND_FROM` (verification and reset mail), and
+  `BASE_URL` (the public origin, used for emailed links). All five are
+  required at boot — the server refuses to start without them. `PORT`
   overrides the listen port (default `7050`). Every new env var needs
   explicit approval.
 - No dotenv library — shell sources `.env` before startup.
