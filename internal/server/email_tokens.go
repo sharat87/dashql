@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -143,6 +144,10 @@ func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"email is already verified"}`, http.StatusBadRequest)
 		return
 	}
+	if !s.resendLimit.allow(strconv.FormatInt(u.ID, 10)) {
+		writeRateLimited(w)
+		return
+	}
 	if err := s.sendVerificationEmail(r, u.ID, u.Email); err != nil {
 		http.Error(w, jsonError(err), http.StatusInternalServerError)
 		return
@@ -164,6 +169,14 @@ func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(req.Email))
+	// Bound the mail flood, before the lookup so the limiter itself can't be
+	// used to tell registered addresses apart. Each request also replaces
+	// the outstanding token, so the per-email cap is what keeps a stranger
+	// from invalidating the owner's live reset link at will.
+	if !s.forgotIPLimit.allow(clientIP(r)) || !s.forgotEmailLimit.allow(email) {
+		writeRateLimited(w)
+		return
+	}
 
 	var userID int64
 	err := s.db.QueryRow(r.Context(),

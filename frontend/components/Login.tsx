@@ -75,6 +75,7 @@ export function Login({ mode, onAuthenticated }: LoginProps) {
 							mode === "login" ? "current-password" : "new-password"
 						}
 						required
+						minLength={mode === "signup" ? 8 : undefined}
 						value={password}
 						onInput={(e) => setPassword((e.target as HTMLInputElement).value)}
 					/>

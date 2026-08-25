@@ -72,20 +72,23 @@ func (s *Server) fetchApi(ctx context.Context, userID, id int64) (*Api, error) {
 	return &a, nil
 }
 
-// fetchApiByName is the unscoped public lookup by endpoint slug — the public
-// write API (/api/q/{name}) is authorized by its Bearer key, not a session, so
-// it fetches by name regardless of owner. It returns the owner's user_id so
-// the caller can connect to the api's database as that owner.
-func (s *Server) fetchApiByName(ctx context.Context, name string) (*Api, error) {
+// fetchApiByKeyHash is the unscoped public lookup by API-key hash — the
+// public write API (/api/q/{name}) is authorized by its Bearer key, not a
+// session, so the key is the identity and the row is found by it regardless
+// of owner. It returns the owner's user_id so the caller can connect to the
+// api's database as that owner. Keys are 256-bit random, so a hash matches
+// at most one row in practice; an empty hash never matches (keys are never
+// stored empty, and the query refuses it anyway).
+func (s *Server) fetchApiByKeyHash(ctx context.Context, keyHash string) (*Api, error) {
 	var a Api
 	var stored qParamsJSON
-	// `name` is NOT NULL on apis, so it scans directly into the struct string.
 	err := s.db.QueryRow(ctx, `
 		SELECT id, name, title, description, sql, params, database_id,
-		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
+		       true AS has_api_key,
 		       created_at, updated_at, user_id
-		FROM apis WHERE name = $1
-	`, name).Scan(
+		FROM apis WHERE api_key_hash = $1 AND api_key_hash <> ''
+		ORDER BY id LIMIT 1
+	`, keyHash).Scan(
 		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
 		&stored, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt, &a.UserID,
 	)
@@ -334,16 +337,14 @@ func (s *Server) regenerateApiKey(w http.ResponseWriter, r *http.Request) {
 
 // servePublicApi handles POST /api/q/{name} — the API-key-protected write
 // endpoint consumed by external apps. Auth is the Bearer API key in the
-// Authorization header. An unknown name returns 404 even with a key.
+// Authorization header, and it comes first: the api is looked up by the
+// key's hash, and only then is the name checked against it. So without a
+// valid key every name answers the same 401 — nobody can enumerate which
+// endpoints exist — and a valid key learns nothing beyond its own api.
 func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/api/q/")
 	if name == "" || !regexp.MustCompile(queryNamePattern).MatchString(name) {
 		http.NotFound(w, r)
-		return
-	}
-	a, err := s.fetchApiByName(r.Context(), name)
-	if err != nil {
-		handleQueryErr(w, err)
 		return
 	}
 
@@ -352,16 +353,17 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"missing API key"}`, http.StatusUnauthorized)
 		return
 	}
-	var storedHash string
-	err = s.db.QueryRow(r.Context(),
-		`SELECT api_key_hash FROM apis WHERE id = $1`, a.ID,
-	).Scan(&storedHash)
+	a, err := s.fetchApiByKeyHash(r.Context(), apiKeyHash(key))
+	if errors.Is(err, errNotFound) {
+		http.Error(w, `{"error":"invalid API key"}`, http.StatusUnauthorized)
+		return
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	if storedHash == "" || !hashEqual(apiKeyHash(key), storedHash) {
-		http.Error(w, `{"error":"invalid API key"}`, http.StatusUnauthorized)
+	if a.Name != name {
+		http.NotFound(w, r)
 		return
 	}
 

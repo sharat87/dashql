@@ -6,6 +6,7 @@ import (
 	"embed"
 	"io/fs"
 	"net/http"
+	"strings"
 )
 
 //go:embed all:frontend/dist
@@ -18,5 +19,32 @@ func StaticFS() http.FileSystem {
 	if err != nil {
 		panic(err)
 	}
-	return http.FS(sub)
+	return filesOnly{http.FS(sub)}
+}
+
+// filesOnly is the production view of the bundle: no directory listings
+// (http.FileServer renders one for any directory without an index.html) and
+// no source maps (the build emits main.js.map for local debugging; it is the
+// whole frontend source and has no business being served publicly). The dev
+// build (staticfs_dev.go) serves the directory as is.
+type filesOnly struct{ fs http.FileSystem }
+
+func (f filesOnly) Open(name string) (http.File, error) {
+	if strings.HasSuffix(name, ".map") {
+		return nil, fs.ErrNotExist
+	}
+	file, err := f.fs.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	if fi.IsDir() {
+		file.Close()
+		return nil, fs.ErrNotExist
+	}
+	return file, nil
 }

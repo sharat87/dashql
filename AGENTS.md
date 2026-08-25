@@ -29,8 +29,25 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 
 ## Auth
 
-- In-house: email + password (bcrypt), session cookie stored in a DB row,
-  renewed per request.
+- In-house: email + password (bcrypt, minimum 8 characters — the one rule,
+  in `hashPassword`), session cookie renewed per request. The `sessions`
+  row stores only the sha256 of the cookie token (`token_hash`, like
+  `email_tokens` and `apis.api_key_hash`) — the plaintext exists nowhere
+  but the browser. The cookie is `HttpOnly`, `SameSite=Lax`, and `Secure`
+  whenever `BASE_URL` is https (or the request itself was).
+- Hardening that applies to every request lives in one file,
+  `internal/server/hardening.go`, wired at the top of `ServeHTTP`: security
+  headers (CSP locked to self + Google Fonts, `frame-ancestors 'none'`,
+  `nosniff`, `Referrer-Policy`, HSTS when `BASE_URL` is https), a 4 MiB
+  request-body cap on `/api/*`, and a same-origin check (`Origin` /
+  `Sec-Fetch-Site`) on every state-changing `/api/*` call except the
+  key-authed `/api/q/*`. Adding an external asset host means editing the
+  CSP there.
+- Rate limits (`internal/server/ratelimit.go`, in-memory fixed windows):
+  login 20/min per IP, forgot 30/hour per IP and 5/hour per email,
+  resend-verification 5/hour per user. IP means `RemoteAddr` — behind a
+  proxy that is one address for everyone, on purpose (`X-Forwarded-For` is
+  client-controlled). Over the limit is a `429`.
 - Signup allowlist: only `shrikantsharat.k@gmail.com` can sign up, enforced in
   `internal/server/allowlist.go` — the ONE obvious place to relax it. Removing
   that restriction is a one-line change.
@@ -57,6 +74,12 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 
 - `/api/*` returns JSON. Auth'd endpoints return `401` when signed out; the
   client bounces to `/login`.
+- `POST /api/q/{name}` (public write API) authenticates by Bearer key
+  first — the api row is looked up by the key's hash, then the name is
+  compared — so a missing/wrong key is `401` for every name (no
+  enumeration) and only a valid key can get a `404` for a wrong name.
+- The production static handler (`staticfs_prod.go`) serves files only: no
+  directory listings, no `.map` source maps.
 - `GET /api/auth/me` is safe signed-out (returns 401 → client treats as null).
 - Endpoints:
   - `POST /api/auth/signup` `{email, password}`

@@ -58,7 +58,27 @@ function renderMarkdown(source: string): string {
 
 	// marked.parse is synchronous unless the input contains async extensions;
 	// with { async: false } it returns a plain string.
-	const html = DOMPurify.sanitize(marked.parse(source, { async: false }))
+	const html = DOMPurify.sanitize(marked.parse(source, { async: false }), {
+		// DOMPurify's default allow-list is "anything that can't run
+		// script", which still includes forms, inputs, images and styles.
+		// Chat content is model output that may be echoing whatever it read
+		// from the user's database, so it must not be able to render a
+		// same-origin "re-enter your password" form, fire an <img> beacon,
+		// or restyle the page. Prose, links, lists, tables and code are all
+		// it needs.
+		FORBID_TAGS: [
+			"form",
+			"input",
+			"button",
+			"select",
+			"textarea",
+			"img",
+			"style",
+			"svg",
+			"math",
+		],
+		FORBID_ATTR: ["style", "action", "srcset", "formaction"],
+	})
 	htmlCache.set(source, html)
 	return html
 }

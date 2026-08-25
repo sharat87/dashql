@@ -7,6 +7,7 @@ import (
 	"net/mail"
 	"net/url"
 	"os"
+	"time"
 
 	"dashql/internal/db"
 	"dashql/internal/server"
@@ -72,7 +73,18 @@ func main() {
 	}
 	addr := ":" + port
 	log.Printf("Server listening on http://localhost%s", addr)
-	if err := http.ListenAndServe(addr, srv); err != nil {
+	httpServer := &http.Server{
+		Addr:    addr,
+		Handler: srv,
+		// A client must finish sending headers and body promptly; a
+		// half-open connection is not allowed to hold a goroutine forever.
+		// There is deliberately no WriteTimeout: an agent chat turn can
+		// legitimately take minutes to answer.
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	if err := httpServer.ListenAndServe(); err != nil {
 		log.Fatalf("Server failed: %v", err)
 	}
 }

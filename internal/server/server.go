@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -12,10 +13,23 @@ import (
 
 type Server struct {
 	db *pgxpool.Pool
+
+	// Limiters for the endpoints that are public or cheap to abuse; see
+	// ratelimit.go for why they are keyed the way they are.
+	loginLimit       *rateLimiter // per client IP
+	forgotIPLimit    *rateLimiter // per client IP
+	forgotEmailLimit *rateLimiter // per requested email
+	resendLimit      *rateLimiter // per signed-in user
 }
 
 func New(db *pgxpool.Pool) *Server {
-	return &Server{db: db}
+	return &Server{
+		db:               db,
+		loginLimit:       newRateLimiter(20, time.Minute),
+		forgotIPLimit:    newRateLimiter(30, time.Hour),
+		forgotEmailLimit: newRateLimiter(5, time.Hour),
+		resendLimit:      newRateLimiter(5, time.Hour),
+	}
 }
 
 // isPublicPath reports whether r may proceed without a valid session:
@@ -63,6 +77,16 @@ func isUnverifiedAllowedPath(r *http.Request) bool {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	setSecurityHeaders(w)
+	if isStateChanging(r) && !isSameOrigin(r) {
+		w.Header().Set("Content-Type", "application/json")
+		http.Error(w, `{"error":"cross-origin request refused"}`, http.StatusForbidden)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+	}
+
 	u, err := s.loadSession(r)
 	if err != nil {
 		// A DB hiccup during session lookup must not be silently treated as

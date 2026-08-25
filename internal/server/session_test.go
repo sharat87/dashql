@@ -1,0 +1,115 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/bcrypt"
+
+	"dashql/migrations"
+)
+
+// TestSessionTokenStoredHashed walks the real cookie flow — log in, use the
+// cookie, log out — and checks that the sessions row never holds the cookie
+// value itself, only its sha256 (migration 021).
+func TestSessionTokenStoredHashed(t *testing.T) {
+	dbURL := os.Getenv("DB_URL")
+	if dbURL == "" {
+		t.Skip("DB_URL not set; skipping DB-backed test")
+	}
+	pool, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if err := migrations.Run(pool); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	const password = "correct horse battery"
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	email := fmt.Sprintf("sess-%d-%d@dashql.local", time.Now().UnixNano(), atomic.AddInt64(&testUserSeq, 1))
+	var userID int64
+	if err := pool.QueryRow(context.Background(),
+		`INSERT INTO users (email, password_hash, email_verified_at) VALUES ($1, $2, NOW()) RETURNING id`,
+		email, string(hash),
+	).Scan(&userID); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID)
+	})
+
+	s := New(pool)
+	body, _ := json.Marshal(map[string]string{"email": email, "password": password})
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(string(body))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login: status %d body %s", rec.Code, rec.Body.String())
+	}
+	var cookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			cookie = c
+		}
+	}
+	if cookie == nil || cookie.Value == "" {
+		t.Fatal("login did not set the session cookie")
+	}
+	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
+		t.Errorf("cookie flags: HttpOnly=%v SameSite=%v", cookie.HttpOnly, cookie.SameSite)
+	}
+
+	var stored int
+	if err := pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM sessions WHERE user_id = $1 AND token_hash = $2`, userID, cookie.Value,
+	).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != 0 {
+		t.Error("the plaintext cookie value must never be stored")
+	}
+	if err := pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM sessions WHERE user_id = $1 AND token_hash = $2`, userID, sessionTokenHash(cookie.Value),
+	).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != 1 {
+		t.Errorf("sessions rows with the cookie's hash = %d, want 1", stored)
+	}
+
+	// The cookie resolves to the user; after logout it no longer does.
+	me := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	me.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, me)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), email) {
+		t.Fatalf("me with cookie: status %d body %s", rec.Code, rec.Body.String())
+	}
+	out := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	out.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, out)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("logout: status %d", rec.Code)
+	}
+	me = httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	me.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, me)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("me after logout: status %d, want 401", rec.Code)
+	}
+}

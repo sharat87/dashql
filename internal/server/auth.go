@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +22,20 @@ import (
 const (
 	sessionCookieName = "dashql_session"
 	sessionTTL        = 30 * 24 * time.Hour
+
+	// minPasswordLength is the one rule on new passwords. bcrypt caps input
+	// at 72 bytes (see hashPassword); anything shorter than this is a
+	// guessable password, not a typo.
+	minPasswordLength = 8
 )
+
+// sessionTokenHash is the stored form of a session token: sha256 hex, like
+// email tokens and API keys. The cookie carries the plaintext; the sessions
+// row holds only the hash, so a leaked table is not a set of usable logins.
+func sessionTokenHash(token string) string {
+	h := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(h[:])
+}
 
 // emailPattern is a deliberately basic format check (mirrors the DB CHECK in
 // the users migration) — no MX lookup, no RFC 5322 edge cases. It exists to
@@ -58,14 +73,15 @@ func (s *Server) loadSession(r *http.Request) (*User, error) {
 	if err != nil || c.Value == "" {
 		return nil, nil
 	}
+	hash := sessionTokenHash(c.Value)
 	var u User
 	var expiresAt time.Time
 	err = s.db.QueryRow(r.Context(), `
 		SELECT u.id, u.email, u.email_verified_at IS NOT NULL, s.expires_at
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
-		WHERE s.token = $1
-	`, c.Value).Scan(&u.ID, &u.Email, &u.EmailVerified, &expiresAt)
+		WHERE s.token_hash = $1
+	`, hash).Scan(&u.ID, &u.Email, &u.EmailVerified, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -73,14 +89,14 @@ func (s *Server) loadSession(r *http.Request) (*User, error) {
 		return nil, err
 	}
 	if time.Now().After(expiresAt) {
-		if _, err := s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token = $1`, c.Value); err != nil {
+		if _, err := s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, hash); err != nil {
 			return nil, err
 		}
 		return nil, nil
 	}
 	if _, err := s.db.Exec(r.Context(),
-		`UPDATE sessions SET expires_at = $1 WHERE token = $2`,
-		time.Now().Add(sessionTTL), c.Value,
+		`UPDATE sessions SET expires_at = $1 WHERE token_hash = $2`,
+		time.Now().Add(sessionTTL), hash,
 	); err != nil {
 		return nil, err
 	}
@@ -94,7 +110,7 @@ func setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   isHTTPS(r),
+		Secure:   isHTTPS(r) || baseURLIsHTTPS(),
 		MaxAge:   int(sessionTTL.Seconds()),
 	})
 }
@@ -106,11 +122,15 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   isHTTPS(r),
+		Secure:   isHTTPS(r) || baseURLIsHTTPS(),
 		MaxAge:   -1,
 	})
 }
 
+// isHTTPS reports whether this request arrived over TLS, directly or via a
+// proxy that says so. The cookie's Secure flag also consults BASE_URL
+// (baseURLIsHTTPS) so a proxy that doesn't forward the scheme can't
+// silently downgrade it.
 func isHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
@@ -252,6 +272,12 @@ func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	// Bound password guessing. Keyed by IP only: a per-email limit would let
+	// anyone lock the owner out by hammering their address.
+	if !s.loginLimit.allow(clientIP(r)) {
+		writeRateLimited(w)
+		return
+	}
 	var req struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
@@ -294,8 +320,8 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, userID in
 		return err
 	}
 	if _, err := s.db.Exec(r.Context(),
-		`INSERT INTO sessions (token, user_id, expires_at) VALUES ($1, $2, $3)`,
-		token, userID, time.Now().Add(sessionTTL),
+		`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)`,
+		sessionTokenHash(token), userID, time.Now().Add(sessionTTL),
 	); err != nil {
 		return err
 	}
@@ -306,7 +332,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, userID in
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
-		if _, err := s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token = $1`, c.Value); err != nil {
+		if _, err := s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, sessionTokenHash(c.Value)); err != nil {
 			http.Error(w, jsonError(err), http.StatusInternalServerError)
 			return
 		}
@@ -326,10 +352,14 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 }
 
 // hashPassword bcrypt-hashes a new password, mapping an over-long input to a
-// 400 rather than a generic 500. Shared by signup and change-password.
+// 400 rather than a generic 500. Shared by signup, change-password and
+// reset, so the length rule lives here once.
 func hashPassword(password string) (string, error) {
 	if password == "" {
 		return "", fmt.Errorf("password is required")
+	}
+	if len(password) < minPasswordLength {
+		return "", fmt.Errorf("password must be at least %d characters", minPasswordLength)
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if errors.Is(err, bcrypt.ErrPasswordTooLong) {

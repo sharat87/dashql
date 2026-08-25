@@ -921,6 +921,13 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"select a database first — the agent needs one to build and verify the dashboard's SQL"}`, http.StatusBadRequest)
 			return
 		}
+		// The first persisted edit inserts this id as the dashboard's
+		// database, so it must be one of the user's own — as with every
+		// other cross-user id, a foreign one is simply "not found".
+		if _, err := s.fetchDatabase(r.Context(), uid, form.DatabaseID); err != nil {
+			handleQueryErr(w, err)
+			return
+		}
 		dbID := form.DatabaseID
 		dash = &Dashboard{
 			Title:       form.Title,

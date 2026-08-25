@@ -21,6 +21,9 @@ export function VerifyEmail({ signedIn, onVerified }: VerifyEmailProps) {
 
 	useEffect(() => {
 		const token = new URLSearchParams(window.location.search).get("token")
+		// Drop the token from the address bar and history right away: it is
+		// a secret, and nothing else on this page needs the query string.
+		window.history.replaceState(null, "", window.location.pathname)
 		if (!token) {
 			setStatus("missing")
 			return

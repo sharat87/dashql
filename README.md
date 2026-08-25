@@ -86,8 +86,10 @@ curl -X POST https://your-host/api/q/errors \
 
 The key is a long random token; DashQL stores only its SHA-256 hash. Each
 `write` query has its own key, so you can revoke one app's access without
-touching the others (regenerate the key). A request with a `select` query's
-name returns 404 — dashboards are never exposed as write APIs.
+touching the others (regenerate the key). The key is checked before the
+name: without a valid key every name answers 401, so the set of endpoints
+can't be enumerated; a valid key whose api has a different name gets 404.
+Dashboards are never exposed as write APIs.
 
 ## Tech stack
 

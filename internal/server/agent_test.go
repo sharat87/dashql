@@ -67,10 +67,10 @@ func newTestAgentServer(t *testing.T) (*Server, int64) {
 }
 
 // withTestUser stamps the test user onto the request context so the auth-gated
-// handlers under test see a logged-in user (the real ServeHTTP middleware
-// would have done this).
+// handlers under test see a logged-in, verified user (the real ServeHTTP
+// middleware would have done this from the session row).
 func withTestUser(r *http.Request, userID int64) *http.Request {
-	return withUser(r, &User{ID: userID})
+	return withUser(r, &User{ID: userID, EmailVerified: true})
 }
 
 // insertTestDatabase inserts a configured-database row that mirrors DB_URL, so
