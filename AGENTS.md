@@ -85,14 +85,21 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 
 ## UI / engineering principles (the part that matters)
 
-- **The phone is the primary target, and it is not a small desktop.**
+- **Desktop is the primary target.** Authoring — writing SQL, editing
+  scripts, configuring databases, working with the agent — happens on a
+  desktop. Design those surfaces for a wide screen and a mouse.
+- **Phone is secondary but must not be broken.** It is expected to be used
+  for *viewing*: dashboards, script run histories, checking whether a job
+  ran. Those pages need to work well at 375px; form/editor pages need to
+  be usable there, not polished.
 - Never size anything with `vh` — use `dvh` for the app shell and `h-100`
   inside it. `100vh` on a phone is the viewport with chrome retracted.
 - Things that share a screen shrink for each other (`flex: 0 1 auto` +
   `max-height: 100%`) instead of each claiming a slice of the viewport.
-- Assume `:hover` is a lie on touch — any custom hover needs a reset in a
-  `@media (hover: none)` block (see `frontend/styles.sass`).
-- Check the 375px width before shipping a bar/row of controls.
+- Custom `:hover` styling needs a reset in a `@media (hover: none)` block
+  (see `frontend/styles.sass`) so it doesn't stick on touch.
+- Check the 375px width before shipping a bar/row of controls on a view
+  page.
 - Prefer Bootstrap utility classes inline; avoid custom CSS classes unless
   utilities can't express the layout.
 - No hardcoded light-theme classes (`bg-white`, `text-dark`) — use adaptive
