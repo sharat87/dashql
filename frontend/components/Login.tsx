@@ -91,19 +91,17 @@ export function Login({ mode, onAuthenticated }: LoginProps) {
 				    rather than squeezing side by side. */}
 				<div class="d-flex flex-wrap gap-3">
 					{mode === "login" ? (
-						<>
-							<a class="small text-decoration-none" href="/signup">
-								Need an account? Sign up
-							</a>
-							<a class="small text-decoration-none" href="/forgot">
-								Forgot password?
-							</a>
-						</>
+						<a class="small text-decoration-none" href="/signup">
+							Need an account? Sign up
+						</a>
 					) : (
 						<a class="small text-decoration-none" href="/login">
 							Already have an account? Log in
 						</a>
 					)}
+					<a class="small text-decoration-none" href="/forgot">
+						Forgot password?
+					</a>
 				</div>
 			</form>
 		</AuthShell>
