@@ -432,7 +432,10 @@ export interface ScriptAgentForm {
 	title: string
 	description: string
 	schedule: string
+	timezone: string
 	code: string
+	// The browser's zone, so the agent can interpret "my time". Sent only.
+	clientTimezone?: string
 }
 
 // One turn of the script coding agent (same protocol as agentChat: the
@@ -485,6 +488,7 @@ export interface ScriptSpec {
 	description: string
 	code: string
 	schedule: string
+	timezone: string
 	enabled: boolean
 }
 

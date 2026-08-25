@@ -26,7 +26,7 @@ func scriptCall(id, name string, args map[string]any) ChatToolCall {
 // TestScriptTargetExecute covers the pure (non-DB) tool semantics: field
 // edits, schedule validation, syntax-checked code edits, and the batch rule.
 func TestScriptTargetExecute(t *testing.T) {
-	sc := &Script{Code: "console.log(1)\nconsole.log(2)\n", Enabled: true}
+	sc := &Script{Code: "console.log(1)\nconsole.log(2)\n", Enabled: true, Timezone: "UTC"}
 	tg := &scriptTarget{sc: sc}
 	ctx := context.Background()
 
@@ -36,13 +36,20 @@ func TestScriptTargetExecute(t *testing.T) {
 	if r, ch := tg.execute(ctx, scriptCall("2", "set_title", map[string]any{"title": " "})); ch || !strings.HasPrefix(r, "error") {
 		t.Fatalf("blank title should fail: %q %v", r, ch)
 	}
-	if r, ch := tg.execute(ctx, scriptCall("3", "set_schedule", map[string]any{"schedule": "0 19 * * *"})); !ch || !strings.HasPrefix(r, "ok, next run") || sc.Schedule != "0 19 * * *" {
+	if r, ch := tg.execute(ctx, scriptCall("3", "set_schedule", map[string]any{"schedule": "0 19 * * *"})); !ch || !strings.HasPrefix(r, "ok, next run") || sc.Schedule != "0 19 * * *" || sc.Timezone != "UTC" {
 		t.Fatalf("set_schedule: %q %v", r, ch)
+	}
+	// A zone may ride along; a bad one is rejected without touching the script.
+	if r, ch := tg.execute(ctx, scriptCall("3b", "set_schedule", map[string]any{"schedule": "0 19 * * *", "timezone": "Asia/Kolkata"})); !ch || !strings.Contains(r, "IST") || sc.Timezone != "Asia/Kolkata" {
+		t.Fatalf("set_schedule with zone: %q %v %q", r, ch, sc.Timezone)
+	}
+	if r, ch := tg.execute(ctx, scriptCall("3c", "set_schedule", map[string]any{"schedule": "0 19 * * *", "timezone": "Nope/Nope"})); ch || !strings.Contains(r, "invalid time zone") || sc.Timezone != "Asia/Kolkata" {
+		t.Fatalf("bad zone: %q %v %q", r, ch, sc.Timezone)
 	}
 	if r, ch := tg.execute(ctx, scriptCall("4", "set_schedule", map[string]any{"schedule": "nope"})); ch || !strings.Contains(r, "invalid schedule") || sc.Schedule != "0 19 * * *" {
 		t.Fatalf("bad schedule should fail and keep old: %q %v %q", r, ch, sc.Schedule)
 	}
-	if r, ch := tg.execute(ctx, scriptCall("5", "set_schedule", map[string]any{"schedule": ""})); !ch || r != "ok, manual only" || sc.Schedule != "" {
+	if r, ch := tg.execute(ctx, scriptCall("5", "set_schedule", map[string]any{"schedule": ""})); !ch || !strings.HasPrefix(r, "ok, manual only") || sc.Schedule != "" {
 		t.Fatalf("clearing schedule: %q %v", r, ch)
 	}
 	if r, ch := tg.execute(ctx, scriptCall("6", "set_code", map[string]any{"code": "const = 1"})); ch || !strings.Contains(r, "syntax error") {
@@ -110,7 +117,7 @@ func TestScriptAgentPersistence(t *testing.T) {
 	s := New(pool)
 	ctx := context.Background()
 
-	tg := &scriptTarget{s: s, userID: uid, sc: &Script{Enabled: true, Schedule: "@daily"}}
+	tg := &scriptTarget{s: s, userID: uid, sc: &Script{Enabled: true, Schedule: "@daily", Timezone: "UTC"}}
 	if r, _ := tg.execute(ctx, scriptCall("1", "set_code", map[string]any{"code": "console.log('hi')"})); r != "ok" {
 		t.Fatal(r)
 	}

@@ -18,13 +18,15 @@ import (
 // Script is a user-owned piece of JavaScript that runs in the goja sandbox on
 // a cron schedule, or by hand. See migrations/014_create_scripts.sql.
 type Script struct {
-	ID          int64      `json:"id"`
-	Title       string     `json:"title"`
-	Description string     `json:"description"`
-	Code        string     `json:"code,omitempty"` // only in single-script responses
-	Schedule    string     `json:"schedule"`
-	Enabled     bool       `json:"enabled"`
-	NextRunAt   *time.Time `json:"nextRunAt,omitempty"`
+	ID          int64  `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Code        string `json:"code,omitempty"` // only in single-script responses
+	Schedule    string `json:"schedule"`
+	// Timezone is the IANA zone the schedule is evaluated in.
+	Timezone  string     `json:"timezone"`
+	Enabled   bool       `json:"enabled"`
+	NextRunAt *time.Time `json:"nextRunAt,omitempty"`
 	// LastRun is the most recent run (without its log), list responses only.
 	LastRun   *ScriptRun `json:"lastRun,omitempty"`
 	CreatedAt time.Time  `json:"createdAt"`
@@ -55,14 +57,20 @@ const scriptTestTimeout = 60 * time.Second
 // descriptors. Times are in the server's local zone.
 var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 
-// nextRun computes when a schedule next fires after `from`. An empty schedule
-// never fires (nil, nil).
-func nextRun(schedule string, from time.Time) (*time.Time, error) {
+// nextRun computes when a schedule next fires after `from`, evaluating the
+// cron fields in the named IANA time zone. An empty schedule never fires
+// (nil, nil).
+func nextRun(schedule, timezone string, from time.Time) (*time.Time, error) {
 	schedule = strings.TrimSpace(schedule)
 	if schedule == "" {
 		return nil, nil
 	}
-	sched, err := cronParser.Parse(schedule)
+	if _, err := time.LoadLocation(timezone); err != nil || timezone == "" {
+		return nil, fmt.Errorf("invalid time zone %q (use an IANA name like Asia/Kolkata)", timezone)
+	}
+	// robfig/cron reads a leading CRON_TZ=<zone> and evaluates the fields
+	// (and @daily & co.) in that zone.
+	sched, err := cronParser.Parse("CRON_TZ=" + timezone + " " + schedule)
 	if err != nil {
 		return nil, fmt.Errorf("invalid schedule: %w", err)
 	}
@@ -84,7 +92,14 @@ func validateScriptSpec(sc *Script) error {
 	if strings.TrimSpace(sc.Code) == "" {
 		return errors.New("code is required")
 	}
-	if _, err := nextRun(sc.Schedule, time.Now()); err != nil {
+	sc.Timezone = strings.TrimSpace(sc.Timezone)
+	if sc.Timezone == "" {
+		return errors.New("timezone is required")
+	}
+	if _, err := time.LoadLocation(sc.Timezone); err != nil {
+		return fmt.Errorf("invalid time zone %q (use an IANA name like Asia/Kolkata)", sc.Timezone)
+	}
+	if _, err := nextRun(sc.Schedule, sc.Timezone, time.Now()); err != nil {
 		return err
 	}
 	return nil
@@ -96,16 +111,16 @@ func computeNextRunAt(sc *Script, from time.Time) (*time.Time, error) {
 	if !sc.Enabled {
 		return nil, nil
 	}
-	return nextRun(sc.Schedule, from)
+	return nextRun(sc.Schedule, sc.Timezone, from)
 }
 
 // --- persistence -----------------------------------------------------------
 
-const scriptColumns = `id, title, description, code, schedule, enabled, next_run_at, created_at, updated_at`
+const scriptColumns = `id, title, description, code, schedule, timezone, enabled, next_run_at, created_at, updated_at`
 
 func scanScript(row pgx.Row) (*Script, error) {
 	var sc Script
-	err := row.Scan(&sc.ID, &sc.Title, &sc.Description, &sc.Code, &sc.Schedule, &sc.Enabled, &sc.NextRunAt, &sc.CreatedAt, &sc.UpdatedAt)
+	err := row.Scan(&sc.ID, &sc.Title, &sc.Description, &sc.Code, &sc.Schedule, &sc.Timezone, &sc.Enabled, &sc.NextRunAt, &sc.CreatedAt, &sc.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}
@@ -182,7 +197,7 @@ func (s *Server) routeScriptDetail(w http.ResponseWriter, r *http.Request) {
 // (status + timing, no log) so the list can show health at a glance.
 func (s *Server) listScripts(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
-		SELECT sc.id, sc.title, sc.description, sc.schedule, sc.enabled, sc.next_run_at,
+		SELECT sc.id, sc.title, sc.description, sc.schedule, sc.timezone, sc.enabled, sc.next_run_at,
 		       sc.created_at, sc.updated_at,
 		       lr.id, lr.trigger, lr.status, lr.started_at, lr.finished_at, lr.error
 		FROM scripts sc
@@ -206,7 +221,7 @@ func (s *Server) listScripts(w http.ResponseWriter, r *http.Request) {
 		var lrID *int64
 		var lrTrigger, lrStatus, lrError *string
 		var lrStarted, lrFinished *time.Time
-		if err := rows.Scan(&sc.ID, &sc.Title, &sc.Description, &sc.Schedule, &sc.Enabled, &sc.NextRunAt,
+		if err := rows.Scan(&sc.ID, &sc.Title, &sc.Description, &sc.Schedule, &sc.Timezone, &sc.Enabled, &sc.NextRunAt,
 			&sc.CreatedAt, &sc.UpdatedAt,
 			&lrID, &lrTrigger, &lrStatus, &lrStarted, &lrFinished, &lrError); err != nil {
 			writeErr(w, err)
@@ -247,10 +262,10 @@ func (s *Server) createScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saved, err := scanScript(s.db.QueryRow(r.Context(), `
-		INSERT INTO scripts (title, description, code, schedule, enabled, next_run_at, user_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO scripts (title, description, code, schedule, timezone, enabled, next_run_at, user_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING `+scriptColumns,
-		sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Enabled, next, currentUser(r).ID))
+		sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Timezone, sc.Enabled, next, currentUser(r).ID))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -306,10 +321,10 @@ func (s *Server) updateScript(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := scanScript(s.db.QueryRow(r.Context(), `
 		UPDATE scripts
-		SET title = $1, description = $2, code = $3, schedule = $4, enabled = $5, next_run_at = $6
-		WHERE id = $7 AND user_id = $8
+		SET title = $1, description = $2, code = $3, schedule = $4, timezone = $5, enabled = $6, next_run_at = $7
+		WHERE id = $8 AND user_id = $9
 		RETURNING `+scriptColumns,
-		in.Title, in.Description, in.Code, in.Schedule, in.Enabled, next, id, uid))
+		in.Title, in.Description, in.Code, in.Schedule, in.Timezone, in.Enabled, next, id, uid))
 	if err != nil {
 		handleQueryErr(w, err)
 		return

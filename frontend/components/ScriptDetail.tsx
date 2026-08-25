@@ -121,6 +121,7 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 					<span>
 						Schedule:{" "}
 						<code class="text-reset">{script.schedule || "manual only"}</code>
+						{script.schedule && <> ({script.timezone})</>}
 					</span>
 					{!script.enabled ? (
 						<span class="text-warning-emphasis">Disabled</span>

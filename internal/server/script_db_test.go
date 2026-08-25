@@ -196,7 +196,7 @@ func TestScriptDatabaseAccess(t *testing.T) {
 	scriptCode := "const d = db`Script DB`\nconsole.log(await d.query('select 1'))\n"
 	rec := httptest.NewRecorder()
 	s.createScript(rec, req(http.MethodPost, "/api/scripts",
-		`{"title":"Uses the DB","code":`+mustJSON(t, scriptCode)+`,"enabled":true}`, owner))
+		`{"timezone":"UTC","title":"Uses the DB","code":`+mustJSON(t, scriptCode)+`,"enabled":true}`, owner))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create script: %d %s", rec.Code, rec.Body.String())
 	}
@@ -247,7 +247,7 @@ func TestScriptDatabaseAccess(t *testing.T) {
 	// Renaming the database rewrites the tag in the scripts that use it.
 	rec = httptest.NewRecorder()
 	s.updateDatabase(rec, req(http.MethodPut, "/api/databases/"+strconv.FormatInt(dbID, 10),
-		fmt.Sprintf(`{"title":"Renamed DB","host":%q,"port":%d,"database":%q,"user":%q,"password":%q}`,
+		fmt.Sprintf(`{"timezone":"UTC","title":"Renamed DB","host":%q,"port":%d,"database":%q,"user":%q,"password":%q}`,
 			u.Hostname(), port, strings.TrimPrefix(u.Path, "/"), u.User.Username(), pass), owner))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("rename database: %d %s", rec.Code, rec.Body.String())

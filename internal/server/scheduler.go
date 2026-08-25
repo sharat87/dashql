@@ -67,7 +67,7 @@ func (s *Server) claimDueScripts(ctx context.Context) ([]dueScript, error) {
 	defer tx.Rollback(ctx)
 
 	rows, err := tx.Query(ctx, `
-		SELECT id, user_id, code, schedule FROM scripts
+		SELECT id, user_id, code, schedule, timezone FROM scripts
 		WHERE enabled AND next_run_at IS NOT NULL AND next_run_at <= NOW()
 		FOR UPDATE SKIP LOCKED
 	`)
@@ -77,11 +77,12 @@ func (s *Server) claimDueScripts(ctx context.Context) ([]dueScript, error) {
 	type claimed struct {
 		dueScript
 		schedule string
+		timezone string
 	}
 	var found []claimed
 	for rows.Next() {
 		var c claimed
-		if err := rows.Scan(&c.id, &c.userID, &c.code, &c.schedule); err != nil {
+		if err := rows.Scan(&c.id, &c.userID, &c.code, &c.schedule, &c.timezone); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -95,7 +96,7 @@ func (s *Server) claimDueScripts(ctx context.Context) ([]dueScript, error) {
 	now := time.Now()
 	var due []dueScript
 	for _, c := range found {
-		next, err := nextRun(c.schedule, now)
+		next, err := nextRun(c.schedule, c.timezone, now)
 		if err != nil {
 			// A schedule that no longer parses (shouldn't happen: validated on
 			// save) is disabled rather than retried every tick forever.

@@ -79,6 +79,8 @@ export interface Script {
 	description: string
 	code?: string
 	schedule: string
+	// IANA zone the schedule is evaluated in, e.g. "Asia/Kolkata".
+	timezone: string
 	enabled: boolean
 	nextRunAt?: string
 	lastRun?: ScriptRun

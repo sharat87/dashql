@@ -66,7 +66,10 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   provider lives in `internal/server/script_db.go`.
 - The scheduler (`internal/server/scheduler.go`) is a 20s poll over
   `scripts.next_run_at`, claimed with `FOR UPDATE SKIP LOCKED`. Cron is
-  5-field (robfig/cron parser), evaluated in the server's local time zone.
+  5-field (robfig/cron parser), evaluated in the script's own IANA
+  `timezone` column (never the server's zone); the form defaults it to the
+  browser's zone, and the agent is sent the browser's zone each turn as
+  `clientTimezone` so "my time" is unambiguous.
 - Only the last 20 runs per script are kept.
 - The agent loop (`internal/server/agent_loop.go`) is generic over an
   `agentTarget`; dashboards and scripts each implement it (prompt, tools,

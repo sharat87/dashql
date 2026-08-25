@@ -33,7 +33,11 @@ type scriptAgentForm struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
 	Schedule    string `json:"schedule"`
+	Timezone    string `json:"timezone"`
 	Code        string `json:"code"`
+	// ClientTimezone is the browser's zone, sent by the client so the agent
+	// can interpret "my time". Never stored.
+	ClientTimezone string `json:"clientTimezone,omitempty"`
 }
 
 type scriptAgentChatRequest struct {
@@ -73,9 +77,13 @@ func scriptSystemPrompt() string {
 	b.WriteString("- The title, description and schedule must match what the code does. Whenever you write or change ")
 	b.WriteString("code, fix any of them that are empty, stale or wrong: a short descriptive title, a one- or two-sentence ")
 	b.WriteString("description of what the script does and why, and a schedule when the user wants it to run on its own.\n")
-	b.WriteString("- The schedule is a 5-field cron expression (minute hour day-of-month month day-of-week) in the ")
-	b.WriteString("server's local time zone, or @hourly/@daily/@weekly; an empty schedule means run-by-hand only. ")
-	b.WriteString("Ask when the intended cadence is unclear.\n")
+	b.WriteString("- The schedule is a 5-field cron expression (minute hour day-of-month month day-of-week), or ")
+	b.WriteString("@hourly/@daily/@weekly; an empty schedule means run-by-hand only. It is evaluated in the script's ")
+	b.WriteString("time zone (an IANA name, shown under # CURRENT SCRIPT as `timezone`), never the server's. When the ")
+	b.WriteString("user speaks of \"my time\", \"evening\", \"9am\" etc. they mean the client's time zone (shown as ")
+	b.WriteString("`clientTimezone`): set the script's timezone to it with set_schedule unless they say otherwise, and ")
+	b.WriteString("write the hour in that zone. State the zone when you confirm a schedule. Ask when the intended ")
+	b.WriteString("cadence is unclear.\n")
 	b.WriteString("- Log something useful with console.log so a run's outcome is readable from its log.\n")
 	b.WriteString("- Before writing any SQL against a database, call database_schema for it and write the SQL only ")
 	b.WriteString("against the tables and columns it shows. Never invent a table or a column. If the user names a ")
@@ -106,8 +114,10 @@ func scriptAgentTools() []chatTool {
 		}},
 		{Type: "function", Function: chatToolFunc{
 			Name:        "set_schedule",
-			Description: "Set the cron schedule (5 fields, server local time, or @hourly/@daily/@weekly). Empty string = run by hand only.",
-			Parameters:  rawJSON(`{"type":"object","properties":{"schedule":{"type":"string","description":"e.g. \"0 19 * * *\" for every day at 19:00"}},"required":["schedule"]}`),
+			Description: "Set the cron schedule (5 fields or @hourly/@daily/@weekly; empty string = run by hand only) and, optionally, the IANA time zone it is evaluated in.",
+			Parameters: rawJSON(`{"type":"object","properties":` +
+				`{"schedule":{"type":"string","description":"e.g. \"0 19 * * *\" for every day at 19:00 in the script's time zone"},` +
+				`"timezone":{"type":"string","description":"IANA zone, e.g. \"Asia/Kolkata\". Omit to keep the script's current zone."}},"required":["schedule"]}`),
 		}},
 		{Type: "function", Function: chatToolFunc{
 			Name:        "set_code",
@@ -141,6 +151,8 @@ type scriptTarget struct {
 	sc     *Script
 	// lastRun is the most recent run (for the ephemeral context), loaded once.
 	lastRun *ScriptRun
+	// clientTZ is the browser's IANA zone from the request (may be "").
+	clientTZ string
 }
 
 func (t *scriptTarget) systemPrompt() string { return scriptSystemPrompt() }
@@ -150,7 +162,7 @@ func (t *scriptTarget) batchTool() string    { return "replace_in_code" }
 func (t *scriptTarget) idKey() string        { return "scriptId" }
 func (t *scriptTarget) id() int64            { return t.sc.ID }
 func (t *scriptTarget) form() any {
-	return scriptAgentForm{Title: t.sc.Title, Description: t.sc.Description, Schedule: t.sc.Schedule, Code: t.sc.Code}
+	return scriptAgentForm{Title: t.sc.Title, Description: t.sc.Description, Schedule: t.sc.Schedule, Timezone: t.sc.Timezone, Code: t.sc.Code}
 }
 func (t *scriptTarget) describePending(call ChatToolCall) agentPendingQuery {
 	return agentPendingQuery{ToolCallID: call.ID, Label: "Run the script's current code"}
@@ -161,16 +173,29 @@ func (t *scriptTarget) ephemeral(ctx context.Context) string {
 	b.WriteString("\n\n# CURRENT SCRIPT\n")
 	b.WriteString("The saved state of the script. Effects of tool calls earlier in this turn are already applied and persisted.\n")
 	state := map[string]any{
-		"title":       t.sc.Title,
-		"description": t.sc.Description,
-		"schedule":    t.sc.Schedule,
-		"enabled":     t.sc.Enabled,
-		"code":        t.sc.Code,
+		"title":          t.sc.Title,
+		"description":    t.sc.Description,
+		"schedule":       t.sc.Schedule,
+		"timezone":       t.sc.Timezone,
+		"clientTimezone": t.clientTZ,
+		"enabled":        t.sc.Enabled,
+		"code":           t.sc.Code,
 	}
 	if bs, err := json.Marshal(state); err == nil {
 		b.Write(bs)
 	}
-	b.WriteString("\nServer time now: " + time.Now().Format("2006-01-02 15:04 MST") + "\n")
+	now := time.Now()
+	b.WriteString("\nTime now: " + now.UTC().Format("2006-01-02 15:04 MST"))
+	if loc, err := time.LoadLocation(t.sc.Timezone); err == nil {
+		b.WriteString(" = " + now.In(loc).Format("2006-01-02 15:04 MST") + " in the script's zone (" + t.sc.Timezone + ")")
+	}
+	if loc, err := time.LoadLocation(t.clientTZ); err == nil && t.clientTZ != "" {
+		b.WriteString(" = " + now.In(loc).Format("2006-01-02 15:04 MST") + " for the client (" + t.clientTZ + ")")
+	}
+	if t.sc.NextRunAt != nil {
+		b.WriteString("\nNext scheduled run: " + t.sc.NextRunAt.UTC().Format(time.RFC3339))
+	}
+	b.WriteString("\n")
 
 	b.WriteString("\n# DATABASES\n")
 	b.WriteString("Configured databases this script may open with db`Title`. Use database_schema before writing SQL.\n")
@@ -215,10 +240,10 @@ func (t *scriptTarget) persist(ctx context.Context) error {
 	}
 	if t.sc.ID == 0 {
 		saved, err := scanScript(t.s.db.QueryRow(ctx, `
-			INSERT INTO scripts (title, description, code, schedule, enabled, next_run_at, user_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			INSERT INTO scripts (title, description, code, schedule, timezone, enabled, next_run_at, user_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			RETURNING `+scriptColumns,
-			t.sc.Title, t.sc.Description, t.sc.Code, t.sc.Schedule, t.sc.Enabled, next, t.userID))
+			t.sc.Title, t.sc.Description, t.sc.Code, t.sc.Schedule, t.sc.Timezone, t.sc.Enabled, next, t.userID))
 		if err != nil {
 			return err
 		}
@@ -227,10 +252,10 @@ func (t *scriptTarget) persist(ctx context.Context) error {
 	}
 	saved, err := scanScript(t.s.db.QueryRow(ctx, `
 		UPDATE scripts
-		SET title = $1, description = $2, code = $3, schedule = $4, enabled = $5, next_run_at = $6
-		WHERE id = $7 AND user_id = $8
+		SET title = $1, description = $2, code = $3, schedule = $4, timezone = $5, enabled = $6, next_run_at = $7
+		WHERE id = $8 AND user_id = $9
 		RETURNING `+scriptColumns,
-		t.sc.Title, t.sc.Description, t.sc.Code, t.sc.Schedule, t.sc.Enabled, next, t.sc.ID, t.userID))
+		t.sc.Title, t.sc.Description, t.sc.Code, t.sc.Schedule, t.sc.Timezone, t.sc.Enabled, next, t.sc.ID, t.userID))
 	if err != nil {
 		return err
 	}
@@ -268,15 +293,21 @@ func (t *scriptTarget) execute(ctx context.Context, call ChatToolCall) (string, 
 			return "error: missing schedule", false
 		}
 		v = strings.TrimSpace(v)
-		next, err := nextRun(v, time.Now())
+		tz := t.sc.Timezone
+		if z, ok := str("timezone"); ok && strings.TrimSpace(z) != "" {
+			tz = strings.TrimSpace(z)
+		}
+		next, err := nextRun(v, tz, time.Now())
 		if err != nil {
 			return "error: " + err.Error(), false
 		}
 		t.sc.Schedule = v
+		t.sc.Timezone = tz
 		if next != nil {
-			return "ok, next run " + next.Format("2006-01-02 15:04 MST"), true
+			loc, _ := time.LoadLocation(tz)
+			return "ok, next run " + next.In(loc).Format("2006-01-02 15:04 MST") + " (" + tz + ")", true
 		}
-		return "ok, manual only", true
+		return "ok, manual only (time zone " + tz + ")", true
 	case "set_code":
 		code, ok := str("code")
 		if !ok || strings.TrimSpace(code) == "" {
@@ -454,7 +485,7 @@ func (s *Server) scriptAgentChat(w http.ResponseWriter, r *http.Request) {
 	// Edit mode: the persisted row is authoritative (the client form is a
 	// view of it). Create mode: the agent builds a new script from the form
 	// and creates the row on its first change.
-	t := &scriptTarget{s: s, userID: uid}
+	t := &scriptTarget{s: s, userID: uid, clientTZ: strings.TrimSpace(req.Form.ClientTimezone)}
 	if req.ScriptID > 0 {
 		sc, err := s.fetchScript(r.Context(), uid, req.ScriptID)
 		if err != nil {
@@ -478,8 +509,15 @@ func (s *Server) scriptAgentChat(w http.ResponseWriter, r *http.Request) {
 			Title:       strings.TrimSpace(req.Form.Title),
 			Description: strings.TrimSpace(req.Form.Description),
 			Schedule:    strings.TrimSpace(req.Form.Schedule),
+			Timezone:    strings.TrimSpace(req.Form.Timezone),
 			Code:        req.Form.Code,
 			Enabled:     true,
+		}
+		if t.sc.Timezone == "" {
+			t.sc.Timezone = t.clientTZ
+		}
+		if t.sc.Timezone == "" {
+			t.sc.Timezone = "UTC"
 		}
 	}
 	s.runAgentLoop(w, r, apiKey, t, req.Messages, req.Approvals)

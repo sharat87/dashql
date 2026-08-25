@@ -31,6 +31,20 @@ function scriptApprovalKey(id: number): string {
 	return `dashql:script-approval:${id}`
 }
 
+// The browser's IANA zone — the default for a new script's schedule.
+const browserTimezone =
+	Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+
+// Every zone the browser knows, for the Timezone field's datalist (older
+// browsers lack supportedValuesOf; the field is still free text).
+const timezoneOptions: string[] = (() => {
+	try {
+		return Intl.supportedValuesOf("timeZone")
+	} catch {
+		return []
+	}
+})()
+
 // Handles /scripts/new and /scripts/{id}/edit. Two panes, side by side on
 // lg+ and stacked on phones. Left: the Code tab (the form) and the Output tab
 // (the last run's log). Right: the coding Agent and the sandbox Docs.
@@ -39,6 +53,7 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 	const [title, setTitle] = useState("")
 	const [description, setDescription] = useState("")
 	const [schedule, setSchedule] = useState("")
+	const [timezone, setTimezone] = useState(browserTimezone)
 	const [enabled, setEnabled] = useState(true)
 	const [code, setCode] = useState(mode === "create" ? STARTER_CODE : "")
 
@@ -67,7 +82,14 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 		run: (messages, scriptId, approvals) =>
 			scriptAgentChat({
 				messages,
-				form: { title, description, schedule, code },
+				form: {
+					title,
+					description,
+					schedule,
+					timezone,
+					code,
+					clientTimezone: browserTimezone,
+				},
 				scriptId,
 				approvals,
 			}).then((res) => ({ ...res, targetId: res.scriptId })),
@@ -76,6 +98,7 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 			setTitle(f.title)
 			setDescription(f.description)
 			setSchedule(f.schedule)
+			setTimezone(f.timezone)
 			setCode(f.code)
 		},
 		onCreated: (id) => {
@@ -104,6 +127,7 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 				setTitle(s.title)
 				setDescription(s.description)
 				setSchedule(s.schedule)
+				setTimezone(s.timezone)
 				setEnabled(s.enabled)
 				setCode(s.code ?? "")
 				chat.load(
@@ -167,7 +191,7 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 		e.preventDefault()
 		setError("")
 		setSaving(true)
-		const spec = { title, description, schedule, enabled, code }
+		const spec = { title, description, schedule, timezone, enabled, code }
 		try {
 			// The agent may already have created the row in create mode.
 			let id: number | string
@@ -315,7 +339,30 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 													spellcheck={false}
 												/>
 												<div class="form-text mt-0">
-													Cron, server time zone. Blank = run by hand only.
+													Cron. Blank = run by hand only.
+												</div>
+											</div>
+											<div class="vstack gap-1" style={{ flex: "1 1 12rem" }}>
+												<label class="form-label mb-0" for="script-timezone">
+													Time zone
+												</label>
+												<input
+													id="script-timezone"
+													class="form-control"
+													list="script-timezones"
+													required
+													value={timezone}
+													onInput={(e) => setTimezone(e.currentTarget.value)}
+													autocomplete="off"
+													spellcheck={false}
+												/>
+												<datalist id="script-timezones">
+													{timezoneOptions.map((z) => (
+														<option key={z} value={z} />
+													))}
+												</datalist>
+												<div class="form-text mt-0">
+													The schedule is read in this zone.
 												</div>
 											</div>
 										</div>
@@ -507,10 +554,10 @@ function SandboxDocs() {
 				</dd>
 				<dt>Schedule</dt>
 				<dd>
-					5-field cron in the server's time zone: <code>0 19 * * *</code> daily
-					at 19:00, <code>*/30 * * * *</code> every 30 min,{" "}
-					<code>0 9 * * 1</code> Mondays 09:00; also <code>@hourly</code>,{" "}
-					<code>@daily</code>, <code>@weekly</code>.
+					5-field cron, evaluated in the script's time zone:{" "}
+					<code>0 19 * * *</code> daily at 19:00, <code>*/30 * * * *</code>{" "}
+					every 30 min, <code>0 9 * * 1</code> Mondays 09:00; also{" "}
+					<code>@hourly</code>, <code>@daily</code>, <code>@weekly</code>.
 				</dd>
 				<dt>Agent</dt>
 				<dd>
