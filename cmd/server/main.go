@@ -4,6 +4,8 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"net/mail"
+	"net/url"
 	"os"
 
 	"dashql/internal/db"
@@ -24,16 +26,28 @@ func main() {
 	}
 
 	// Signup and forgot-password send mail through Resend; same reasoning.
+	// The key can only be checked by calling Resend, so it is presence-only;
+	// the sender address is parsed here since a malformed one would otherwise
+	// surface as a 500 on the first signup.
 	if os.Getenv("RESEND_API_KEY") == "" {
 		log.Fatal("RESEND_API_KEY environment variable is required")
 	}
-	if os.Getenv("RESEND_FROM") == "" {
+	from := os.Getenv("RESEND_FROM")
+	if from == "" {
 		log.Fatal("RESEND_FROM environment variable is required")
 	}
+	if _, err := mail.ParseAddress(from); err != nil {
+		log.Fatalf("RESEND_FROM is not a valid email address (want `addr` or `Name <addr>`): %v", err)
+	}
 	// Emailed links are built from BASE_URL, never from the request's Host
-	// header (which anyone hitting the public forgot endpoint controls).
-	if os.Getenv("BASE_URL") == "" {
+	// header (which anyone hitting the public forgot endpoint controls). It
+	// has to be an absolute http(s) origin or every emailed link is broken.
+	baseURL := os.Getenv("BASE_URL")
+	if baseURL == "" {
 		log.Fatal("BASE_URL environment variable is required")
+	}
+	if u, err := url.Parse(baseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		log.Fatalf("BASE_URL must be an absolute http(s) origin like https://dashql.example.com, got %q", baseURL)
 	}
 
 	database, err := db.Connect(dbURL)

@@ -107,7 +107,10 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 - Minimal env vars. `.env` holds `DB_URL`, `DEEPINFRA_API_KEY` (agent chat),
   `RESEND_API_KEY` + `RESEND_FROM` (verification and reset mail), and
   `BASE_URL` (the public origin, used for emailed links). All five are
-  required at boot — the server refuses to start without them. `PORT`
+  required at boot — the server refuses to start without them, and also
+  refuses a `BASE_URL` that isn't an absolute http(s) origin or a
+  `RESEND_FROM` that isn't a parseable address. The API keys are
+  presence-checked only (validating them means calling the provider). `PORT`
   overrides the listen port (default `7050`). Every new env var needs
   explicit approval.
 - No dotenv library — shell sources `.env` before startup.
