@@ -44,6 +44,20 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   - `POST /api/auth/logout`
   - `GET /api/auth/me` → `{user: {id, email}}`
   - `GET /api/health`
+  - Scripts: `GET|POST /api/scripts`, `GET|PUT|DELETE /api/scripts/{id}`,
+    `POST /api/scripts/{id}/run` (background; poll `GET /api/scripts/{id}/runs`),
+    `POST /api/scripts/test` `{code}` (synchronous, unsaved code).
+
+## Scripts (scheduled JavaScript)
+
+- `internal/jsrun` runs user JS in goja. goja has no host access of its own;
+  the sandbox is exactly the globals installed there (`console`, `fetch`,
+  `sleep`, `btoa`/`atob`) — nothing else, and no filesystem ever. Every run
+  is bounded (wall-clock timeout, response size, log size).
+- The scheduler (`internal/server/scheduler.go`) is a 20s poll over
+  `scripts.next_run_at`, claimed with `FOR UPDATE SKIP LOCKED`. Cron is
+  5-field (robfig/cron parser), evaluated in the server's local time zone.
+- Only the last 20 runs per script are kept.
 
 ## Environment
 

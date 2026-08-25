@@ -10,6 +10,9 @@ import { DatabaseForm } from "./DatabaseForm"
 import { DatabasesPage } from "./DatabasesPage"
 import { Login } from "./Login"
 import { fetchMe } from "./lib/api"
+import { ScriptDetail } from "./ScriptDetail"
+import { ScriptForm } from "./ScriptForm"
+import { ScriptsPage } from "./ScriptsPage"
 import { Sidebar } from "./Sidebar"
 
 const DEFAULT_SIDEBAR_WIDTH = 256 // 16rem
@@ -235,23 +238,30 @@ export function App() {
 				<MobileDrawer
 					open={navOpen}
 					onClose={() => setNavOpen(false)}
+					path={path}
 					user={user}
 					onLoggedOut={() => setUser(null)}
 				/>
-				{/* Content pane — the only thing that scrolls on its own */}
-				<div class="flex-fill overflow-auto position-relative">
-					{/* Mobile-only hamburger to reopen the drawer, since the top
-					    navbar (which once carried it) is gone. */}
-					<button
-						type="button"
-						class="btn btn-outline-secondary d-lg-none position-fixed"
-						style={{ top: "0.75rem", left: "0.75rem", zIndex: 1040 }}
-						aria-label="Open navigation"
-						onClick={() => setNavOpen(true)}
-					>
-						<i class="bi bi-list" />
-					</button>
-					<ProtectedContent path={path} user={user} />
+				<div class="flex-fill vstack" style={{ minWidth: 0 }}>
+					{/* Phone-only top strip with the drawer toggle. It is in the
+					    flow (not floating) so page headers never sit under it. */}
+					<div class="d-lg-none d-flex align-items-center gap-2 border-bottom bg-body-tertiary px-2 py-1 flex-shrink-0">
+						<button
+							type="button"
+							class="btn-outline-secondary small"
+							aria-label="Open navigation"
+							onClick={() => setNavOpen(true)}
+						>
+							<i class="bi bi-list" />
+						</button>
+						<a class="fw-bold text-decoration-none text-reset" href="/">
+							DashQL
+						</a>
+					</div>
+					{/* Content pane — the only thing that scrolls on its own */}
+					<div class="flex-fill overflow-auto position-relative min-h-0">
+						<ProtectedContent path={path} user={user} />
+					</div>
 				</div>
 			</div>
 		</div>
@@ -264,11 +274,13 @@ export function App() {
 function MobileDrawer({
 	open,
 	onClose,
+	path,
 	user,
 	onLoggedOut,
 }: {
 	open: boolean
 	onClose: () => void
+	path: string
 	user: User
 	onLoggedOut: () => void
 }) {
@@ -335,6 +347,22 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 	m = path.match(/^\/apis\/([^/]+)$/)
 	if (m) {
 		return <ApiDetail id={m[1]} />
+	}
+
+	// Scripts (scheduled JavaScript).
+	if (path === "/scripts") {
+		return <ScriptsPage />
+	}
+	if (path === "/scripts/new") {
+		return <ScriptForm key="/scripts/new" mode="create" />
+	}
+	m = path.match(/^\/scripts\/([^/]+)\/edit$/)
+	if (m) {
+		return <ScriptForm key={path} mode="edit" editId={m[1]} />
+	}
+	m = path.match(/^\/scripts\/([^/]+)$/)
+	if (m) {
+		return <ScriptDetail id={m[1]} />
 	}
 
 	// Dashboards (read-only SELECT views). The URL is /d/{id}/{title-slug};

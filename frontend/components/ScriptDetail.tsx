@@ -1,0 +1,238 @@
+import { useEffect, useRef, useState } from "preact/hooks"
+import type { Script, ScriptRun } from "../types"
+import { deleteScript, getScript, listScriptRuns, runScript } from "./lib/api"
+import { formatDateTime, formatDuration, relativeTime } from "./lib/time"
+
+interface ScriptDetailProps {
+	id: string
+}
+
+// How often to refresh the run list while a run is in flight.
+const POLL_MS = 2000
+
+// A script's page: what it is, when it fires, a Run-now button, and the
+// retained runs with their logs. A plain scrolling document — the run list
+// is the content, not a control surface.
+export function ScriptDetail({ id }: ScriptDetailProps) {
+	const [script, setScript] = useState<Script | null>(null)
+	const [runs, setRuns] = useState<ScriptRun[] | null>(null)
+	const [error, setError] = useState("")
+	const [starting, setStarting] = useState(false)
+
+	useEffect(() => {
+		let cancelled = false
+		setScript(null)
+		setRuns(null)
+		setError("")
+		Promise.all([getScript(id), listScriptRuns(id)])
+			.then(([s, rs]) => {
+				if (cancelled) return
+				setScript(s)
+				setRuns(rs)
+			})
+			.catch((err: unknown) => {
+				if (cancelled) return
+				setError(err instanceof Error ? err.message : "Failed to load script")
+			})
+		return () => {
+			cancelled = true
+		}
+	}, [id])
+
+	// Poll while any run is in flight so the row flips from running → ok/error
+	// on its own. Also refetches the script so nextRunAt stays current.
+	const running = runs?.some((r) => r.status === "running") ?? false
+	useEffect(() => {
+		if (!running) return
+		const t = window.setInterval(() => {
+			Promise.all([getScript(id), listScriptRuns(id)])
+				.then(([s, rs]) => {
+					setScript(s)
+					setRuns(rs)
+				})
+				.catch(() => {
+					// A transient poll failure is not worth an alert; the next
+					// tick retries and a dead session bounces to /login anyway.
+				})
+		}, POLL_MS)
+		return () => window.clearInterval(t)
+	}, [running, id])
+
+	async function handleRunNow() {
+		setStarting(true)
+		try {
+			const run = await runScript(id)
+			setRuns((prev) => [run, ...(prev ?? [])])
+		} catch (err) {
+			window.alert(err instanceof Error ? err.message : "Run failed to start")
+		} finally {
+			setStarting(false)
+		}
+	}
+
+	if (error) {
+		return (
+			<div class="container py-5 vstack gap-3">
+				<div class="alert alert-danger py-2 mb-0">{error}</div>
+				<a
+					role="button"
+					class="btn-outline-secondary align-self-start"
+					href="/scripts"
+				>
+					Back to scripts
+				</a>
+			</div>
+		)
+	}
+	if (!script || !runs) {
+		return (
+			<div class="container py-4">
+				<p class="text-body-tertiary small mb-0">Loading…</p>
+			</div>
+		)
+	}
+
+	return (
+		<div class="container py-4 vstack gap-4" style={{ maxWidth: "56rem" }}>
+			<header class="vstack gap-2">
+				<div class="d-flex flex-wrap align-items-center gap-2">
+					<h1 class="h3 mb-0 text-break">{script.title}</h1>
+					<span class="flex-grow-1" />
+					<button
+						type="button"
+						class="btn-primary small"
+						disabled={starting || running}
+						onClick={() => void handleRunNow()}
+					>
+						<i class="bi bi-play-fill" />
+						{running ? "Running…" : "Run now"}
+					</button>
+					<a
+						role="button"
+						class="btn-outline-secondary small"
+						href={`/scripts/${script.id}/edit`}
+					>
+						<i class="bi bi-pencil" />
+						Edit
+					</a>
+					<DeleteButton id={script.id} />
+				</div>
+				<div class="d-flex flex-wrap gap-3 small text-body-secondary">
+					<span>
+						Schedule:{" "}
+						<code class="text-reset">{script.schedule || "manual only"}</code>
+					</span>
+					{!script.enabled ? (
+						<span class="text-warning-emphasis">Disabled</span>
+					) : script.nextRunAt ? (
+						<span title={formatDateTime(script.nextRunAt)}>
+							Next run {relativeTime(script.nextRunAt)} (
+							{formatDateTime(script.nextRunAt)})
+						</span>
+					) : null}
+				</div>
+				{script.description && (
+					<p class="text-body-secondary mb-0 text-break">
+						{script.description}
+					</p>
+				)}
+			</header>
+
+			<section class="vstack gap-2">
+				<h2 class="h5 mb-0">Runs</h2>
+				{runs.length === 0 ? (
+					<p class="text-body-secondary small mb-0">
+						No runs yet. Hit "Run now" to try it.
+					</p>
+				) : (
+					<div class="vstack gap-1">
+						{runs.map((r, i) => (
+							<RunRow key={r.id} run={r} open={i === 0} />
+						))}
+					</div>
+				)}
+			</section>
+		</div>
+	)
+}
+
+// A run's one-line summary; expands to the log. The latest run starts open.
+// `open` is only the initial state — the user's toggling is theirs to keep,
+// even as polling swaps in fresh run objects (the row is keyed by id).
+function RunRow({ run, open }: { run: ScriptRun; open: boolean }) {
+	const initialOpen = useRef(open)
+	const hasBody = run.log !== "" || run.error !== ""
+	return (
+		<details class="border rounded" open={initialOpen.current && hasBody}>
+			<summary class="d-flex flex-wrap align-items-center gap-2 px-2 py-1 small">
+				<RunStatus status={run.status} />
+				<span title={formatDateTime(run.startedAt)}>
+					{formatDateTime(run.startedAt)}
+				</span>
+				<span class="text-body-tertiary">{run.trigger}</span>
+				{run.durationMs !== undefined && (
+					<span class="text-body-tertiary">
+						{formatDuration(run.durationMs)}
+					</span>
+				)}
+				{run.status === "error" && (
+					<span class="text-danger text-truncate" style={{ minWidth: 0 }}>
+						{run.error.split("\n")[0]}
+					</span>
+				)}
+			</summary>
+			{hasBody && (
+				<div class="border-top px-2 py-1">
+					{run.log && <pre class="run-log mb-0">{run.log}</pre>}
+					{run.error && <pre class="run-log text-danger mb-0">{run.error}</pre>}
+				</div>
+			)}
+		</details>
+	)
+}
+
+// One glyph per status, shared with the Scripts list and the sidebar.
+export function RunStatus({ status }: { status: ScriptRun["status"] }) {
+	switch (status) {
+		case "ok":
+			return (
+				<i class="bi bi-check-circle-fill text-success-emphasis" title="ok" />
+			)
+		case "error":
+			return <i class="bi bi-x-circle-fill text-danger" title="error" />
+		default:
+			return (
+				<span
+					class="spinner-border spinner-border-sm text-body-secondary"
+					role="status"
+					title="running"
+				/>
+			)
+	}
+}
+
+function DeleteButton({ id }: { id: number }) {
+	const [busy, setBusy] = useState(false)
+	return (
+		<button
+			type="button"
+			class="btn-outline-danger small"
+			disabled={busy}
+			onClick={async () => {
+				if (!window.confirm("Delete this script and its run history?")) return
+				setBusy(true)
+				try {
+					await deleteScript(id)
+					// Full reload so the sidebar's script list refreshes too.
+					window.location.assign("/scripts")
+				} catch (err) {
+					window.alert(err instanceof Error ? err.message : "Delete failed")
+					setBusy(false)
+				}
+			}}
+		>
+			<i class="bi bi-trash3" />
+			{busy ? "Deleting…" : "Delete"}
+		</button>
+	)
+}

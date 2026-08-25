@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"os"
@@ -33,6 +34,9 @@ func main() {
 	}
 
 	srv := server.New(database)
+
+	// Fire scheduled scripts for as long as the process lives.
+	go srv.RunScheduler(context.Background())
 
 	// Bind to $PORT when set, defaulting to :7050 for local dev via `make dev`.
 	port := os.Getenv("PORT")

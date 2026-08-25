@@ -1,0 +1,367 @@
+// Package jsrun executes a user's JavaScript in a goja sandbox.
+//
+// goja is a pure-Go ECMAScript interpreter with NO host access of its own: no
+// filesystem, no network, no process, no require/import. The only way a script
+// can touch the outside world is through the handful of globals installed here
+// (console, fetch, sleep, btoa, atob) — so the sandbox is exactly that list,
+// and nothing else needs blocking. Everything a script can do is bounded: a
+// wall-clock timeout interrupts the VM, HTTP responses are read up to a size
+// cap, and the captured log is capped so a runaway loop can't fill the DB.
+//
+// The code runs wrapped in `(async () => { ... })()`, so `await` works at the
+// top level. fetch/sleep block the Go side and hand back already-resolved
+// promises, which means `await`/`.then` chains all settle inside a single
+// synchronous execution — no event loop is needed, and when RunProgram returns
+// the outer promise is always settled (or the script timed out).
+package jsrun
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/dop251/goja"
+)
+
+// Limits bound one script execution.
+type Limits struct {
+	// Timeout is the wall-clock cap on the whole run, including time spent
+	// inside fetch/sleep. The VM is interrupted when it elapses.
+	Timeout time.Duration
+	// RequestTimeout caps a single fetch.
+	RequestTimeout time.Duration
+	// MaxResponseBytes caps how much of an HTTP response body is read.
+	MaxResponseBytes int64
+	// MaxLogBytes caps the captured console output.
+	MaxLogBytes int
+}
+
+// DefaultLimits is what the scheduler and the manual "run now" use.
+var DefaultLimits = Limits{
+	Timeout:          5 * time.Minute,
+	RequestTimeout:   60 * time.Second,
+	MaxResponseBytes: 10 << 20,
+	MaxLogBytes:      256 << 10,
+}
+
+// Result is the outcome of one run. Err is nil on success; otherwise it is
+// the thrown JS error, a timeout, or a failure to compile.
+type Result struct {
+	Log      string
+	Err      error
+	Duration time.Duration
+}
+
+// ErrTimeout is returned (wrapped) when the run exceeds Limits.Timeout.
+var ErrTimeout = errors.New("script timed out")
+
+// Run executes code under the given limits. It never panics on script
+// misbehaviour; every failure lands in Result.Err. ctx cancellation is treated
+// like a timeout.
+func Run(ctx context.Context, code string, lim Limits) Result {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, lim.Timeout)
+	defer cancel()
+
+	vm := goja.New()
+	vm.SetFieldNameMapper(goja.UncapFieldNameMapper())
+	logBuf := &logBuffer{max: lim.MaxLogBytes}
+	client := &http.Client{Timeout: lim.RequestTimeout}
+	installGlobals(ctx, vm, logBuf, client, lim)
+
+	// Interrupt the VM when the deadline passes. stop() makes the watcher
+	// goroutine exit as soon as the run is over.
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			vm.Interrupt(ErrTimeout)
+		case <-done:
+		}
+	}()
+
+	res := Result{}
+	res.Err = run(vm, code)
+	res.Log = logBuf.String()
+	res.Duration = time.Since(start)
+	// A timeout surfaces from goja as an InterruptedError; ctx also tells us
+	// unambiguously. Prefer the plain sentinel so callers can errors.Is it.
+	if ctx.Err() != nil {
+		res.Err = fmt.Errorf("%w after %s", ErrTimeout, lim.Timeout)
+	}
+	return res
+}
+
+// run compiles and executes the wrapped script, returning the JS error (if
+// any) as a Go error with the goja stack included.
+func run(vm *goja.Runtime, code string) error {
+	// Same-line wrapper so the script's own line numbers are preserved in
+	// error stacks; the trailing newline guards against a final `//` comment
+	// swallowing the closing brace.
+	src := "(async () => {" + code + "\n})()"
+	prog, err := goja.Compile("script.js", src, false)
+	if err != nil {
+		return fmt.Errorf("syntax error: %s", cleanCompileError(err))
+	}
+	v, err := vm.RunProgram(prog)
+	if err != nil {
+		return jsError(err)
+	}
+	p, ok := v.Export().(*goja.Promise)
+	if !ok {
+		return errors.New("internal: script wrapper did not return a promise")
+	}
+	switch p.State() {
+	case goja.PromiseStateFulfilled:
+		return nil
+	case goja.PromiseStateRejected:
+		return errors.New(formatThrown(vm, p.Result()))
+	default:
+		// Only possible if a promise was left dangling — none of the host
+		// functions can do that, but a user can construct one by hand.
+		return errors.New("script finished with an unresolved promise (an await never settled)")
+	}
+}
+
+func jsError(err error) error {
+	var exc *goja.Exception
+	if errors.As(err, &exc) {
+		return errors.New(exc.String())
+	}
+	var intr *goja.InterruptedError
+	if errors.As(err, &intr) {
+		return ErrTimeout
+	}
+	return err
+}
+
+// formatThrown renders a rejected value the way a console would: Error
+// objects show their stack, anything else its string form.
+func formatThrown(vm *goja.Runtime, v goja.Value) string {
+	if obj, ok := v.(*goja.Object); ok {
+		if stack := obj.Get("stack"); stack != nil && !goja.IsUndefined(stack) {
+			return stack.String()
+		}
+	}
+	return "Uncaught " + v.String()
+}
+
+// cleanCompileError strips goja's "SyntaxError: script.js: " prefix noise so
+// the message reads as "Line 3:5 Unexpected token".
+func cleanCompileError(err error) string {
+	msg := err.Error()
+	msg = strings.TrimPrefix(msg, "SyntaxError: ")
+	msg = strings.TrimPrefix(msg, "script.js: ")
+	return msg
+}
+
+// --- host globals ------------------------------------------------------------
+
+func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, client *http.Client, lim Limits) {
+	console := vm.NewObject()
+	for _, level := range []string{"log", "info", "debug", "warn", "error"} {
+		level := level
+		console.Set(level, func(call goja.FunctionCall) goja.Value {
+			parts := make([]string, 0, len(call.Arguments))
+			for _, a := range call.Arguments {
+				parts = append(parts, formatValue(a))
+			}
+			line := strings.Join(parts, " ")
+			if level == "warn" || level == "error" {
+				line = strings.ToUpper(level) + ": " + line
+			}
+			logBuf.WriteLine(line)
+			return goja.Undefined()
+		})
+	}
+	vm.Set("console", console)
+
+	vm.Set("fetch", func(call goja.FunctionCall) goja.Value {
+		return resolved(vm, func() (goja.Value, error) {
+			return doFetch(ctx, vm, client, lim, call)
+		})
+	})
+
+	vm.Set("sleep", func(call goja.FunctionCall) goja.Value {
+		return resolved(vm, func() (goja.Value, error) {
+			ms := call.Argument(0).ToFloat()
+			if ms < 0 || ms != ms { // NaN
+				ms = 0
+			}
+			select {
+			case <-time.After(time.Duration(ms * float64(time.Millisecond))):
+			case <-ctx.Done():
+			}
+			return goja.Undefined(), nil
+		})
+	})
+
+	vm.Set("btoa", func(call goja.FunctionCall) goja.Value {
+		return vm.ToValue(base64.StdEncoding.EncodeToString([]byte(call.Argument(0).String())))
+	})
+	vm.Set("atob", func(call goja.FunctionCall) goja.Value {
+		b, err := base64.StdEncoding.DecodeString(call.Argument(0).String())
+		if err != nil {
+			panic(newError(vm, "atob: "+err.Error()))
+		}
+		return vm.ToValue(string(b))
+	})
+}
+
+// newError builds a plain JS `Error` (with a script-side stack) so host
+// failures read like any other thrown error, not goja's "GoError:" wrapper.
+func newError(vm *goja.Runtime, msg string) goja.Value {
+	ctor, ok := goja.AssertConstructor(vm.Get("Error"))
+	if !ok {
+		return vm.ToValue(msg)
+	}
+	obj, err := ctor(nil, vm.ToValue(msg))
+	if err != nil {
+		return vm.ToValue(msg)
+	}
+	return obj
+}
+
+// resolved runs fn synchronously and returns a promise already settled with
+// its outcome, so scripts can `await` host calls without an event loop.
+func resolved(vm *goja.Runtime, fn func() (goja.Value, error)) goja.Value {
+	p, resolve, reject := vm.NewPromise()
+	v, err := fn()
+	if err != nil {
+		reject(newError(vm, err.Error()))
+	} else {
+		resolve(v)
+	}
+	return vm.ToValue(p)
+}
+
+// doFetch implements the subset of WHATWG fetch a script plausibly needs:
+// fetch(url, {method, headers, body}) → {status, ok, statusText, url,
+// headers, text(), json()}. The body is read eagerly (up to the cap) so
+// text()/json() are instant promises.
+func doFetch(ctx context.Context, vm *goja.Runtime, client *http.Client, lim Limits, call goja.FunctionCall) (goja.Value, error) {
+	url := call.Argument(0).String()
+	if url == "" || goja.IsUndefined(call.Argument(0)) {
+		return nil, errors.New("fetch: url is required")
+	}
+	method := http.MethodGet
+	var body io.Reader
+	headers := http.Header{}
+	if init, ok := call.Argument(1).(*goja.Object); ok {
+		if m := init.Get("method"); m != nil && !goja.IsUndefined(m) {
+			method = strings.ToUpper(m.String())
+		}
+		if h, ok := init.Get("headers").(*goja.Object); ok {
+			for _, k := range h.Keys() {
+				headers.Set(k, h.Get(k).String())
+			}
+		}
+		if b := init.Get("body"); b != nil && !goja.IsUndefined(b) && !goja.IsNull(b) {
+			if _, isObj := b.(*goja.Object); isObj {
+				return nil, errors.New("fetch: body must be a string (JSON.stringify it first)")
+			}
+			body = strings.NewReader(b.String())
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	if err != nil {
+		return nil, fmt.Errorf("fetch: %w", err)
+	}
+	req.Header = headers
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", "dashql-script/1")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch: %w", err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, lim.MaxResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("fetch: reading response: %w", err)
+	}
+	if int64(len(data)) > lim.MaxResponseBytes {
+		return nil, fmt.Errorf("fetch: response larger than %d bytes", lim.MaxResponseBytes)
+	}
+	text := string(data)
+
+	res := vm.NewObject()
+	res.Set("status", resp.StatusCode)
+	res.Set("ok", resp.StatusCode >= 200 && resp.StatusCode < 300)
+	res.Set("statusText", strings.TrimSpace(strings.TrimPrefix(resp.Status, fmt.Sprint(resp.StatusCode))))
+	res.Set("url", resp.Request.URL.String())
+	hdr := vm.NewObject()
+	for k, vs := range resp.Header {
+		hdr.Set(strings.ToLower(k), strings.Join(vs, ", "))
+	}
+	res.Set("headers", hdr)
+	res.Set("text", func(goja.FunctionCall) goja.Value {
+		return resolved(vm, func() (goja.Value, error) { return vm.ToValue(text), nil })
+	})
+	res.Set("json", func(goja.FunctionCall) goja.Value {
+		return resolved(vm, func() (goja.Value, error) {
+			var parsed any
+			if err := json.Unmarshal(data, &parsed); err != nil {
+				return nil, fmt.Errorf("json: %w", err)
+			}
+			return vm.ToValue(parsed), nil
+		})
+	})
+	return res, nil
+}
+
+// formatValue renders a console argument: strings verbatim, everything else
+// as JSON (falling back to goja's String()) — closer to what a developer
+// expects from console.log than "[object Object]".
+func formatValue(v goja.Value) string {
+	if v == nil || goja.IsUndefined(v) {
+		return "undefined"
+	}
+	if goja.IsNull(v) {
+		return "null"
+	}
+	switch v.ExportType().Kind().String() {
+	case "string":
+		return v.String()
+	}
+	if obj, ok := v.(*goja.Object); ok {
+		// Errors: stack beats JSON ("{}").
+		if stack := obj.Get("stack"); stack != nil && !goja.IsUndefined(stack) {
+			return stack.String()
+		}
+		if b, err := json.Marshal(obj.Export()); err == nil {
+			return string(b)
+		}
+	}
+	return v.String()
+}
+
+// logBuffer collects console lines up to a byte cap, appending one truncation
+// marker when the cap is hit.
+type logBuffer struct {
+	sb        strings.Builder
+	max       int
+	truncated bool
+}
+
+func (b *logBuffer) WriteLine(line string) {
+	if b.truncated {
+		return
+	}
+	if b.sb.Len()+len(line)+1 > b.max {
+		b.truncated = true
+		b.sb.WriteString("… log truncated\n")
+		return
+	}
+	b.sb.WriteString(line)
+	b.sb.WriteByte('\n')
+}
+
+func (b *logBuffer) String() string { return b.sb.String() }

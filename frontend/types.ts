@@ -68,6 +68,37 @@ export interface Api {
 	updatedAt: string
 }
 
+// A script is a piece of JavaScript run in the server's sandbox (goja) on a
+// cron `schedule` ('' = manual only, evaluated in the server's time zone) or
+// by hand. `code` is present only in single-fetch responses; `lastRun` (no
+// log) only in list responses. `nextRunAt` is absent when disabled/unscheduled.
+export interface Script {
+	id: number
+	title: string
+	description: string
+	code?: string
+	schedule: string
+	enabled: boolean
+	nextRunAt?: string
+	lastRun?: ScriptRun
+	createdAt: string
+	updatedAt: string
+}
+
+// One execution of a script. `log` is the captured console output. A run is
+// inserted as "running" and finalized to "ok"/"error" when it ends.
+export interface ScriptRun {
+	id: number
+	scriptId: number
+	trigger: "schedule" | "manual"
+	status: "running" | "ok" | "error"
+	startedAt: string
+	finishedAt?: string
+	durationMs?: number
+	log: string
+	error: string
+}
+
 export interface RunResult {
 	columns: string[]
 	// types is one coarse display category per column, aligned with `columns`,

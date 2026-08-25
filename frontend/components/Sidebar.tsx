@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact"
 import { useEffect, useState } from "preact/hooks"
-import type { Dashboard, User } from "../types"
-import { listDashboards, logout } from "./lib/api"
+import type { Dashboard, Script, User } from "../types"
+import { listDashboards, listScripts, logout } from "./lib/api"
 import { titleSlug } from "./lib/slug"
 
 interface SidebarProps {
@@ -19,6 +19,8 @@ interface SidebarProps {
 //   - APIs        → APIs page (CRUD)
 //   - Dashboards  → each dashboard listed inline, clickable to view, plus
 //                   a "New dashboard" action.
+//   - Scripts     → each script listed inline (with a marker when its last
+//                   run failed), plus a "New script" action.
 //   - Email + logout, pinned to the bottom
 //
 // `path` is the current route pathname; the nav row whose href matches the
@@ -26,6 +28,8 @@ interface SidebarProps {
 export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 	const [dashboards, setDashboards] = useState<Dashboard[]>([])
 	const [loaded, setLoaded] = useState(false)
+	const [scripts, setScripts] = useState<Script[]>([])
+	const [scriptsLoaded, setScriptsLoaded] = useState(false)
 	const [loggingOut, setLoggingOut] = useState(false)
 
 	useEffect(() => {
@@ -39,6 +43,16 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 			.catch(() => {
 				if (cancelled) return
 				setLoaded(true)
+			})
+		listScripts()
+			.then((ss) => {
+				if (cancelled) return
+				setScripts(ss)
+				setScriptsLoaded(true)
+			})
+			.catch(() => {
+				if (cancelled) return
+				setScriptsLoaded(true)
 			})
 		return () => {
 			cancelled = true
@@ -115,6 +129,51 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 								>
 									<i class="bi bi-table me-2" />
 									{q.title}
+								</a>
+							)
+						})
+					)}
+				</div>
+
+				{/* Scripts listed inline, same shape as dashboards. The heading
+				    links to the index page; a failed last run gets a red mark so
+				    a broken script is visible without opening it. */}
+				<div class="vstack gap-1 mt-2 flex-shrink-0">
+					<div class="d-flex align-items-center">
+						<a
+							class="small text-uppercase text-body-secondary text-decoration-none me-1"
+							href="/scripts"
+						>
+							Scripts
+						</a>
+						<span class="flex-grow-1" />
+						<LinkButton href="/scripts/new" label="New script" />
+					</div>
+					{!scriptsLoaded ? (
+						<span class="small text-body-tertiary ps-2">Loading…</span>
+					) : scripts.length === 0 ? (
+						<p class="small text-body-tertiary ps-2 mb-0">No scripts yet.</p>
+					) : (
+						scripts.map((sc) => {
+							const active =
+								path === `/scripts/${sc.id}` ||
+								path.startsWith(`/scripts/${sc.id}/`)
+							return (
+								<a
+									key={sc.id}
+									class={`nav-link py-1 ps-2 rounded d-flex align-items-center${
+										active ? " bg-primary-subtle text-primary-emphasis" : ""
+									}${sc.enabled ? "" : " text-body-tertiary"}`}
+									href={`/scripts/${sc.id}`}
+								>
+									<i class="bi bi-code-slash me-2" />
+									<span class="text-truncate">{sc.title}</span>
+									{sc.lastRun?.status === "error" && (
+										<i
+											class="bi bi-x-circle-fill text-danger ms-auto ps-2"
+											title="Last run failed"
+										/>
+									)}
 								</a>
 							)
 						})

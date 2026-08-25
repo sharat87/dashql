@@ -715,9 +715,12 @@ a, button, .btn, [role="button"], label, summary
 	border-color: var(--border-color)
 	border-collapse: collapse
 
+	// Every cell gets a hairline beneath it (the row rule), header cells
+	// align with their column's text rather than the UA's centered default.
 	> :not(caption) > * > *
 		padding: .5rem .5rem
-		border-bottom-width: var(--border-width)
+		border-bottom: var(--border-width) solid var(--border-color)
+		text-align: left
 
 	> tbody
 		vertical-align: inherit
@@ -940,6 +943,37 @@ a, button, .btn, [role="button"], label, summary
 		flex: 0 0 var(--border-width)
 		width: var(--border-width)
 		margin: 0
+
+// Script run output (console log / error). Wrapped so long lines never
+// widen the page; capped in height so a chatty run doesn't push the next run
+// off-screen — scroll inside instead.
+.run-log
+	white-space: pre-wrap
+	overflow-wrap: anywhere
+	font-size: .8rem
+	line-height: 1.4
+	max-height: 24rem
+	overflow: auto
+	margin: 0
+	padding: .25rem 0
+
+// Definition list for the script sandbox reference: term, then its
+// explanation indented beneath. Compact.
+.ref-list
+	dt
+		font-weight: 500
+		margin-top: .5rem
+	dd
+		margin: .125rem 0 0 .75rem
+		color: var(--secondary-color)
+
+// <details> rows (script runs): the summary is the whole row, the marker
+// stays but is muted.
+details > summary
+	cursor: pointer
+	list-style: none
+	&::-webkit-details-marker
+		display: none
 
 // Markdown-rendered chat bubbles. marked emits vanilla HTML (p, ul, pre,
 // code, h1-h6, blockquote, table, a, hr) that utilities can't reach inline, so

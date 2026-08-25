@@ -17,6 +17,8 @@ import type {
 	Param,
 	RunOptions,
 	RunResult,
+	Script,
+	ScriptRun,
 	User,
 } from "../../types"
 
@@ -421,4 +423,80 @@ export async function getSchema(
 		body: payload,
 	})
 	return d.schema
+}
+
+// --- scripts ---------------------------------------------------------------
+
+// The spec payload shared by create and update.
+export interface ScriptSpec {
+	title: string
+	description: string
+	code: string
+	schedule: string
+	enabled: boolean
+}
+
+export async function listScripts(): Promise<Script[]> {
+	const d = await request<{ scripts: Script[] }>("/api/scripts")
+	return d.scripts
+}
+
+export async function createScript(spec: ScriptSpec): Promise<Script> {
+	const d = await request<{ script: Script }>("/api/scripts", {
+		method: "POST",
+		body: spec,
+	})
+	return d.script
+}
+
+export async function getScript(id: number | string): Promise<Script> {
+	const d = await request<{ script: Script }>(`/api/scripts/${id}`)
+	return d.script
+}
+
+export async function updateScript(
+	id: number | string,
+	spec: ScriptSpec,
+): Promise<Script> {
+	const d = await request<{ script: Script }>(`/api/scripts/${id}`, {
+		method: "PUT",
+		body: spec,
+	})
+	return d.script
+}
+
+export async function deleteScript(id: number | string): Promise<void> {
+	await request<{ ok: true }>(`/api/scripts/${id}`, { method: "DELETE" })
+}
+
+// runScript starts a manual run in the background and returns its "running"
+// row; poll listScriptRuns to watch it finish.
+export async function runScript(id: number | string): Promise<ScriptRun> {
+	const d = await request<{ run: ScriptRun }>(`/api/scripts/${id}/run`, {
+		method: "POST",
+	})
+	return d.run
+}
+
+export async function listScriptRuns(
+	id: number | string,
+): Promise<ScriptRun[]> {
+	const d = await request<{ runs: ScriptRun[] }>(`/api/scripts/${id}/runs`)
+	return d.runs
+}
+
+// TestRunResult is the outcome of running unsaved editor code synchronously.
+export interface TestRunResult {
+	log: string
+	error: string
+	durationMs: number
+}
+
+// testScript runs the given code right now (not persisted, shorter timeout)
+// and returns its output — the edit form's Run button.
+export function testScript(code: string): Promise<TestRunResult> {
+	return request<TestRunResult>("/api/scripts/test", {
+		method: "POST",
+		body: { code },
+	})
 }
