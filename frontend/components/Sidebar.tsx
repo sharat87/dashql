@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact"
 import { useEffect, useState } from "preact/hooks"
-import type { Api, Dashboard, Script, User } from "../types"
+import type { User } from "../types"
 import { listApis, listDashboards, listScripts, logout } from "./lib/api"
 import { titleSlug } from "./lib/slug"
 
@@ -33,50 +33,10 @@ interface SidebarProps {
 // `path` is the current route pathname; the nav row whose href matches the
 // current section gets an active highlight.
 export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
-	const [dashboards, setDashboards] = useState<Dashboard[]>([])
-	const [loaded, setLoaded] = useState(false)
-	const [scripts, setScripts] = useState<Script[]>([])
-	const [scriptsLoaded, setScriptsLoaded] = useState(false)
-	const [apis, setApis] = useState<Api[]>([])
-	const [apisLoaded, setApisLoaded] = useState(false)
+	const dashboards = useList(listDashboards)
+	const scripts = useList(listScripts)
+	const apis = useList(listApis)
 	const [loggingOut, setLoggingOut] = useState(false)
-
-	useEffect(() => {
-		let cancelled = false
-		listDashboards()
-			.then((qs) => {
-				if (cancelled) return
-				setDashboards(qs)
-				setLoaded(true)
-			})
-			.catch(() => {
-				if (cancelled) return
-				setLoaded(true)
-			})
-		listScripts()
-			.then((ss) => {
-				if (cancelled) return
-				setScripts(ss)
-				setScriptsLoaded(true)
-			})
-			.catch(() => {
-				if (cancelled) return
-				setScriptsLoaded(true)
-			})
-		listApis()
-			.then((as) => {
-				if (cancelled) return
-				setApis(as)
-				setApisLoaded(true)
-			})
-			.catch(() => {
-				if (cancelled) return
-				setApisLoaded(true)
-			})
-		return () => {
-			cancelled = true
-		}
-	}, [])
 
 	async function handleLogout() {
 		setLoggingOut(true)
@@ -121,9 +81,9 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 					title="Dashboards"
 					newHref="/d/new"
 					newLabel="New dashboard"
-					loaded={loaded}
+					loaded={dashboards.loaded}
 					emptyText="No dashboards yet."
-					items={dashboards.map((q) => ({
+					items={dashboards.items.map((q) => ({
 						key: q.id,
 						href: `/d/${q.id}/${titleSlug(q.title)}`,
 						icon: "bi-table",
@@ -137,9 +97,9 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 					titleHref="/scripts"
 					newHref="/scripts/new"
 					newLabel="New script"
-					loaded={scriptsLoaded}
+					loaded={scripts.loaded}
 					emptyText="No scripts yet."
-					items={scripts.map((sc) => ({
+					items={scripts.items.map((sc) => ({
 						key: sc.id,
 						href: `/scripts/${sc.id}`,
 						icon: "bi-code-slash",
@@ -162,9 +122,9 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 					titleHref="/apis"
 					newHref="/apis/new"
 					newLabel="New API"
-					loaded={apisLoaded}
+					loaded={apis.loaded}
 					emptyText="No APIs yet."
-					items={apis.map((a) => ({
+					items={apis.items.map((a) => ({
 						key: a.id,
 						href: `/apis/${a.id}`,
 						icon: "bi-hdd-network",
@@ -204,6 +164,32 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 			</div>
 		</nav>
 	)
+}
+
+// Fetches a list once on mount for one of the sidebar sections. A failed
+// fetch leaves the list empty but still marks it loaded, so the section shows
+// its empty text rather than "Loading…" forever — the sidebar is navigation,
+// not the place to surface an error (the list pages do that).
+function useList<T>(fetch: () => Promise<T[]>) {
+	const [items, setItems] = useState<T[]>([])
+	const [loaded, setLoaded] = useState(false)
+	useEffect(() => {
+		let cancelled = false
+		fetch()
+			.then((xs) => {
+				if (cancelled) return
+				setItems(xs)
+				setLoaded(true)
+			})
+			.catch(() => {
+				if (cancelled) return
+				setLoaded(true)
+			})
+		return () => {
+			cancelled = true
+		}
+	}, [fetch])
+	return { items, loaded }
 }
 
 // A nav row. Rows are simple <a href>s per AGENTS.md. Styling is plain
@@ -259,10 +245,9 @@ interface SidebarItem {
 	trailing?: ComponentChildren
 }
 
-// One collapsible-free section of the sidebar's inline item lists: a heading
-// (optionally itself a link to the section's list page — omitted where none
-// exists, as for Dashboards), a "new" action, and the items themselves once
-// loaded. Dashboards, Scripts and APIs all render through this — see the
+// One of the sidebar's inline item lists: a heading (itself a link to the
+// section's list page where one exists — Dashboards has none), a "new"
+// action, and the items themselves once loaded. Dashboards, Scripts and APIs all render through this — see the
 // Sidebar doc comment above for why Databases doesn't.
 function SidebarSection({
 	title,
