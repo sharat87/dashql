@@ -24,11 +24,10 @@ interface SidebarProps {
 //                   when it has no key yet), plus a "New API" action.
 //   - Email + logout, pinned to the bottom
 //
-// Dashboards, Scripts and APIs all follow the same shape — a heading (linking
-// to the section's list page, where one exists), a "new" action, and the
-// items themselves — via the shared SidebarSection/SidebarItem below. Only
-// Databases stays a single top-level link: there's no per-database page worth
-// surfacing inline.
+// Dashboards, Scripts and APIs all follow the same shape — a heading (a link
+// to the section's list page), a "new" action, and the items themselves — via
+// the shared SidebarSection/SidebarItem below. Only Databases stays a single
+// top-level link: there's no per-database page worth surfacing inline.
 //
 // `path` is the current route pathname; the nav row whose href matches the
 // current section gets an active highlight.
@@ -79,6 +78,8 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 				    scroll container shows a scrollbar instead of compressing rows. */}
 				<SidebarSection
 					title="Dashboards"
+					titleHref="/dashboards"
+					titleActive={path === "/dashboards"}
 					newHref="/d/new"
 					newLabel="New dashboard"
 					loaded={dashboards.loaded}
@@ -95,6 +96,7 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 				<SidebarSection
 					title="Scripts"
 					titleHref="/scripts"
+					titleActive={path === "/scripts"}
 					newHref="/scripts/new"
 					newLabel="New script"
 					loaded={scripts.loaded}
@@ -120,6 +122,7 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 				<SidebarSection
 					title="APIs"
 					titleHref="/apis"
+					titleActive={path === "/apis"}
 					newHref="/apis/new"
 					newLabel="New API"
 					loaded={apis.loaded}
@@ -246,12 +249,14 @@ interface SidebarItem {
 }
 
 // One of the sidebar's inline item lists: a heading (itself a link to the
-// section's list page where one exists — Dashboards has none), a "new"
-// action, and the items themselves once loaded. Dashboards, Scripts and APIs all render through this — see the
-// Sidebar doc comment above for why Databases doesn't.
+// section's list page, carrying a chevron so it reads as clickable), a "new"
+// action, and the items themselves once loaded. Dashboards, Scripts and APIs
+// all render through this — see the Sidebar doc comment above for why
+// Databases doesn't.
 function SidebarSection({
 	title,
 	titleHref,
+	titleActive,
 	newHref,
 	newLabel,
 	loaded,
@@ -259,7 +264,8 @@ function SidebarSection({
 	items,
 }: {
 	title: string
-	titleHref?: string
+	titleHref: string
+	titleActive: boolean
 	newHref: string
 	newLabel: string
 	loaded: boolean
@@ -269,18 +275,16 @@ function SidebarSection({
 	return (
 		<div class="vstack gap-1 mt-2 flex-shrink-0">
 			<div class="d-flex align-items-center">
-				{titleHref ? (
-					<a
-						class="small text-uppercase text-body-secondary text-decoration-none me-1"
-						href={titleHref}
-					>
-						{title}
-					</a>
-				) : (
-					<span class="small text-uppercase text-body-secondary me-1">
-						{title}
-					</span>
-				)}
+				<a
+					class={`sidebar-section-link small text-uppercase d-inline-flex align-items-center gap-1 me-1${
+						titleActive ? " active" : ""
+					}`}
+					href={titleHref}
+					title={`All ${title.toLowerCase()}`}
+				>
+					{title}
+					<i class="bi bi-chevron-right" />
+				</a>
 				<span class="flex-grow-1" />
 				<LinkButton href={newHref} label={newLabel} />
 			</div>

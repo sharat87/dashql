@@ -782,6 +782,37 @@ a, button, .btn, [role="button"], label, summary
 	.nav-link:hover
 		color: var(--nav-link-color)
 
+// Sidebar section headings ("DASHBOARDS", "SCRIPTS", "APIS"), each a link to
+// that section's list page. The chevron is always drawn (dimmed) so the
+// heading reads as clickable without a hover — a phone never gets one — and
+// hover brightens the label and the chevron together. `.active` marks the
+// heading whose list page is the current route.
+.sidebar-section-link
+	color: var(--secondary-color)
+	text-decoration: none
+
+	.bi
+		font-size: .75em
+		opacity: .55
+
+	&:hover
+		color: var(--body-color)
+		text-decoration: underline
+		.bi
+			opacity: 1
+
+	&.active
+		color: var(--primary)
+		.bi
+			opacity: 1
+
+@media (hover: none)
+	.sidebar-section-link:hover:not(.active)
+		color: var(--secondary-color)
+		text-decoration: none
+		.bi
+			opacity: .55
+
 .nav-tabs
 	border-bottom: var(--border-width) solid var(--border-color)
 

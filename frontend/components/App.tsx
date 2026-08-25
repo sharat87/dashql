@@ -6,6 +6,7 @@ import { ApiForm } from "./ApiForm"
 import { ApisPage } from "./ApisPage"
 import { DashboardDetail } from "./DashboardDetail"
 import { DashboardForm } from "./DashboardForm"
+import { DashboardsPage } from "./DashboardsPage"
 import { DatabaseForm } from "./DatabaseForm"
 import { DatabasesPage } from "./DatabasesPage"
 import { ForgotPassword } from "./ForgotPassword"
@@ -418,11 +419,15 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 		return <ScriptDetail id={m[1]} />
 	}
 
-	// Dashboards (read-only SELECT views). The URL is /d/{id}/{title-slug};
+	// Dashboards (read-only SELECT views). The list lives at /dashboards (what
+	// the sidebar heading links to); a dashboard's own URL is /d/{id}/{title-slug};
 	// the optional slug is presentational only and the numeric id is the key.
 	// The form is keyed by route so a fresh component is mounted on every
 	// navigation — otherwise Preact reuses the instance and its state (title,
 	// SQL, agent chat) leaks from the dashboard you were editing into /d/new.
+	if (path === "/dashboards") {
+		return <DashboardsPage />
+	}
 	if (path === "/d/new") {
 		return <DashboardForm key="/d/new" mode="create" />
 	}
