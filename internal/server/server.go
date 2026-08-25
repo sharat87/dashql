@@ -19,9 +19,10 @@ func New(db *pgxpool.Pool) *Server {
 }
 
 // isPublicPath reports whether r may proceed without a valid session:
-// health, signup, login, the public write API (/api/q/...), and anything
-// outside /api/ (static assets + the SPA shell, which handle their own auth
-// client-side).
+// health, signup, login, the emailed-link endpoints (verify, forgot, reset —
+// the user is typically signed out when they follow one), the public write
+// API (/api/q/...), and anything outside /api/ (static assets + the SPA
+// shell, which handle their own auth client-side).
 func isPublicPath(r *http.Request) bool {
 	switch {
 	case r.URL.Path == "/api/health":
@@ -30,11 +31,31 @@ func isPublicPath(r *http.Request) bool {
 		return true
 	case r.URL.Path == "/api/auth/login" && r.Method == http.MethodPost:
 		return true
+	case r.URL.Path == "/api/auth/verify" && r.Method == http.MethodPost:
+		return true
+	case r.URL.Path == "/api/auth/forgot" && r.Method == http.MethodPost:
+		return true
+	case r.URL.Path == "/api/auth/reset" && r.Method == http.MethodPost:
+		return true
 	case strings.HasPrefix(r.URL.Path, "/api/q/"):
 		// API-key auth, handled inside servePublicApi. A missing or bad key
 		// returns 401 there; the session cookie is irrelevant.
 		return true
 	case !strings.HasPrefix(r.URL.Path, "/api/"):
+		return true
+	default:
+		return false
+	}
+}
+
+// isUnverifiedAllowedPath reports whether a session whose email is not yet
+// verified may reach r. Everything else under /api/ is gated with a 403 until
+// the user follows the verification link. The exemptions are exactly what
+// the verify-your-email screen needs: who am I (so the client can show that
+// screen at all), sign out, and ask for the email again.
+func isUnverifiedAllowedPath(r *http.Request) bool {
+	switch r.URL.Path {
+	case "/api/auth/me", "/api/auth/logout", "/api/auth/resend-verification":
 		return true
 	default:
 		return false
@@ -58,6 +79,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !isPublicPath(r) && currentUser(r) == nil {
 		w.Header().Set("Content-Type", "application/json")
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		return
+	}
+	// A signed-in but unverified account is held at the verify-your-email
+	// screen. isPublicPath already lets everything outside /api/ through, so
+	// static assets and the SPA shell are never gated.
+	if u := currentUser(r); u != nil && !u.EmailVerified && !isPublicPath(r) && !isUnverifiedAllowedPath(r) {
+		w.Header().Set("Content-Type", "application/json")
+		http.Error(w, `{"error":"email not verified"}`, http.StatusForbidden)
 		return
 	}
 

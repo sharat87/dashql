@@ -20,3 +20,12 @@ func isAllowedEmail(email string) bool {
 	}
 	return false
 }
+
+// isDevVerifiedEmail reports whether a signup may skip email verification.
+// No mail can ever be delivered to a .local address, and the dev account
+// exists precisely so an agent can log into a local instance, so it is
+// created already-verified and no verification email is sent. The production
+// version (allowlist.go) never exempts anyone.
+func isDevVerifiedEmail(email string) bool {
+	return email == "dev@dashql.local"
+}

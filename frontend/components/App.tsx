@@ -8,12 +8,15 @@ import { DashboardDetail } from "./DashboardDetail"
 import { DashboardForm } from "./DashboardForm"
 import { DatabaseForm } from "./DatabaseForm"
 import { DatabasesPage } from "./DatabasesPage"
+import { ForgotPassword } from "./ForgotPassword"
 import { Login } from "./Login"
 import { fetchMe } from "./lib/api"
+import { ResetPassword } from "./ResetPassword"
 import { ScriptDetail } from "./ScriptDetail"
 import { ScriptForm } from "./ScriptForm"
 import { ScriptsPage } from "./ScriptsPage"
 import { Sidebar } from "./Sidebar"
+import { VerifyEmail, VerifyPending } from "./VerifyEmail"
 
 const DEFAULT_SIDEBAR_WIDTH = 256 // 16rem
 const MIN_SIDEBAR_WIDTH = 180
@@ -191,16 +194,20 @@ export function App() {
 	}, [path])
 
 	// Keep the URL and auth state in sync: bounce signed-out visitors to
-	// /login, and signed-in visitors away from the auth pages.
-	const authPage = path === "/login" || path === "/signup"
+	// /login, and signed-in visitors away from the auth pages. The pages
+	// reached from an emailed link (/reset, /verify) are exempt both ways —
+	// whoever clicks the link may or may not be signed in, and the page has to
+	// render either way.
+	const authPage = path === "/login" || path === "/signup" || path === "/forgot"
+	const linkPage = path === "/reset" || path === "/verify"
 	useEffect(() => {
 		if (user === "loading") return
-		if (user === null && !authPage) {
+		if (user === null && !authPage && !linkPage) {
 			navigate("/login")
 		} else if (user !== null && authPage) {
 			navigate("/")
 		}
-	}, [user, authPage, navigate])
+	}, [user, authPage, linkPage, navigate])
 
 	if (user === "loading") {
 		return (
@@ -211,15 +218,58 @@ export function App() {
 	}
 
 	if (authPage) {
+		if (path === "/forgot") {
+			return <ForgotPassword />
+		}
 		const mode = path === "/signup" ? "signup" : "login"
 		// Keyed by mode so switching pages resets form state and errors.
 		return <Login key={mode} mode={mode} onAuthenticated={(u) => setUser(u)} />
+	}
+
+	if (path === "/reset") {
+		// A successful reset also starts a session server-side, so the user
+		// lands straight in the app, exactly like a login.
+		return (
+			<ResetPassword
+				onAuthenticated={(u) => {
+					setUser(u)
+					navigate("/")
+				}}
+			/>
+		)
+	}
+
+	if (path === "/verify") {
+		// Verifying never starts a session. Signed in: refetch the user so
+		// `emailVerified` flips (lifting the gate below) and land in the app.
+		// Signed out: VerifyEmail shows its own "verified, log in" state and
+		// never calls back — it is told there's no session via `signedIn`.
+		return (
+			<VerifyEmail
+				signedIn={user !== null}
+				onVerified={() => {
+					fetchMe()
+						.then((u) => {
+							setUser(u)
+							navigate("/")
+						})
+						.catch(() => setUser(null))
+				}}
+			/>
+		)
 	}
 
 	if (user === null) {
 		// The effect above is about to navigate to /login; render nothing for
 		// this one frame rather than a flash of protected content.
 		return null
+	}
+
+	if (!user.emailVerified) {
+		// Signed in but not yet verified: the server refuses every other /api
+		// call until the emailed link is opened, so there's no app to show.
+		// The gate page replaces the whole shell (no sidebar, no pages).
+		return <VerifyPending user={user} onLoggedOut={() => setUser(null)} />
 	}
 
 	return (
@@ -308,7 +358,10 @@ function MobileDrawer({
 
 // Route matching for the signed-in area. The App shell holds the navbar and
 // sidebar; this decides which page renders in the content pane from the bare
-// pathname. There is no router library — just a handful of patterns.
+// pathname. There is no router library — just a handful of patterns. The
+// pages outside the shell are matched in App itself, before it renders: the
+// signed-out ones (/login, /signup, /forgot), the emailed-link ones that
+// work in either auth state (/reset, /verify), and the verify-pending gate.
 function ProtectedContent({ path, user }: { path: string; user: User }) {
 	// Account page (change password).
 	if (path === "/account") {

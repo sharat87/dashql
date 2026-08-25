@@ -4,6 +4,9 @@
 export interface User {
 	id: number
 	email: string
+	// False until the signup verification link is opened; the account is gated
+	// server-side (every other /api call 403s) until then.
+	emailVerified: boolean
 }
 
 // A bind parameter: the name of a $placeholder in the query's SQL, plus the

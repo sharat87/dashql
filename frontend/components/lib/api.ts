@@ -3,9 +3,10 @@
 // so it bounces the whole page to /login rather than leaving the caller to
 // render a broken, half-authed view.
 //
-// Auth endpoints (login/signup/logout/me) go through raw `fetch` instead —
-// for those, a 401 (or 400/403/409) is an expected, in-page result ("wrong
-// password", "not logged in yet") to show inline, not a reason to redirect.
+// Auth endpoints (login/signup/logout/me, forgot/reset/verify) go through raw
+// `fetch` instead — for those, a 401 (or 400/403/409) is an expected, in-page
+// result ("wrong password", "not logged in yet", "link expired") to show
+// inline, not a reason to redirect.
 
 import type {
 	AgentApproval,
@@ -63,6 +64,43 @@ export function login(email: string, password: string): Promise<User> {
 		email,
 		password,
 	}).then((d) => d.user)
+}
+
+// forgotPassword asks the server to email a reset link. It resolves for any
+// address, known or not, so the page can't be used to probe for accounts.
+export function forgotPassword(email: string): Promise<void> {
+	return authRequest<{ ok: true }>("/api/auth/forgot", { email }).then(
+		() => undefined,
+	)
+}
+
+// resetPassword sets a new password using the token from a reset email. The
+// server also starts a session, so the caller is signed in on success. An
+// invalid/expired link throws with the server's message.
+export function resetPassword(token: string, password: string): Promise<User> {
+	return authRequest<{ user: User }>("/api/auth/reset", {
+		token,
+		password,
+	}).then((d) => d.user)
+}
+
+// verifyEmail confirms the address using the token from a verification email.
+// It does not sign the user in. An invalid/expired link throws with the
+// server's message.
+export function verifyEmail(token: string): Promise<void> {
+	return authRequest<{ ok: true }>("/api/auth/verify", { token }).then(
+		() => undefined,
+	)
+}
+
+// resendVerification emails a fresh verification link to the signed-in (but
+// not yet verified) user. It goes through `authRequest` rather than `request`
+// on purpose: the account is gated at this point, and a 401/403 should show
+// inline on the verify-pending page, not bounce to /login.
+export function resendVerification(): Promise<void> {
+	return authRequest<{ ok: true }>("/api/auth/resend-verification").then(
+		() => undefined,
+	)
 }
 
 // changePassword updates the signed-in user's password. It requires a valid

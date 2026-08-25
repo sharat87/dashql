@@ -31,7 +31,23 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 - Signup allowlist: only `shrikantsharat.k@gmail.com` can sign up, enforced in
   `internal/server/allowlist.go` — the ONE obvious place to relax it. Removing
   that restriction is a one-line change.
-- No forgot-password, no email verification (deliberate, later).
+- Email verification: a new signup gets a session immediately but is gated —
+  while `users.email_verified_at` is NULL, every `/api/*` call except
+  `me`/`logout`/`resend-verification` returns `403 {"error":"email not
+  verified"}` (see the allow-list next to `isPublicPath` in `server.go`), and
+  the client shows only a "check your inbox" page. Accounts that existed
+  before migration 020 are grandfathered as verified. In `-tags dev` builds
+  `dev@dashql.local` is created already-verified (no mail can reach a
+  `.local` address) — see `allowlist_dev.go`.
+- Forgot-password: `/forgot` emails a one-shot link to `/reset?token=`.
+  Consuming it sets the password, marks the email verified, and deletes
+  every other session for that user.
+- Both flows share `email_tokens` (sha256 of the token, a `purpose`, an
+  expiry: verify 24h, reset 1h; one live token per user+purpose) in
+  `internal/server/email_tokens.go`. Mail goes out through Resend's HTTP API
+  in `internal/server/email.go` — plain text, no SDK. A send failure is a
+  500, never swallowed. Link URLs are built from the request's `Host` and
+  `X-Forwarded-Proto`; there is no base-URL env var.
 
 ## API contract
 
@@ -42,7 +58,12 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   - `POST /api/auth/signup` `{email, password}`
   - `POST /api/auth/login` `{email, password}`
   - `POST /api/auth/logout`
-  - `GET /api/auth/me` → `{user: {id, email}}`
+  - `GET /api/auth/me` → `{user: {id, email, emailVerified}}`
+  - `POST /api/auth/change-password` `{currentPassword, newPassword}`
+  - `POST /api/auth/verify` `{token}` (public; no session created)
+  - `POST /api/auth/resend-verification` (session, unverified allowed)
+  - `POST /api/auth/forgot` `{email}` (public; always `{ok:true}`)
+  - `POST /api/auth/reset` `{token, password}` → `{user}` (public; logs in)
   - `GET /api/health`
   - Scripts: `GET|POST /api/scripts`, `GET|PUT|DELETE /api/scripts/{id}`,
     `POST /api/scripts/{id}/run` (background; poll `GET /api/scripts/{id}/runs`),
@@ -79,8 +100,11 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 
 ## Environment
 
-- Minimal env vars. `.env` currently holds `DB_URL`. `PORT` overrides listen
-  port (default `7050`). Every new env var needs explicit approval.
+- Minimal env vars. `.env` holds `DB_URL`, `DEEPINFRA_API_KEY` (agent chat),
+  `RESEND_API_KEY` + `RESEND_FROM` (verification and reset mail). All four
+  are required at boot — the server refuses to start without them. `PORT`
+  overrides the listen port (default `7050`). Every new env var needs
+  explicit approval.
 - No dotenv library — shell sources `.env` before startup.
 
 ## UI / engineering principles (the part that matters)

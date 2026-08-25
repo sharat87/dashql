@@ -31,6 +31,10 @@ var emailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 type User struct {
 	ID    int64  `json:"id"`
 	Email string `json:"email"`
+	// EmailVerified is false until the user follows the link mailed at
+	// signup (or resets their password, which proves the inbox too). Until
+	// then the API is gated, see isUnverifiedAllowedPath.
+	EmailVerified bool `json:"emailVerified"`
 }
 
 type authCtxKey struct{}
@@ -57,11 +61,11 @@ func (s *Server) loadSession(r *http.Request) (*User, error) {
 	var u User
 	var expiresAt time.Time
 	err = s.db.QueryRow(r.Context(), `
-		SELECT u.id, u.email, s.expires_at
+		SELECT u.id, u.email, u.email_verified_at IS NOT NULL, s.expires_at
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.token = $1
-	`, c.Value).Scan(&u.ID, &u.Email, &expiresAt)
+	`, c.Value).Scan(&u.ID, &u.Email, &u.EmailVerified, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -114,7 +118,9 @@ func isHTTPS(r *http.Request) bool {
 	return r.Header.Get("X-Forwarded-Proto") == "https"
 }
 
-func newSessionToken() (string, error) {
+// newSecretToken is 32 random bytes, URL-safe base64 — the shape of a
+// session token and of the one-time tokens in emailed links.
+func newSecretToken() (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
@@ -159,6 +165,26 @@ func (s *Server) routeAuth(w http.ResponseWriter, r *http.Request) {
 			s.changePassword(w, r)
 			return
 		}
+	case "/api/auth/verify":
+		if r.Method == http.MethodPost {
+			s.verifyEmail(w, r)
+			return
+		}
+	case "/api/auth/resend-verification":
+		if r.Method == http.MethodPost {
+			s.resendVerification(w, r)
+			return
+		}
+	case "/api/auth/forgot":
+		if r.Method == http.MethodPost {
+			s.forgotPassword(w, r)
+			return
+		}
+	case "/api/auth/reset":
+		if r.Method == http.MethodPost {
+			s.resetPassword(w, r)
+			return
+		}
 	}
 	http.NotFound(w, r)
 }
@@ -191,11 +217,15 @@ func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The dev build's throwaway account can't receive mail, so it is born
+	// verified; everyone else has to follow the emailed link.
+	verified := isDevVerifiedEmail(email)
 	var userID int64
-	err = s.db.QueryRow(r.Context(),
-		`INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id`,
-		email, hash,
-	).Scan(&userID)
+	err = s.db.QueryRow(r.Context(), `
+		INSERT INTO users (email, password_hash, email_verified_at)
+		VALUES ($1, $2, CASE WHEN $3::boolean THEN NOW() END)
+		RETURNING id
+	`, email, hash, verified).Scan(&userID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			http.Error(w, `{"error":"an account with this email already exists"}`, http.StatusConflict)
@@ -205,11 +235,19 @@ func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The account and session exist before the mail goes out, so if sending
+	// fails the user is still signed in and can hit resend-verification.
 	if err := s.createSession(w, r, userID); err != nil {
 		http.Error(w, jsonError(err), http.StatusInternalServerError)
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{"user": User{ID: userID, Email: email}})
+	if !verified {
+		if err := s.sendVerificationEmail(r, userID, email); err != nil {
+			http.Error(w, jsonError(err), http.StatusInternalServerError)
+			return
+		}
+	}
+	json.NewEncoder(w).Encode(map[string]any{"user": User{ID: userID, Email: email, EmailVerified: verified}})
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -226,9 +264,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 
 	var userID int64
 	var hash string
+	var verified bool
 	err := s.db.QueryRow(r.Context(),
-		`SELECT id, password_hash FROM users WHERE email = $1`, email,
-	).Scan(&userID, &hash)
+		`SELECT id, password_hash, email_verified_at IS NOT NULL FROM users WHERE email = $1`, email,
+	).Scan(&userID, &hash, &verified)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, `{"error":"invalid email or password"}`, http.StatusUnauthorized)
 		return
@@ -246,11 +285,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusInternalServerError)
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{"user": User{ID: userID, Email: email}})
+	json.NewEncoder(w).Encode(map[string]any{"user": User{ID: userID, Email: email, EmailVerified: verified}})
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request, userID int64) error {
-	token, err := newSessionToken()
+	token, err := newSecretToken()
 	if err != nil {
 		return err
 	}

@@ -23,6 +23,14 @@ func main() {
 		log.Fatal("DEEPINFRA_API_KEY environment variable is required")
 	}
 
+	// Signup and forgot-password send mail through Resend; same reasoning.
+	if os.Getenv("RESEND_API_KEY") == "" {
+		log.Fatal("RESEND_API_KEY environment variable is required")
+	}
+	if os.Getenv("RESEND_FROM") == "" {
+		log.Fatal("RESEND_FROM environment variable is required")
+	}
+
 	database, err := db.Connect(dbURL)
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)

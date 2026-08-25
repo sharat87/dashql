@@ -13,3 +13,10 @@ package server
 func isAllowedEmail(email string) bool {
 	return email == "shrikantsharat.k@gmail.com"
 }
+
+// isDevVerifiedEmail reports whether a signup may skip email verification.
+// Nobody may in production; the dev build exempts its throwaway account, see
+// allowlist_dev.go.
+func isDevVerifiedEmail(email string) bool {
+	return false
+}
