@@ -13,6 +13,10 @@
 // vertical scrollbar. offsetHeight - clientHeight measures exactly the border
 // height, so we add it back to land flush against the content.
 export function autoResize(el: HTMLTextAreaElement): void {
+	// A textarea inside a hidden tab body (display: none) measures 0; sizing
+	// it then would pin it to a sliver. Leave it — the caller re-runs this
+	// when the tab shows.
+	if (el.offsetParent === null) return
 	el.style.height = "auto"
 	const borderY = el.offsetHeight - el.clientHeight
 	el.style.height = `${el.scrollHeight + borderY}px`

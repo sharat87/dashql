@@ -43,30 +43,21 @@ export function DatabasesPage() {
 			{error && <div class="alert alert-danger py-2 mb-0 small">{error}</div>}
 
 			{!loaded ? (
-				<div class="d-flex justify-content-center py-5">
-					<div class="spinner-border text-primary" role="status" />
-				</div>
+				<p class="text-body-tertiary small mb-0">Loading…</p>
 			) : databases.length === 0 ? (
-				<div class="vstack gap-3 align-items-start border rounded p-4 bg-body-secondary">
-					<p class="text-body-secondary mb-0">
-						No databases configured yet — add your first Postgres connection.
-					</p>
-					<a role="button" class="btn-primary" href="/databases/new">
-						New database
-					</a>
-				</div>
+				<p class="text-body-secondary mb-0">
+					No databases yet.{" "}
+					<a href="/databases/new">Add your first Postgres connection</a>.
+				</p>
 			) : (
 				<div class="table-responsive">
-					<table class="table table-hover align-middle mb-0">
+					<table class="table table-sm table-hover align-middle mb-0">
 						<thead>
-							<tr>
+							<tr class="small text-body-secondary">
 								<th scope="col">Database</th>
 								<th scope="col">Connection</th>
 								<th scope="col" class="text-nowrap">
-									Dashboards
-								</th>
-								<th scope="col" class="text-nowrap">
-									APIs
+									Used by
 								</th>
 							</tr>
 						</thead>
@@ -85,10 +76,9 @@ export function DatabasesPage() {
 									<td class="small text-body-secondary text-break">
 										{d.user}@{d.host}:{d.port}/{d.database}
 									</td>
-									<td class="text-nowrap text-body-secondary">
-										{d.dashboardCount}
+									<td class="small text-nowrap text-body-secondary">
+										{d.dashboardCount} dash · {d.apiCount} api
 									</td>
-									<td class="text-nowrap text-body-secondary">{d.apiCount}</td>
 								</tr>
 							))}
 						</tbody>

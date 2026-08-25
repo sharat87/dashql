@@ -327,7 +327,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 								</label>
 								<select
 									id="api-database"
-									class={`form-select${databaseId === "" ? " is-invalid" : ""}`}
+									class="form-select"
 									value={databaseId}
 									required
 									onChange={(e) =>

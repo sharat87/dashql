@@ -153,13 +153,10 @@ function WriteDetail({ api }: { api: Api }) {
 					Send a <code>POST</code> to this URL with an{" "}
 					<code>Authorization: Bearer &lt;API_KEY&gt;</code> header.
 				</p>
-				<div class="d-flex gap-2">
-					<input
-						class="form-control font-monospace"
-						readonly
-						value={`${origin}/api/q/${api.name}`}
-						aria-label="Public endpoint URL"
-					/>
+				<div class="d-flex align-items-center gap-2">
+					<code class="text-break flex-grow-1">
+						{origin}/api/q/{api.name}
+					</code>
 					<CopyButton text={`${origin}/api/q/${api.name}`} />
 				</div>
 			</section>
@@ -181,13 +178,8 @@ function WriteDetail({ api }: { api: Api }) {
 							<b>Save this key now.</b> It is shown only this once — you cannot
 							look it up again later.
 						</div>
-						<div class="d-flex gap-2">
-							<input
-								class="form-control font-monospace"
-								readonly
-								value={revealedKey}
-								aria-label="API key"
-							/>
+						<div class="d-flex align-items-center gap-2">
+							<code class="text-break flex-grow-1">{revealedKey}</code>
 							<CopyButton text={revealedKey} />
 						</div>
 					</div>

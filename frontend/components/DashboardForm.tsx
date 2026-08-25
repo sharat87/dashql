@@ -157,6 +157,11 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	// Which tab of the right-hand pane is showing. Controlled — the "Fix it"
 	// button switches to the Agent tab programmatically; see handleFixIt.
 	const [activeTab, setActiveTab] = useState<"agent" | "schema">("agent")
+	// Which tab of the left pane is showing. A new dashboard has nothing to
+	// preview, so it opens on the form; an existing one opens on its preview.
+	const [leftTab, setLeftTab] = useState<"preview" | "details">(
+		mode === "create" ? "details" : "preview",
+	)
 
 	// The first focusable input once the form is ready (not while loading).
 	const firstFieldRef = useRef<HTMLInputElement>(null)
@@ -172,12 +177,13 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	// Grow/shrink the SQL editor to fit its content: once the loaded value is
 	// ready, and again whenever the SQL changes — including when the agent
 	// rewrites it programmatically (setSql in sendChat), which the onInput
-	// handler never sees. The textarea lives in the always-visible left pane,
-	// so sqlRef.current is valid whenever !loading.
+	// handler never sees. The editor sits in the Details tab, which may be
+	// hidden (display: none measures 0), so it also re-runs when that tab
+	// is shown — autoResize itself no-ops while hidden.
 	useEffect(() => {
 		const el = sqlRef.current
 		if (!loading && el) autoResize(el)
-	}, [loading, sql])
+	}, [loading, sql, leftTab])
 
 	// Load the available databases into the selector.
 	useEffect(() => {
@@ -541,6 +547,8 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 				<div class="query-form-pane d-flex flex-column">
 					<Tabs
 						label="Form tabs"
+						activeKey={leftTab}
+						onTabChange={(k) => setLeftTab(k as "preview" | "details")}
 						tabs={[
 							{
 								key: "preview",
