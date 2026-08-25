@@ -22,7 +22,7 @@ interface ScriptFormProps {
 }
 
 const STARTER_CODE = `// Runs in a sandbox: fetch, console, sleep, btoa/atob — nothing else.
-const res = await fetch("https://api.github.com/repos/dop251/goja")
+const res = await fetch("https://api.github.com/repos/sharat87/httpbun")
 const repo = await res.json()
 console.log(repo.full_name, "has", repo.stargazers_count, "stars")
 `
