@@ -39,7 +39,7 @@ export function ForgotPassword() {
 						If that address has an account, a reset link is on its way. Check
 						your inbox.
 					</p>
-					<div class="text-center">
+					<div>
 						<a class="small text-decoration-none" href="/login">
 							Back to log in
 						</a>
@@ -67,15 +67,15 @@ export function ForgotPassword() {
 						<div class="alert alert-danger py-2 mb-0 small">{error}</div>
 					)}
 
-					<div class="text-center">
+					<button type="submit" class="btn btn-primary" disabled={loading}>
+						{loading ? "Please wait…" : "Send reset link"}
+					</button>
+
+					<div>
 						<a class="small text-decoration-none" href="/login">
 							Back to log in
 						</a>
 					</div>
-
-					<button type="submit" class="btn btn-primary" disabled={loading}>
-						{loading ? "Please wait…" : "Send reset link"}
-					</button>
 				</form>
 			)}
 		</AuthShell>

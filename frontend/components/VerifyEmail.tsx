@@ -46,7 +46,7 @@ export function VerifyEmail({ signedIn, onVerified }: VerifyEmailProps) {
 			{status === "missing" && (
 				<div class="vstack gap-3">
 					<p class="mb-0">This link is missing its token.</p>
-					<div class="text-center">
+					<div>
 						<a class="small text-decoration-none" href="/login">
 							Back to log in
 						</a>
@@ -60,7 +60,7 @@ export function VerifyEmail({ signedIn, onVerified }: VerifyEmailProps) {
 					<p class="text-body-secondary small mb-0">
 						You can request a new link from the app after logging in.
 					</p>
-					<div class="text-center">
+					<div>
 						<a class="small text-decoration-none" href="/login">
 							Back to log in
 						</a>
@@ -75,7 +75,7 @@ export function VerifyEmail({ signedIn, onVerified }: VerifyEmailProps) {
 						Email verified.
 					</div>
 					{!signedIn && (
-						<div class="text-center">
+						<div>
 							<a class="small text-decoration-none" href="/login">
 								Log in
 							</a>

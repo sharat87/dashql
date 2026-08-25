@@ -10,12 +10,16 @@ interface AuthShellProps {
 // The chrome shared by every page outside the app shell (log in, sign up,
 // forgot/reset password, email verification): a narrow centred column with
 // the logo and wordmark, a one-line subtitle, the page's own content, and the
-// footer. The page itself scrolls if it has to — nothing here is sized to the
-// viewport.
+// footer. The column sits vertically centred (`my-auto` inside a flex
+// column) on a tall viewport and simply scrolls on a short one — nothing
+// here is sized to the viewport.
 export function AuthShell({ subtitle, children }: AuthShellProps) {
 	return (
-		<div class="h-100 overflow-auto bg-body">
-			<div class="container py-5 vstack gap-4" style={{ maxWidth: "26rem" }}>
+		<div class="h-100 overflow-auto bg-body d-flex flex-column">
+			<div
+				class="container py-5 my-auto vstack gap-4"
+				style={{ maxWidth: "26rem" }}
+			>
 				<div class="vstack gap-1">
 					<h1 class="h3 mb-0 d-flex align-items-center gap-2">
 						<img src="/static/brand/logo.svg" alt="" width="30" height="30" />

@@ -51,7 +51,7 @@ export function ResetPassword({ onAuthenticated }: ResetPasswordProps) {
 			<AuthShell subtitle="Choose a new password">
 				<div class="vstack gap-3">
 					<p class="mb-0">This link is missing its token.</p>
-					<div class="text-center">
+					<div>
 						<a class="small text-decoration-none" href="/forgot">
 							Request a new reset link
 						</a>

@@ -260,11 +260,15 @@ a, button, .btn, [role="button"], label, summary
 	.pe-#{$i}
 		padding-right: #{$i * .25rem} !important
 
-// Auto margins (e.g. ms-auto to push a button to the end of a flex row).
+// Auto margins (e.g. ms-auto to push a button to the end of a flex row,
+// my-auto to centre a block vertically inside a flex column).
 .ms-auto
 	margin-left: auto !important
 .me-auto
 	margin-right: auto !important
+.my-auto
+	margin-top: auto !important
+	margin-bottom: auto !important
 
 /* Sizing */
 .w-auto

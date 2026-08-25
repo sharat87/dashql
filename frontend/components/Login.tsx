@@ -82,9 +82,14 @@ export function Login({ mode, onAuthenticated }: LoginProps) {
 
 				{error && <div class="alert alert-danger py-2 mb-0 small">{error}</div>}
 
-				{/* Small links, wrapping onto two lines on a narrow phone rather
-				    than squeezing side by side. */}
-				<div class="d-flex flex-wrap justify-content-center gap-3">
+				<button type="submit" class="btn btn-primary" disabled={loading}>
+					{loading ? "Please wait…" : mode === "login" ? "Log in" : "Sign up"}
+				</button>
+
+				{/* Small links under the button, left-aligned like everything
+				    else on the page; they wrap onto two lines on a narrow phone
+				    rather than squeezing side by side. */}
+				<div class="d-flex flex-wrap gap-3">
 					{mode === "login" ? (
 						<>
 							<a class="small text-decoration-none" href="/signup">
@@ -100,10 +105,6 @@ export function Login({ mode, onAuthenticated }: LoginProps) {
 						</a>
 					)}
 				</div>
-
-				<button type="submit" class="btn btn-primary" disabled={loading}>
-					{loading ? "Please wait…" : mode === "login" ? "Log in" : "Sign up"}
-				</button>
 			</form>
 		</AuthShell>
 	)

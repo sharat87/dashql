@@ -6,7 +6,10 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 ## Build & run
 
 - Backend: Go standard `net/http` + `pgx/v5`. No framework, no ORM.
-- Frontend: Preact + TS/TSX, Bootstrap 5 via SCSS, esbuild. Hand-rolled routing.
+- Frontend: Preact + TS/TSX, esbuild. Hand-rolled routing. Styling is a
+  hand-rolled `frontend/styles.sass` with Bootstrap-flavoured utility class
+  names — Bootstrap itself is NOT a dependency (only `bootstrap-icons` is), so
+  a utility only exists if `styles.sass` defines it; grep before using one.
 - Run: `make dev` (installs frontend deps, builds dist, sources `.env`, starts
   server via `scripts/serve.sh` in a tmux window on port `7050`).
 - Frontend isn't rebuilt in a watch loop by `make dev` (build.mjs is invoked
