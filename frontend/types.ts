@@ -78,11 +78,12 @@ export interface Script {
 	title: string
 	description: string
 	code?: string
+	// A UTC cron expression ("" = run by hand only).
 	schedule: string
-	// IANA zone the schedule is evaluated in, e.g. "Asia/Kolkata".
-	timezone: string
 	enabled: boolean
 	nextRunAt?: string
+	// The next few fire times (ISO, UTC) for an enabled, scheduled script.
+	nextRuns?: string[]
 	lastRun?: ScriptRun
 	createdAt: string
 	updatedAt: string

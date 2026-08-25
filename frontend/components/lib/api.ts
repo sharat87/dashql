@@ -432,9 +432,9 @@ export interface ScriptAgentForm {
 	title: string
 	description: string
 	schedule: string
-	timezone: string
 	code: string
-	// The browser's zone, so the agent can interpret "my time". Sent only.
+	// The browser's IANA zone, so the agent can turn "7pm my time" into the
+	// UTC schedule. Sent only, never stored.
 	clientTimezone?: string
 }
 
@@ -488,7 +488,6 @@ export interface ScriptSpec {
 	description: string
 	code: string
 	schedule: string
-	timezone: string
 	enabled: boolean
 }
 

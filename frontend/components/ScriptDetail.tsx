@@ -121,14 +121,15 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 					<span>
 						Schedule:{" "}
 						<code class="text-reset">{script.schedule || "manual only"}</code>
-						{script.schedule && <> ({script.timezone})</>}
+						{script.schedule && <> UTC</>}
 					</span>
 					{!script.enabled ? (
 						<span class="text-warning-emphasis">Disabled</span>
-					) : script.nextRunAt ? (
-						<span title={formatDateTime(script.nextRunAt)}>
-							Next run {relativeTime(script.nextRunAt)} (
-							{formatDateTime(script.nextRunAt)})
+					) : script.nextRuns && script.nextRuns.length > 0 ? (
+						<span>
+							Next runs {relativeTime(script.nextRuns[0])}:{" "}
+							{script.nextRuns.map((r) => formatDateTime(r)).join(", ")}{" "}
+							<span class="text-body-tertiary">(your time)</span>
 						</span>
 					) : null}
 				</div>

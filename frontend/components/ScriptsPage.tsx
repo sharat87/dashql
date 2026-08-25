@@ -88,7 +88,7 @@ export function ScriptsPage() {
 										{s.schedule ? (
 											<>
 												<span class="font-monospace">{s.schedule}</span>{" "}
-												<span class="text-body-tertiary">{s.timezone}</span>
+												<span class="text-body-tertiary">UTC</span>
 											</>
 										) : (
 											<span class="text-body-tertiary font-monospace">

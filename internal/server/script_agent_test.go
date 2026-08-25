@@ -26,7 +26,7 @@ func scriptCall(id, name string, args map[string]any) ChatToolCall {
 // TestScriptTargetExecute covers the pure (non-DB) tool semantics: field
 // edits, schedule validation, syntax-checked code edits, and the batch rule.
 func TestScriptTargetExecute(t *testing.T) {
-	sc := &Script{Code: "console.log(1)\nconsole.log(2)\n", Enabled: true, Timezone: "UTC"}
+	sc := &Script{Code: "console.log(1)\nconsole.log(2)\n", Enabled: true}
 	tg := &scriptTarget{sc: sc}
 	ctx := context.Background()
 
@@ -36,15 +36,10 @@ func TestScriptTargetExecute(t *testing.T) {
 	if r, ch := tg.execute(ctx, scriptCall("2", "set_title", map[string]any{"title": " "})); ch || !strings.HasPrefix(r, "error") {
 		t.Fatalf("blank title should fail: %q %v", r, ch)
 	}
-	if r, ch := tg.execute(ctx, scriptCall("3", "set_schedule", map[string]any{"schedule": "0 19 * * *"})); !ch || !strings.HasPrefix(r, "ok, next run") || sc.Schedule != "0 19 * * *" || sc.Timezone != "UTC" {
+	// The tool reports the next runs in UTC and, when known, the client's zone.
+	tg.clientTZ = "Asia/Kolkata"
+	if r, ch := tg.execute(ctx, scriptCall("3", "set_schedule", map[string]any{"schedule": "0 19 * * *"})); !ch || !strings.HasPrefix(r, "ok, next runs: ") || !strings.Contains(r, "19:00 UTC = ") || !strings.Contains(r, "00:30 IST (Asia/Kolkata)") || sc.Schedule != "0 19 * * *" {
 		t.Fatalf("set_schedule: %q %v", r, ch)
-	}
-	// A zone may ride along; a bad one is rejected without touching the script.
-	if r, ch := tg.execute(ctx, scriptCall("3b", "set_schedule", map[string]any{"schedule": "0 19 * * *", "timezone": "Asia/Kolkata"})); !ch || !strings.Contains(r, "IST") || sc.Timezone != "Asia/Kolkata" {
-		t.Fatalf("set_schedule with zone: %q %v %q", r, ch, sc.Timezone)
-	}
-	if r, ch := tg.execute(ctx, scriptCall("3c", "set_schedule", map[string]any{"schedule": "0 19 * * *", "timezone": "Nope/Nope"})); ch || !strings.Contains(r, "invalid time zone") || sc.Timezone != "Asia/Kolkata" {
-		t.Fatalf("bad zone: %q %v %q", r, ch, sc.Timezone)
 	}
 	if r, ch := tg.execute(ctx, scriptCall("4", "set_schedule", map[string]any{"schedule": "nope"})); ch || !strings.Contains(r, "invalid schedule") || sc.Schedule != "0 19 * * *" {
 		t.Fatalf("bad schedule should fail and keep old: %q %v %q", r, ch, sc.Schedule)
@@ -117,7 +112,7 @@ func TestScriptAgentPersistence(t *testing.T) {
 	s := New(pool)
 	ctx := context.Background()
 
-	tg := &scriptTarget{s: s, userID: uid, sc: &Script{Enabled: true, Schedule: "@daily", Timezone: "UTC"}}
+	tg := &scriptTarget{s: s, userID: uid, sc: &Script{Enabled: true, Schedule: "@daily"}}
 	if r, _ := tg.execute(ctx, scriptCall("1", "set_code", map[string]any{"code": "console.log('hi')"})); r != "ok" {
 		t.Fatal(r)
 	}

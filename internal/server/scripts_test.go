@@ -21,19 +21,20 @@ import (
 )
 
 func TestNextRun(t *testing.T) {
-	from := time.Date(2026, 8, 25, 10, 30, 0, 0, time.Local)
+	// Schedules are UTC regardless of the process's local zone.
+	from := time.Date(2026, 8, 25, 10, 30, 0, 0, time.UTC)
 	cases := []struct {
 		schedule string
 		want     time.Time
 	}{
 		{"", time.Time{}},
-		{"0 19 * * *", time.Date(2026, 8, 25, 19, 0, 0, 0, time.Local)},
-		{"*/15 * * * *", time.Date(2026, 8, 25, 10, 45, 0, 0, time.Local)},
-		{"@hourly", time.Date(2026, 8, 25, 11, 0, 0, 0, time.Local)},
-		{"0 9 * * 1", time.Date(2026, 8, 31, 9, 0, 0, 0, time.Local)}, // next Monday
+		{"0 19 * * *", time.Date(2026, 8, 25, 19, 0, 0, 0, time.UTC)},
+		{"*/15 * * * *", time.Date(2026, 8, 25, 10, 45, 0, 0, time.UTC)},
+		{"@hourly", time.Date(2026, 8, 25, 11, 0, 0, 0, time.UTC)},
+		{"0 9 * * 1", time.Date(2026, 8, 31, 9, 0, 0, 0, time.UTC)}, // next Monday
 	}
 	for _, c := range cases {
-		got, err := nextRun(c.schedule, "Local", from)
+		got, err := nextRun(c.schedule, from)
 		if err != nil {
 			t.Fatalf("%q: %v", c.schedule, err)
 		}
@@ -48,56 +49,59 @@ func TestNextRun(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"x", "* * * *", "60 * * * *", "0 0 * * * *", "@every"} {
-		if _, err := nextRun(bad, "Local", from); err == nil {
+		if _, err := nextRun(bad, from); err == nil {
 			t.Errorf("%q: expected an error", bad)
 		}
 	}
-	// The zone is the script's, not the server's: 19:00 in Kolkata is 13:30 UTC.
-	utcFrom := time.Date(2026, 8, 25, 10, 0, 0, 0, time.UTC)
-	got, err := nextRun("0 19 * * *", "Asia/Kolkata", utcFrom)
+	// UTC even when `from` is in another zone: 19:00 UTC, not 19:00 local.
+	ist := time.FixedZone("IST", 5*3600+1800)
+	got, err := nextRun("0 19 * * *", time.Date(2026, 8, 25, 10, 0, 0, 0, ist))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := time.Date(2026, 8, 25, 13, 30, 0, 0, time.UTC); !got.Equal(want) {
-		t.Fatalf("IST schedule: got %v, want %v", got.UTC(), want)
+	if want := time.Date(2026, 8, 25, 19, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("schedule must be UTC: got %v, want %v", got.UTC(), want)
 	}
-	if got, _ := nextRun("@daily", "Asia/Kolkata", utcFrom); !got.Equal(time.Date(2026, 8, 25, 18, 30, 0, 0, time.UTC)) {
-		t.Fatalf("@daily in IST should be 18:30 UTC, got %v", got.UTC())
+	// nextRuns lists the upcoming fire times in order.
+	runs, err := nextRuns("0 19 * * *", from, 3)
+	if err != nil || len(runs) != 3 {
+		t.Fatalf("nextRuns: %v %v", runs, err)
 	}
-	for _, badTZ := range []string{"", "Mars/Olympus", "IST"} {
-		if _, err := nextRun("0 19 * * *", badTZ, utcFrom); err == nil {
-			t.Errorf("zone %q: expected an error", badTZ)
+	for i, r := range runs {
+		if want := time.Date(2026, 8, 25+i, 19, 0, 0, 0, time.UTC); !r.Equal(want) || r.Location() != time.UTC {
+			t.Fatalf("run %d: got %v, want %v", i, r, want)
 		}
+	}
+	if runs, err := nextRuns("", from, 3); err != nil || runs != nil {
+		t.Fatalf("empty schedule should yield nothing: %v %v", runs, err)
 	}
 }
 
 func TestValidateScriptSpec(t *testing.T) {
-	ok := &Script{Title: " T ", Code: "1", Schedule: " @daily ", Timezone: " UTC "}
+	ok := &Script{Title: " T ", Code: "1", Schedule: " @daily "}
 	if err := validateScriptSpec(ok); err != nil {
 		t.Fatal(err)
 	}
-	if ok.Title != "T" || ok.Schedule != "@daily" || ok.Timezone != "UTC" {
+	if ok.Title != "T" || ok.Schedule != "@daily" {
 		t.Fatalf("spec not trimmed: %+v", ok)
 	}
 	for _, bad := range []*Script{
 		{Title: "", Code: "1"},
 		{Title: "T", Code: "  "},
-		{Title: "T", Code: "1", Schedule: "nope", Timezone: "UTC"},
-		{Title: "T", Code: "1", Schedule: "@daily"},
-		{Title: "T", Code: "1", Schedule: "@daily", Timezone: "Nowhere/Nope"},
+		{Title: "T", Code: "1", Schedule: "nope"},
 	} {
 		if err := validateScriptSpec(bad); err == nil {
 			t.Errorf("%+v: expected an error", bad)
 		}
 	}
 	// A disabled script has no next fire time; an unscheduled one neither.
-	if n, _ := computeNextRunAt(&Script{Enabled: false, Schedule: "@daily", Timezone: "UTC"}, time.Now()); n != nil {
+	if n, _ := computeNextRunAt(&Script{Enabled: false, Schedule: "@daily"}, time.Now()); n != nil {
 		t.Fatal("disabled script must not schedule")
 	}
-	if n, _ := computeNextRunAt(&Script{Enabled: true, Schedule: "", Timezone: "UTC"}, time.Now()); n != nil {
+	if n, _ := computeNextRunAt(&Script{Enabled: true, Schedule: ""}, time.Now()); n != nil {
 		t.Fatal("unscheduled script must not schedule")
 	}
-	if n, _ := computeNextRunAt(&Script{Enabled: true, Schedule: "@daily", Timezone: "UTC"}, time.Now()); n == nil {
+	if n, _ := computeNextRunAt(&Script{Enabled: true, Schedule: "@daily"}, time.Now()); n == nil {
 		t.Fatal("enabled scheduled script must schedule")
 	}
 }
@@ -153,7 +157,7 @@ func TestScriptLifecycle(t *testing.T) {
 	}
 
 	// Create with a schedule: next_run_at is set and in the future.
-	body := `{"title":"Hello","description":"d","code":"console.log('hi', 1+1)","schedule":"0 19 * * *","timezone":"Asia/Kolkata","enabled":true}`
+	body := `{"title":"Hello","description":"d","code":"console.log('hi', 1+1)","schedule":"0 19 * * *","enabled":true}`
 	var created struct {
 		Script Script `json:"script"`
 	}
@@ -164,11 +168,13 @@ func TestScriptLifecycle(t *testing.T) {
 	if sc.ID == 0 || sc.NextRunAt == nil || !sc.NextRunAt.After(time.Now()) {
 		t.Fatalf("bad created script: %+v", sc)
 	}
+	if len(sc.NextRuns) != nextRunsShown || !sc.NextRuns[0].Equal(*sc.NextRunAt) || sc.NextRuns[0].Hour() != 19 {
+		t.Fatalf("nextRuns should list the upcoming UTC fire times: %v", sc.NextRuns)
+	}
 	path := "/api/scripts/" + strconv.FormatInt(sc.ID, 10)
 
 	// Validation: bad schedule and empty code are 400s.
-	do(http.MethodPost, "/api/scripts", `{"title":"x","code":"1","schedule":"bogus","timezone":"UTC"}`, alice, 400)
-	do(http.MethodPost, "/api/scripts", `{"title":"x","code":"1","schedule":"@daily"}`, alice, 400)
+	do(http.MethodPost, "/api/scripts", `{"title":"x","code":"1","schedule":"bogus"}`, alice, 400)
 	do(http.MethodPost, "/api/scripts", `{"title":"x","code":" "}`, alice, 400)
 
 	// Ownership: bob sees nothing of alice's.
@@ -227,14 +233,14 @@ func TestScriptLifecycle(t *testing.T) {
 	}
 
 	// Update with a failing script and a disabled flag → next_run_at is NULL.
-	body = `{"title":"Hello","code":"throw new Error('nope')","schedule":"0 19 * * *","timezone":"UTC","enabled":false}`
+	body = `{"title":"Hello","code":"throw new Error('nope')","schedule":"0 19 * * *","enabled":false}`
 	var updated struct {
 		Script Script `json:"script"`
 	}
 	if err := json.Unmarshal(do(http.MethodPut, path, body, alice, 200), &updated); err != nil {
 		t.Fatal(err)
 	}
-	if updated.Script.NextRunAt != nil || updated.Script.Enabled {
+	if updated.Script.NextRunAt != nil || updated.Script.Enabled || updated.Script.NextRuns != nil {
 		t.Fatalf("disabled script should have no next run: %+v", updated.Script)
 	}
 
