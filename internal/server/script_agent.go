@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +20,9 @@ import (
 
 const (
 	toolRunScript = "run_script"
+	// toolDatabaseSchema dumps a configured database's DDL. It reads nothing
+	// but schema, changes nothing, and so needs no approval.
+	toolDatabaseSchema = "database_schema"
 	// scriptAgentLogMax bounds how much of a run's log goes back to the model.
 	scriptAgentLogMax = 4000
 )
@@ -53,6 +57,16 @@ func scriptSystemPrompt() string {
 	b.WriteString("The request body must be a string (JSON.stringify it). Limits: 60s per request, 10 MB response.\n")
 	b.WriteString("- console output is the run's log (objects are printed as JSON). An uncaught throw fails the run; ")
 	b.WriteString("the log up to that point is kept. Runs are capped at 5 minutes.\n")
+	b.WriteString("- db`Title` opens one of the user's configured databases BY TITLE — a template tag with a literal ")
+	b.WriteString("title, never db(\"Title\") and never `${...}` interpolation (the title has to be readable from the ")
+	b.WriteString("source). It returns {query, exec}: `await d.query(sql, ...args)` → an array of plain row objects ")
+	b.WriteString("(keys in column order), `await d.exec(sql, ...args)` → the number of rows affected. Parameters are ")
+	b.WriteString("$1, $2, … and are always bound, never interpolated into the SQL. Reads and writes are both allowed. ")
+	b.WriteString("Failures (unknown title, connect error, SQL error) throw a normal Error, so try/catch works. ")
+	b.WriteString("Limits: 30s per statement, and a query returning more than 10000 rows is an error — add a LIMIT or ")
+	b.WriteString("aggregate in SQL.\n")
+	b.WriteString("- The databases available are listed under # DATABASES below. Scripts never hold credentials: a ")
+	b.WriteString("database is referenced by title only.\n")
 	b.WriteString("- Credentials must come from the user (ask); never invent API keys or URLs.\n\n")
 
 	b.WriteString("RULES\n")
@@ -62,7 +76,10 @@ func scriptSystemPrompt() string {
 	b.WriteString("- The schedule is a 5-field cron expression (minute hour day-of-month month day-of-week) in the ")
 	b.WriteString("server's local time zone, or @hourly/@daily/@weekly; an empty schedule means run-by-hand only. ")
 	b.WriteString("Ask when the intended cadence is unclear.\n")
-	b.WriteString("- Log something useful with console.log so a run's outcome is readable from its log.\n\n")
+	b.WriteString("- Log something useful with console.log so a run's outcome is readable from its log.\n")
+	b.WriteString("- Before writing any SQL against a database, call database_schema for it and write the SQL only ")
+	b.WriteString("against the tables and columns it shows. Never invent a table or a column. If the user names a ")
+	b.WriteString("database you can't see in # DATABASES, say so instead of guessing.\n\n")
 
 	b.WriteString("TOOL GUIDANCE\n")
 	b.WriteString("- Prefer replace_in_code for small edits: `old` must be an exact substring of the current code that ")
@@ -103,6 +120,11 @@ func scriptAgentTools() []chatTool {
 			Parameters: rawJSON(`{"type":"object","properties":` +
 				`{"old":{"type":"string","description":"Exact substring of the current code to replace (must occur exactly once)."},` +
 				`"new":{"type":"string","description":"The replacement text."}},"required":["old","new"]}`),
+		}},
+		{Type: "function", Function: chatToolFunc{
+			Name:        toolDatabaseSchema,
+			Description: "Show the CREATE TABLE DDL of one of the user's configured databases, by title. Call this before writing SQL against a database.",
+			Parameters:  rawJSON(`{"type":"object","properties":{"database":{"type":"string","description":"The database's title, exactly as listed under # DATABASES."}},"required":["database"]}`),
 		}},
 		{Type: "function", Function: chatToolFunc{
 			Name:        toolRunScript,
@@ -149,6 +171,19 @@ func (t *scriptTarget) ephemeral(ctx context.Context) string {
 		b.Write(bs)
 	}
 	b.WriteString("\nServer time now: " + time.Now().Format("2006-01-02 15:04 MST") + "\n")
+
+	b.WriteString("\n# DATABASES\n")
+	b.WriteString("Configured databases this script may open with db`Title`. Use database_schema before writing SQL.\n")
+	titles, err := scriptDBProvider{s: t.s, userID: t.userID}.titles(ctx)
+	if err != nil {
+		b.WriteString("(lookup failed: " + err.Error() + ")\n")
+	} else if len(titles) == 0 {
+		b.WriteString("(none configured)\n")
+	} else {
+		for _, title := range titles {
+			b.WriteString("- " + title + "\n")
+		}
+	}
 	if t.lastRun != nil {
 		b.WriteString("\n# LAST RUN\n")
 		b.WriteString(fmt.Sprintf("%s run at %s: %s\n", t.lastRun.Trigger, t.lastRun.StartedAt.Format(time.RFC3339), t.lastRun.Status))
@@ -188,7 +223,7 @@ func (t *scriptTarget) persist(ctx context.Context) error {
 			return err
 		}
 		*t.sc = *saved
-		return nil
+		return syncScriptDatabases(ctx, t.s.db, t.userID, t.sc.ID, t.sc.Code)
 	}
 	saved, err := scanScript(t.s.db.QueryRow(ctx, `
 		UPDATE scripts
@@ -200,7 +235,7 @@ func (t *scriptTarget) persist(ctx context.Context) error {
 		return err
 	}
 	*t.sc = *saved
-	return nil
+	return syncScriptDatabases(ctx, t.s.db, t.userID, t.sc.ID, t.sc.Code)
 }
 
 func (t *scriptTarget) execute(ctx context.Context, call ChatToolCall) (string, bool) {
@@ -255,6 +290,12 @@ func (t *scriptTarget) execute(ctx context.Context, call ChatToolCall) (string, 
 	case "replace_in_code":
 		results, changed := t.executeBatch(ctx, []ChatToolCall{call})
 		return results[0], changed
+	case toolDatabaseSchema:
+		title, ok := str("database")
+		if !ok || strings.TrimSpace(title) == "" {
+			return "error: missing database", false
+		}
+		return t.databaseSchema(ctx, strings.TrimSpace(title)), false
 	case toolRunScript:
 		return "error: running requires user approval and cannot happen autonomously", false
 	default:
@@ -307,6 +348,41 @@ func (t *scriptTarget) executeBatch(ctx context.Context, calls []ChatToolCall) (
 	return results, true
 }
 
+// databaseSchema renders the DDL of one of the owner's databases, looked up by
+// the same title a script would use. It never changes the script, so the agent
+// may call it freely.
+func (t *scriptTarget) databaseSchema(ctx context.Context, title string) string {
+	p := scriptDBProvider{s: t.s, userID: t.userID}
+	ids, err := p.idsByTitle(ctx, title)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if len(ids) == 0 {
+		titles, err := p.titles(ctx)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		if len(titles) == 0 {
+			return "error: no databases are configured"
+		}
+		return "error: unknown database " + strconv.Quote(title) + " (configured: " + strings.Join(titles, ", ") + ")"
+	}
+	tables, err := t.s.fetchSchemaDDL(ctx, t.userID, ids[0])
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if len(tables) == 0 {
+		return "(no user tables in " + title + ")"
+	}
+	var b strings.Builder
+	b.WriteString("# " + title + "\n")
+	for _, tb := range tables {
+		b.WriteString(tb.DDL)
+		b.WriteString("\n\n")
+	}
+	return b.String()
+}
+
 // runApproved runs the saved code (interactive limits) as a recorded manual
 // run, so it shows up in the script's history like any other, and renders
 // the outcome for the model.
@@ -326,7 +402,7 @@ func (t *scriptTarget) runApproved(ctx context.Context, call ChatToolCall) strin
 	}
 	lim := jsrun.DefaultLimits
 	lim.Timeout = scriptTestTimeout
-	res := jsrun.Run(ctx, t.sc.Code, lim)
+	res := jsrun.Run(ctx, t.sc.Code, t.s.scriptOptions(t.userID, lim))
 	t.s.recordScriptRun(run, res)
 
 	var b strings.Builder

@@ -36,8 +36,9 @@ func (s *Server) RunScheduler(ctx context.Context) {
 }
 
 type dueScript struct {
-	id   int64
-	code string
+	id     int64
+	userID int64
+	code   string
 }
 
 func (s *Server) fireDueScripts(ctx context.Context) {
@@ -52,7 +53,7 @@ func (s *Server) fireDueScripts(ctx context.Context) {
 			log.Printf("scheduler: start run for script %d: %v", d.id, err)
 			continue
 		}
-		go s.finishScriptRun(ctx, run, d.code, jsrun.DefaultLimits)
+		go s.finishScriptRun(ctx, run, d.code, s.scriptOptions(d.userID, jsrun.DefaultLimits))
 	}
 }
 
@@ -66,7 +67,7 @@ func (s *Server) claimDueScripts(ctx context.Context) ([]dueScript, error) {
 	defer tx.Rollback(ctx)
 
 	rows, err := tx.Query(ctx, `
-		SELECT id, code, schedule FROM scripts
+		SELECT id, user_id, code, schedule FROM scripts
 		WHERE enabled AND next_run_at IS NOT NULL AND next_run_at <= NOW()
 		FOR UPDATE SKIP LOCKED
 	`)
@@ -80,7 +81,7 @@ func (s *Server) claimDueScripts(ctx context.Context) ([]dueScript, error) {
 	var found []claimed
 	for rows.Next() {
 		var c claimed
-		if err := rows.Scan(&c.id, &c.code, &c.schedule); err != nil {
+		if err := rows.Scan(&c.id, &c.userID, &c.code, &c.schedule); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -127,8 +128,8 @@ func (s *Server) startScriptRun(ctx context.Context, scriptID int64, trigger str
 // finishScriptRun executes the code and finalizes the run row, then prunes
 // the script's old runs. It is called on its own goroutine; it never returns
 // an error because there is nobody to return it to — failures are logged.
-func (s *Server) finishScriptRun(ctx context.Context, run *ScriptRun, code string, lim jsrun.Limits) {
-	s.recordScriptRun(run, jsrun.Run(ctx, code, lim))
+func (s *Server) finishScriptRun(ctx context.Context, run *ScriptRun, code string, opts jsrun.Options) {
+	s.recordScriptRun(run, jsrun.Run(ctx, code, opts))
 }
 
 // recordScriptRun finalizes the run row with the outcome and prunes old runs.

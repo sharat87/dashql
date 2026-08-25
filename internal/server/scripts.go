@@ -255,6 +255,10 @@ func (s *Server) createScript(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if err := syncScriptDatabases(r.Context(), s.db, currentUser(r).ID, saved.ID, saved.Code); err != nil {
+		writeErr(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"script": saved, "created": true})
 }
 
@@ -310,6 +314,10 @@ func (s *Server) updateScript(w http.ResponseWriter, r *http.Request) {
 		handleQueryErr(w, err)
 		return
 	}
+	if err := syncScriptDatabases(r.Context(), s.db, uid, saved.ID, saved.Code); err != nil {
+		writeErr(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"script": saved})
 }
 
@@ -352,7 +360,7 @@ func (s *Server) runScriptNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Detached from the request: the run outlives the HTTP call.
-	go s.finishScriptRun(context.Background(), run, sc.Code, jsrun.DefaultLimits)
+	go s.finishScriptRun(context.Background(), run, sc.Code, s.scriptOptions(currentUser(r).ID, jsrun.DefaultLimits))
 	writeJSON(w, http.StatusOK, map[string]any{"run": run})
 }
 
@@ -413,7 +421,7 @@ func (s *Server) testScript(w http.ResponseWriter, r *http.Request) {
 	}
 	lim := jsrun.DefaultLimits
 	lim.Timeout = scriptTestTimeout
-	res := jsrun.Run(r.Context(), in.Code, lim)
+	res := jsrun.Run(r.Context(), in.Code, s.scriptOptions(currentUser(r).ID, lim))
 	out := map[string]any{
 		"log":        res.Log,
 		"durationMs": res.Duration.Milliseconds(),

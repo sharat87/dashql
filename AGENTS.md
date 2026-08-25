@@ -54,8 +54,16 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 
 - `internal/jsrun` runs user JS in goja. goja has no host access of its own;
   the sandbox is exactly the globals installed there (`console`, `fetch`,
-  `sleep`, `btoa`/`atob`) — nothing else, and no filesystem ever. Every run
-  is bounded (wall-clock timeout, response size, log size).
+  `sleep`, `btoa`/`atob`, `db`) — nothing else, and no filesystem ever. Every
+  run is bounded (wall-clock timeout, response size, log size).
+- A script reaches the owner's configured databases with the template tag
+  ``db`Title` `` — read-write, by title only, never credentials; `query` gives
+  rows as plain objects, `exec` a row count, and both are bounded (30s per
+  statement, 10000 rows per query). The title must be a literal: the server
+  scans the source for the tag to keep `script_databases` in sync, which
+  drives the databases page's script count, the delete guard, and the rewrite
+  of the tag when a database is renamed. jsrun stays driver-free — the
+  provider lives in `internal/server/script_db.go`.
 - The scheduler (`internal/server/scheduler.go`) is a 20s poll over
   `scripts.next_run_at`, claimed with `FOR UPDATE SKIP LOCKED`. Cron is
   5-field (robfig/cron parser), evaluated in the server's local time zone.

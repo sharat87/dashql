@@ -21,7 +21,7 @@ interface ScriptFormProps {
 	editId?: string
 }
 
-const STARTER_CODE = `// Runs in a sandbox: fetch, console, sleep, btoa/atob — nothing else.
+const STARTER_CODE = `// Runs in a sandbox: fetch, console, sleep, btoa/atob, db — nothing else.
 const res = await fetch("https://api.github.com/repos/sharat87/httpbun")
 const repo = await res.json()
 console.log(repo.full_name, "has", repo.stargazers_count, "stars")
@@ -483,6 +483,18 @@ function SandboxDocs() {
 					<code>await sleep(ms)</code>
 				</dt>
 				<dd>Pause. Counts against the run's time limit.</dd>
+				<dt>
+					<code>db`Title`</code>
+				</dt>
+				<dd>
+					One of your configured databases, by title — a template tag with a
+					literal title (no <code>{"${...}"}</code>), so the databases a script
+					uses are visible in its source.{" "}
+					<code>await d.query(sql, ...args)</code> → rows as plain objects (keys
+					in column order); <code>await d.exec(sql, ...args)</code> → rows
+					affected. Parameters are <code>$1, $2, …</code>. Reads and writes. 30s
+					per statement, 10000 rows per query; failures throw.
+				</dd>
 				<dt>
 					<code>btoa(s)</code>, <code>atob(s)</code>
 				</dt>

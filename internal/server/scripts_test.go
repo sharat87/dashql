@@ -260,7 +260,7 @@ func TestScriptLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.finishScriptRun(context.Background(), run, "1", jsrun.DefaultLimits)
+		s.finishScriptRun(context.Background(), run, "1", jsrun.Options{Limits: jsrun.DefaultLimits})
 	}
 	var n int
 	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM script_runs WHERE script_id = $1`, sc.ID).Scan(&n); err != nil {

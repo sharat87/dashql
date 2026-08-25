@@ -28,6 +28,7 @@ type Database struct {
 	HasPassword    bool      `json:"hasPassword"`    // never echo the password back
 	DashboardCount int       `json:"dashboardCount"` // only populated by listDatabases
 	ApiCount       int       `json:"apiCount"`       // only populated by listDatabases
+	ScriptCount    int       `json:"scriptCount"`    // only populated by listDatabases
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
 }
@@ -172,16 +173,17 @@ func (s *Server) routeDatabaseDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 // listDatabases handles GET /api/databases. Alongside each database it reports
-// how many dashboards and APIs currently reference it (dashboardCount /
-// apiCount), so the UI can show a database's usage without an N+1 of detail
-// calls.
+// how many dashboards, APIs and scripts currently reference it
+// (dashboardCount / apiCount / scriptCount), so the UI can show a database's
+// usage without an N+1 of detail calls.
 func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	uid := currentUser(r).ID
 	rows, err := s.db.Query(r.Context(), `
 		SELECT d.id, d.title, d.host, d.port, d.database, d."user", d.password,
 		       d.created_at, d.updated_at,
-		       count(dash.id)::int AS dashboard_count,
-		       count(api.id)::int AS api_count
+		       count(DISTINCT dash.id)::int AS dashboard_count,
+		       count(DISTINCT api.id)::int AS api_count,
+		       (SELECT count(*) FROM script_databases sd WHERE sd.database_id = d.id)::int AS script_count
 		FROM databases d
 		LEFT JOIN dashboards dash ON dash.database_id = d.id AND dash.user_id = d.user_id
 		LEFT JOIN apis api ON api.database_id = d.id AND api.user_id = d.user_id
@@ -198,11 +200,11 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	list := []Database{}
 	for rows.Next() {
 		var r databaseRow
-		var dashboardCount, apiCount int
+		var dashboardCount, apiCount, scriptCount int
 		if err := rows.Scan(
 			&r.ID, &r.Title, &r.Host, &r.Port, &r.Database.Database,
 			&r.User, &r.Password, &r.CreatedAt, &r.UpdatedAt,
-			&dashboardCount, &apiCount,
+			&dashboardCount, &apiCount, &scriptCount,
 		); err != nil {
 			writeErr(w, err)
 			return
@@ -210,6 +212,7 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 		r.HasPassword = r.Password != ""
 		r.DashboardCount = dashboardCount
 		r.ApiCount = apiCount
+		r.ScriptCount = scriptCount
 		list = append(list, r.Database)
 	}
 	if err := rows.Err(); err != nil {
@@ -280,6 +283,11 @@ func (s *Server) getDatabase(w http.ResponseWriter, r *http.Request) {
 // A blank password in the request means "keep the stored one" (so an edit
 // form that doesn't re-type the password doesn't wipe it). An explicitly
 // typed password replaces it.
+//
+// Renaming is a rename everywhere: scripts reference a database by title in
+// their code (db`Title`), so the same transaction rewrites that tag in every
+// script of this user that uses this database. Nothing is left naming a title
+// that no longer exists.
 func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r.URL.Path, "/api/databases/")
 	if !ok {
@@ -309,8 +317,15 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tx, err := s.db.Begin(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+
 	var d Database
-	err = s.db.QueryRow(r.Context(), `
+	err = tx.QueryRow(r.Context(), `
 		UPDATE databases
 		SET title = $1, host = $2, port = $3, database = $4, "user" = $5, password = $6
 		WHERE id = $7 AND user_id = $8
@@ -319,6 +334,20 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		spec.User, spec.Password, id, uid,
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
+		if isUniqueViolation(err) {
+			http.Error(w, `{"error":"a database with this title already exists"}`, http.StatusConflict)
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	if spec.Title != existing.Title {
+		if err := renameDatabaseInScripts(r.Context(), tx, uid, id, existing.Title, spec.Title); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	if err := tx.Commit(r.Context()); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -330,7 +359,8 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteDatabase handles DELETE /api/databases/{id}. Deleting a database that
-// dashboards or apis reference is rejected so nothing is left pointing nowhere.
+// dashboards, apis or scripts reference is rejected so nothing is left
+// pointing nowhere.
 func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r.URL.Path, "/api/databases/")
 	if !ok {
@@ -342,13 +372,15 @@ func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 	err := s.db.QueryRow(r.Context(), `
 		SELECT (SELECT count(*) FROM dashboards WHERE database_id = $1 AND user_id = $2)
 		     + (SELECT count(*) FROM apis WHERE database_id = $1 AND user_id = $2)
+		     + (SELECT count(*) FROM script_databases sd JOIN scripts sc ON sc.id = sd.script_id
+		        WHERE sd.database_id = $1 AND sc.user_id = $2)
 	`, id, uid).Scan(&refCount)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	if refCount > 0 {
-		http.Error(w, `{"error":"this database still has dashboards or apis; move or delete them first"}`, http.StatusConflict)
+		http.Error(w, `{"error":"this database still has dashboards, apis or scripts using it; move or delete them first"}`, http.StatusConflict)
 		return
 	}
 	tag, err := s.db.Exec(r.Context(), `DELETE FROM databases WHERE id = $1 AND user_id = $2`, id, uid)

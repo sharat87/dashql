@@ -11,10 +11,10 @@ import (
 	"time"
 )
 
-func testLimits() Limits {
+func testOpts() Options {
 	l := DefaultLimits
 	l.Timeout = 5 * time.Second
-	return l
+	return Options{Limits: l}
 }
 
 func TestConsoleAndAwait(t *testing.T) {
@@ -22,7 +22,7 @@ func TestConsoleAndAwait(t *testing.T) {
 		console.log("hello", 42, {a: [1, "x"]}, null, undefined)
 		const v = await Promise.resolve(7)
 		console.warn("v is", v)
-	`, testLimits())
+	`, testOpts())
 	if r.Err != nil {
 		t.Fatalf("unexpected error: %v", r.Err)
 	}
@@ -59,7 +59,7 @@ func TestFetch(t *testing.T) {
 		console.log(data.method, data.body.n)
 		// Promise chains work too, without await.
 		return fetch("`+srv.URL+`/y").then(r => r.text()).then(t => console.log(t))
-	`, testLimits())
+	`, testOpts())
 	if r.Err != nil {
 		t.Fatalf("unexpected error: %v\nlog:\n%s", r.Err, r.Log)
 	}
@@ -72,7 +72,7 @@ func TestFetch(t *testing.T) {
 func TestThrownErrorHasStack(t *testing.T) {
 	r := Run(context.Background(), `console.log("before")
 function boom() { throw new Error("kaboom") }
-boom()`, testLimits())
+boom()`, testOpts())
 	if r.Err == nil {
 		t.Fatal("expected error")
 	}
@@ -85,24 +85,24 @@ boom()`, testLimits())
 }
 
 func TestRejectedAwait(t *testing.T) {
-	r := Run(context.Background(), `await fetch("http://127.0.0.1:1/nope")`, testLimits())
+	r := Run(context.Background(), `await fetch("http://127.0.0.1:1/nope")`, testOpts())
 	if r.Err == nil || !strings.Contains(r.Err.Error(), "fetch:") {
 		t.Fatalf("expected a fetch error, got %v", r.Err)
 	}
 }
 
 func TestSyntaxError(t *testing.T) {
-	r := Run(context.Background(), `const = 1`, testLimits())
+	r := Run(context.Background(), `const = 1`, testOpts())
 	if r.Err == nil || !strings.HasPrefix(r.Err.Error(), "syntax error:") {
 		t.Fatalf("expected syntax error, got %v", r.Err)
 	}
 }
 
 func TestTimeoutInterruptsLoop(t *testing.T) {
-	l := testLimits()
-	l.Timeout = 200 * time.Millisecond
+	o := testOpts()
+	o.Limits.Timeout = 200 * time.Millisecond
 	start := time.Now()
-	r := Run(context.Background(), `while (true) {}`, l)
+	r := Run(context.Background(), `while (true) {}`, o)
 	if !errors.Is(r.Err, ErrTimeout) {
 		t.Fatalf("expected timeout, got %v", r.Err)
 	}
@@ -112,9 +112,9 @@ func TestTimeoutInterruptsLoop(t *testing.T) {
 }
 
 func TestTimeoutInterruptsSleep(t *testing.T) {
-	l := testLimits()
-	l.Timeout = 200 * time.Millisecond
-	r := Run(context.Background(), `await sleep(60000); console.log("late")`, l)
+	o := testOpts()
+	o.Limits.Timeout = 200 * time.Millisecond
+	r := Run(context.Background(), `await sleep(60000); console.log("late")`, o)
 	if !errors.Is(r.Err, ErrTimeout) {
 		t.Fatalf("expected timeout, got %v", r.Err)
 	}
@@ -125,7 +125,7 @@ func TestTimeoutInterruptsSleep(t *testing.T) {
 
 func TestNoHostAccess(t *testing.T) {
 	for _, name := range []string{"require", "process", "Deno", "Bun", "XMLHttpRequest", "WebSocket", "eval_fs"} {
-		r := Run(context.Background(), `console.log(typeof `+name+`)`, testLimits())
+		r := Run(context.Background(), `console.log(typeof `+name+`)`, testOpts())
 		if r.Err != nil || r.Log != "undefined\n" {
 			t.Fatalf("%s should be undefined: err=%v log=%q", name, r.Err, r.Log)
 		}
@@ -133,9 +133,9 @@ func TestNoHostAccess(t *testing.T) {
 }
 
 func TestLogCap(t *testing.T) {
-	l := testLimits()
-	l.MaxLogBytes = 40
-	r := Run(context.Background(), `for (let i = 0; i < 100; i++) console.log("0123456789")`, l)
+	o := testOpts()
+	o.Limits.MaxLogBytes = 40
+	r := Run(context.Background(), `for (let i = 0; i < 100; i++) console.log("0123456789")`, o)
 	if r.Err != nil {
 		t.Fatal(r.Err)
 	}
@@ -149,10 +149,198 @@ func TestResponseCap(t *testing.T) {
 		w.Write(make([]byte, 100))
 	}))
 	defer srv.Close()
-	l := testLimits()
-	l.MaxResponseBytes = 50
-	r := Run(context.Background(), `await fetch("`+srv.URL+`")`, l)
+	o := testOpts()
+	o.Limits.MaxResponseBytes = 50
+	r := Run(context.Background(), `await fetch("`+srv.URL+`")`, o)
 	if r.Err == nil || !strings.Contains(r.Err.Error(), "larger than") {
 		t.Fatalf("expected size error, got %v", r.Err)
+	}
+}
+
+// --- db ----------------------------------------------------------------------
+
+// fakeDB is a DBProvider that records what the sandbox asked for and answers
+// with canned rows, so the JS-facing contract can be tested without Postgres.
+type fakeDB struct {
+	cols    []string
+	rows    [][]any
+	openErr map[string]string
+	// opened counts Open calls per name; closed counts Close calls.
+	opened map[string]int
+	closed int
+	lastSQL,
+	lastName string
+	lastArgs []any
+}
+
+func (f *fakeDB) Open(ctx context.Context, name string) (DBHandle, error) {
+	if f.opened == nil {
+		f.opened = map[string]int{}
+	}
+	f.opened[name]++
+	if msg, ok := f.openErr[name]; ok {
+		return nil, errors.New(msg)
+	}
+	f.lastName = name
+	return &fakeHandle{db: f}, nil
+}
+
+type fakeHandle struct{ db *fakeDB }
+
+func (h *fakeHandle) Query(ctx context.Context, sql string, args ...any) ([]string, [][]any, error) {
+	h.db.lastSQL, h.db.lastArgs = sql, args
+	if strings.Contains(sql, "boom") {
+		return nil, nil, errors.New(`ERROR: relation "boom" does not exist (SQLSTATE 42P01)`)
+	}
+	return h.db.cols, h.db.rows, nil
+}
+
+func (h *fakeHandle) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
+	h.db.lastSQL, h.db.lastArgs = sql, args
+	return 3, nil
+}
+
+func (h *fakeHandle) Close() { h.db.closed++ }
+
+func dbOpts(f *fakeDB) Options {
+	o := testOpts()
+	o.DB = f
+	return o
+}
+
+// TestDBQueryRowsAreObjects is the shape a script sees: an array of plain
+// objects whose keys are in column order (not a Go map's random order).
+func TestDBQueryRowsAreObjects(t *testing.T) {
+	f := &fakeDB{
+		cols: []string{"id", "title", "ok", "meta", "gone"},
+		rows: [][]any{
+			{int64(6), "six", true, map[string]any{"a": 1}, nil},
+			{int64(7), "seven", false, nil, nil},
+		},
+	}
+	r := Run(context.Background(), "const d = db`Local`\n"+`
+		const rows = await d.query("select id, title from scripts where id > $1", 5)
+		console.log(JSON.stringify(rows))
+		console.log(Object.keys(rows[0]).join(","))
+		console.log(rows[0].id + 1, rows[1].title, rows[0].meta.a, rows[0].gone === null)
+	`, dbOpts(f))
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v\nlog:\n%s", r.Err, r.Log)
+	}
+	want := `[{"id":6,"title":"six","ok":true,"meta":{"a":1},"gone":null},` +
+		`{"id":7,"title":"seven","ok":false,"meta":null,"gone":null}]` + "\n" +
+		"id,title,ok,meta,gone\n7 seven 1 true\n"
+	if r.Log != want {
+		t.Fatalf("log = %q\nwant %q", r.Log, want)
+	}
+	if f.lastName != "Local" {
+		t.Fatalf("opened %q, want Local", f.lastName)
+	}
+	if f.lastSQL != "select id, title from scripts where id > $1" || len(f.lastArgs) != 1 || f.lastArgs[0] != int64(5) {
+		t.Fatalf("sql/args = %q %#v", f.lastSQL, f.lastArgs)
+	}
+	if f.closed != 1 {
+		t.Fatalf("handle should be closed once at the end of the run, closed=%d", f.closed)
+	}
+}
+
+// TestDBExecAndArgs covers exec's row count, the handle cache (one Open for
+// repeated uses of the same title), and JSON-encoding of object arguments so
+// they bind to json/jsonb.
+func TestDBExecAndArgs(t *testing.T) {
+	f := &fakeDB{}
+	r := Run(context.Background(), "const d = db`Local`\n"+`
+		const n = await d.exec("insert into t (a, b) values ($1, $2)", "x", 2)
+		console.log(n, typeof n)
+		await db`+"`Local`"+`.exec("update t set meta = $1, tags = $2 where a = $3", {k: [1, 2]}, ["p", "q"], null)
+	`, dbOpts(f))
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v\nlog:\n%s", r.Err, r.Log)
+	}
+	if r.Log != "3 number\n" {
+		t.Fatalf("log = %q", r.Log)
+	}
+	if f.opened["Local"] != 1 {
+		t.Fatalf("the same title should open one handle, got %d", f.opened["Local"])
+	}
+	want := []any{`{"k":[1,2]}`, `["p","q"]`, nil}
+	if len(f.lastArgs) != 3 || f.lastArgs[0] != want[0] || f.lastArgs[1] != want[1] || f.lastArgs[2] != nil {
+		t.Fatalf("args = %#v, want %#v", f.lastArgs, want)
+	}
+}
+
+// TestDBErrorsAreCatchable: every failure is a plain JS Error carrying the
+// underlying message, so a script can try/catch it.
+func TestDBErrorsAreCatchable(t *testing.T) {
+	f := &fakeDB{openErr: map[string]string{"Nope": `unknown database "Nope" (configured: Local)`}}
+	r := Run(context.Background(), "try { await db`Nope`.query('select 1') } catch (e) {\n"+`
+			console.log(e instanceof Error, e.message)
+		}
+		try { await db`+"`Local`"+`.query("select * from boom") } catch (e) {
+			console.log(e.message)
+		}
+	`, dbOpts(f))
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v\nlog:\n%s", r.Err, r.Log)
+	}
+	want := "true unknown database \"Nope\" (configured: Local)\n" +
+		"ERROR: relation \"boom\" does not exist (SQLSTATE 42P01)\n"
+	if r.Log != want {
+		t.Fatalf("log = %q\nwant %q", r.Log, want)
+	}
+}
+
+// TestDBHandlesClosedOnTimeout: an interrupted run still gives its connections
+// back.
+func TestDBHandlesClosedOnTimeout(t *testing.T) {
+	f := &fakeDB{}
+	o := dbOpts(f)
+	o.Limits.Timeout = 200 * time.Millisecond
+	r := Run(context.Background(), "await db`Local`.exec('select 1')\nwhile (true) {}", o)
+	if !errors.Is(r.Err, ErrTimeout) {
+		t.Fatalf("expected timeout, got %v", r.Err)
+	}
+	if f.closed != 1 {
+		t.Fatalf("handle should be closed after a timeout, closed=%d", f.closed)
+	}
+}
+
+// TestDBMustBeATagWithALiteralTitle: the tag form is what makes the databases
+// a script uses readable from its source, so nothing else is accepted.
+func TestDBMustBeATagWithALiteralTitle(t *testing.T) {
+	cases := []string{
+		"db(\"Local\")",
+		"const x = 'Lo'; db`${x}cal`",
+		"db``",
+		"db`Local`.query`select 1`",
+	}
+	for _, code := range cases {
+		r := Run(context.Background(), "try { "+code+"; console.log('no throw') } catch (e) { console.log(e.message) }", dbOpts(&fakeDB{}))
+		if r.Err != nil {
+			t.Fatalf("%s: unexpected error: %v", code, r.Err)
+		}
+		if code == "db`Local`.query`select 1`" {
+			// query is a normal function; a tagged call reaches it as an
+			// array, which is not a SQL string.
+			if !strings.Contains(r.Log, "SQL string is required") && !strings.Contains(r.Log, "no throw") {
+				t.Fatalf("%s: log = %q", code, r.Log)
+			}
+			continue
+		}
+		if !strings.Contains(r.Log, "db must be used as db`Title`") {
+			t.Fatalf("%s: log = %q", code, r.Log)
+		}
+	}
+}
+
+// TestDBUnavailableWithoutProvider: places that don't grant database access
+// (there are none today, but the option is nil-able) fail loudly.
+func TestDBUnavailableWithoutProvider(t *testing.T) {
+	r := Run(context.Background(), "try { db`Local` } catch (e) { console.log(e.message) }", testOpts())
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v", r.Err)
+	}
+	if r.Log != "database access is not available here\n" {
+		t.Fatalf("log = %q", r.Log)
 	}
 }

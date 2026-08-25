@@ -77,7 +77,8 @@ export function DatabasesPage() {
 										{d.user}@{d.host}:{d.port}/{d.database}
 									</td>
 									<td class="small text-nowrap text-body-secondary">
-										{d.dashboardCount} dash · {d.apiCount} api
+										{d.dashboardCount} dash · {d.apiCount} api · {d.scriptCount}{" "}
+										script
 									</td>
 								</tr>
 							))}

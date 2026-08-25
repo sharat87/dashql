@@ -18,9 +18,9 @@ export interface Param {
 	type?: "bool" | "date" | "number" | "text" | ""
 }
 
-// A configured Postgres connection that dashboards/APIs run against.
-// dashboardCount/apiCount are populated only by the list endpoint; detail
-// responses omit them (default to 0).
+// A configured Postgres connection that dashboards/APIs/scripts run against.
+// dashboardCount/apiCount/scriptCount are populated only by the list endpoint;
+// detail responses omit them (default to 0).
 export interface Database {
 	id: number
 	title: string
@@ -31,6 +31,7 @@ export interface Database {
 	hasPassword: boolean
 	dashboardCount: number
 	apiCount: number
+	scriptCount: number
 	createdAt: string
 	updatedAt: string
 }

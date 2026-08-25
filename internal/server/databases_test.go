@@ -1,8 +1,15 @@
 package server
 
 import (
+	"context"
+	"dashql/migrations"
+	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestDatabaseDSN(t *testing.T) {
@@ -63,5 +70,51 @@ func TestNormHostPort(t *testing.T) {
 	}
 	if normPort(6000) != 6000 {
 		t.Error("normPort should keep non-zero port")
+	}
+}
+
+// TestDatabaseTitleUniquePerUser pins the constraint scripts rely on: a title
+// names exactly one of a user's databases (db`Title`). Two users may reuse a
+// title; one user may not.
+func TestDatabaseTitleUniquePerUser(t *testing.T) {
+	dbURL := os.Getenv("DB_URL")
+	if dbURL == "" {
+		t.Skip("DB_URL not set; skipping DB-backed test")
+	}
+	pool, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if err := migrations.Run(pool); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	mkUser := func() int64 {
+		t.Helper()
+		seq := atomic.AddInt64(&testUserSeq, 1)
+		var id int64
+		if err := pool.QueryRow(context.Background(),
+			`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
+			fmt.Sprintf("dbt-%d-%d@dashql.local", time.Now().UnixNano(), seq)).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, id) })
+		return id
+	}
+	alice, bob := mkUser(), mkUser()
+	insert := func(uid int64) error {
+		_, err := pool.Exec(context.Background(),
+			`INSERT INTO databases (title, host, port, database, "user", password, user_id)
+			 VALUES ('Same', 'localhost', 5432, 'x', 'u', '', $1)`, uid)
+		return err
+	}
+	if err := insert(alice); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert(bob); err != nil {
+		t.Fatalf("another user may reuse a title: %v", err)
+	}
+	if err := insert(alice); !isUniqueViolation(err) {
+		t.Fatalf("duplicate title for one user should violate the unique constraint, got %v", err)
 	}
 }

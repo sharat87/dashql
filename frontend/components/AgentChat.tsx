@@ -160,6 +160,16 @@ function toolActivityLabel(name: string, argsJson: string): string {
 			return "Edited code"
 		case "run_script":
 			return "Wants to run the script"
+		case "database_schema": {
+			try {
+				const args = JSON.parse(argsJson) as { database?: unknown }
+				if (typeof args.database === "string")
+					return `Read schema of ${args.database}`
+			} catch {
+				// fall through to the generic label
+			}
+			return "Read a database schema"
+		}
 		case "execute_sql": {
 			try {
 				const args = JSON.parse(argsJson) as { sql?: unknown }

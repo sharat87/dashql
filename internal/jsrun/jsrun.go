@@ -3,10 +3,24 @@
 // goja is a pure-Go ECMAScript interpreter with NO host access of its own: no
 // filesystem, no network, no process, no require/import. The only way a script
 // can touch the outside world is through the handful of globals installed here
-// (console, fetch, sleep, btoa, atob) — so the sandbox is exactly that list,
-// and nothing else needs blocking. Everything a script can do is bounded: a
-// wall-clock timeout interrupts the VM, HTTP responses are read up to a size
-// cap, and the captured log is capped so a runaway loop can't fill the DB.
+// (console, fetch, sleep, btoa, atob, db) — so the sandbox is exactly that
+// list, and nothing else needs blocking. Everything a script can do is
+// bounded: a wall-clock timeout interrupts the VM, HTTP responses are read up
+// to a size cap, and the captured log is capped so a runaway loop can't fill
+// the DB.
+//
+// db is the one global that is not always there: it exists only when the
+// caller supplies an Options.DB provider, and it reaches the *owner's*
+// configured databases by title — a script never sees a credential. It is a
+// template tag, deliberately: db`Local` only ever takes a literal title, so
+// the set of databases a script uses can be read straight off its source
+// (interpolation is rejected). It hands back {query(sql, ...args),
+// exec(sql, ...args)}; query resolves to an array of plain objects (keys in
+// column order), exec to the number of rows affected. Every failure — unknown
+// title, connect error, SQL error — is a thrown JS Error carrying the
+// underlying message, so try/catch works. This package knows nothing about
+// Postgres: the provider is an interface, and the server implements it
+// (internal/server/script_db.go).
 //
 // The code runs wrapped in `(async () => { ... })()`, so `await` works at the
 // top level. fetch/sleep block the Go side and hand back already-resolved
@@ -50,6 +64,29 @@ var DefaultLimits = Limits{
 	MaxLogBytes:      256 << 10,
 }
 
+// DBProvider opens a database the script names. It is supplied by the caller
+// (the server) so this package stays free of any database driver; when it is
+// nil the `db` global refuses every call.
+type DBProvider interface {
+	// Open resolves name — a database title, owner-scoped — to a live handle.
+	Open(ctx context.Context, name string) (DBHandle, error)
+}
+
+// DBHandle is one open database, used and then closed within a single run.
+type DBHandle interface {
+	// Query returns column names and rows of JSON-natural values.
+	Query(ctx context.Context, sql string, args ...any) (cols []string, rows [][]any, err error)
+	Exec(ctx context.Context, sql string, args ...any) (rowsAffected int64, err error)
+	Close()
+}
+
+// Options configure one run: the limits it is bounded by and the optional
+// database access it is granted.
+type Options struct {
+	Limits Limits
+	DB     DBProvider
+}
+
 // Result is the outcome of one run. Err is nil on success; otherwise it is
 // the thrown JS error, a timeout, or a failure to compile.
 type Result struct {
@@ -64,7 +101,8 @@ var ErrTimeout = errors.New("script timed out")
 // Run executes code under the given limits. It never panics on script
 // misbehaviour; every failure lands in Result.Err. ctx cancellation is treated
 // like a timeout.
-func Run(ctx context.Context, code string, lim Limits) Result {
+func Run(ctx context.Context, code string, opts Options) Result {
+	lim := opts.Limits
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, lim.Timeout)
 	defer cancel()
@@ -73,7 +111,11 @@ func Run(ctx context.Context, code string, lim Limits) Result {
 	vm.SetFieldNameMapper(goja.UncapFieldNameMapper())
 	logBuf := &logBuffer{max: lim.MaxLogBytes}
 	client := &http.Client{Timeout: lim.RequestTimeout}
-	installGlobals(ctx, vm, logBuf, client, lim)
+	// Handles opened by db() live for the run and are closed when it ends,
+	// however it ends (return, throw, or timeout).
+	dbs := &dbSession{provider: opts.DB}
+	defer dbs.closeAll()
+	installGlobals(ctx, vm, logBuf, client, lim, dbs)
 
 	// Interrupt the VM when the deadline passes. stop() makes the watcher
 	// goroutine exit as soon as the run is over.
@@ -175,7 +217,7 @@ func cleanCompileError(err error) string {
 
 // --- host globals ------------------------------------------------------------
 
-func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, client *http.Client, lim Limits) {
+func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, client *http.Client, lim Limits, dbs *dbSession) {
 	console := vm.NewObject()
 	for _, level := range []string{"log", "info", "debug", "warn", "error"} {
 		level := level
@@ -212,6 +254,10 @@ func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, cl
 			}
 			return goja.Undefined(), nil
 		})
+	})
+
+	vm.Set("db", func(call goja.FunctionCall) goja.Value {
+		return dbHandleObject(ctx, vm, dbs, call)
 	})
 
 	vm.Set("btoa", func(call goja.FunctionCall) goja.Value {
@@ -376,3 +422,177 @@ func (b *logBuffer) WriteLine(line string) {
 }
 
 func (b *logBuffer) String() string { return b.sb.String() }
+
+// --- database access ---------------------------------------------------------
+
+// dbSession holds the handles a run opened, one per database title, so two
+// db`X` uses in the same script share a connection. It is used from the single
+// goroutine running the VM and closed when the run ends.
+type dbSession struct {
+	provider DBProvider
+	handles  map[string]DBHandle
+}
+
+// get returns the run's handle for name, opening it on first use.
+func (s *dbSession) get(ctx context.Context, name string) (DBHandle, error) {
+	if h, ok := s.handles[name]; ok {
+		return h, nil
+	}
+	h, err := s.provider.Open(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if s.handles == nil {
+		s.handles = map[string]DBHandle{}
+	}
+	s.handles[name] = h
+	return h, nil
+}
+
+func (s *dbSession) closeAll() {
+	for _, h := range s.handles {
+		h.Close()
+	}
+	s.handles = nil
+}
+
+// dbTagUsage is the error a wrong call shape gets. The literal-title rule is
+// not stylistic: the server scans script source for db`Title` to record which
+// databases a script uses, and an interpolated title would be invisible to it.
+const dbTagUsage = "db must be used as db`Title` with a literal title (no ${} interpolation), " +
+	"so scripts that use a database can be found"
+
+// dbTagTitle enforces the tag shape: exactly one string piece, no
+// interpolations. A template tag is called with (stringsArray, ...values),
+// where the array carries a `raw` property — that is what distinguishes
+// db`Local` from db("Local").
+func dbTagTitle(call goja.FunctionCall) (string, bool) {
+	if len(call.Arguments) != 1 {
+		return "", false
+	}
+	arr, ok := call.Argument(0).(*goja.Object)
+	if !ok {
+		return "", false
+	}
+	raw := arr.Get("raw")
+	if raw == nil || goja.IsUndefined(raw) {
+		return "", false
+	}
+	if arr.Get("length").ToInteger() != 1 {
+		return "", false
+	}
+	v := arr.Get("0")
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return "", false
+	}
+	title := strings.TrimSpace(v.String())
+	if title == "" {
+		return "", false
+	}
+	return title, true
+}
+
+// dbHandleObject implements the db tag: it validates the call shape and
+// returns {query, exec} bound to the named database. Nothing is opened here —
+// the provider is called on the first query/exec, so naming a database a
+// branch never reaches costs no connection.
+func dbHandleObject(ctx context.Context, vm *goja.Runtime, dbs *dbSession, call goja.FunctionCall) goja.Value {
+	if dbs.provider == nil {
+		panic(newError(vm, "database access is not available here"))
+	}
+	title, ok := dbTagTitle(call)
+	if !ok {
+		panic(newError(vm, dbTagUsage))
+	}
+	obj := vm.NewObject()
+	obj.Set("title", title)
+	obj.Set("query", func(call goja.FunctionCall) goja.Value {
+		return resolved(vm, func() (goja.Value, error) {
+			sql, args, err := dbCallArgs(call)
+			if err != nil {
+				return nil, err
+			}
+			h, err := dbs.get(ctx, title)
+			if err != nil {
+				return nil, err
+			}
+			cols, rows, err := h.Query(ctx, sql, args...)
+			if err != nil {
+				return nil, err
+			}
+			return dbRowsValue(vm, cols, rows), nil
+		})
+	})
+	obj.Set("exec", func(call goja.FunctionCall) goja.Value {
+		return resolved(vm, func() (goja.Value, error) {
+			sql, args, err := dbCallArgs(call)
+			if err != nil {
+				return nil, err
+			}
+			h, err := dbs.get(ctx, title)
+			if err != nil {
+				return nil, err
+			}
+			n, err := h.Exec(ctx, sql, args...)
+			if err != nil {
+				return nil, err
+			}
+			return vm.ToValue(n), nil
+		})
+	})
+	return obj
+}
+
+// dbCallArgs splits a query/exec call into the SQL string and its bind
+// parameters.
+func dbCallArgs(call goja.FunctionCall) (string, []any, error) {
+	first := call.Argument(0)
+	if goja.IsUndefined(first) || goja.IsNull(first) || strings.TrimSpace(first.String()) == "" {
+		return "", nil, errors.New("db: the SQL string is required")
+	}
+	args := make([]any, 0, len(call.Arguments))
+	for _, a := range call.Arguments[1:] {
+		v, err := dbArg(a)
+		if err != nil {
+			return "", nil, err
+		}
+		args = append(args, v)
+	}
+	return first.String(), args, nil
+}
+
+// dbArg converts one JS bind parameter to something a driver understands:
+// strings, numbers, booleans, null and Dates pass through; objects and arrays
+// are JSON-encoded, so they bind to json/jsonb columns.
+func dbArg(v goja.Value) (any, error) {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return nil, nil
+	}
+	switch ex := v.Export().(type) {
+	case string, bool, int64, float64, time.Time:
+		return ex, nil
+	default:
+		b, err := json.Marshal(ex)
+		if err != nil {
+			return nil, fmt.Errorf("db: argument cannot be used as a parameter: %w", err)
+		}
+		return string(b), nil
+	}
+}
+
+// dbRowsValue builds the JS array of row objects. The keys are Set in column
+// order (never via a Go map, whose iteration order would scramble them), so
+// Object.keys(row) reads like the SELECT list.
+func dbRowsValue(vm *goja.Runtime, cols []string, rows [][]any) goja.Value {
+	out := make([]any, len(rows))
+	for i, row := range rows {
+		obj := vm.NewObject()
+		for j, c := range cols {
+			if j < len(row) {
+				obj.Set(c, vm.ToValue(row[j]))
+			}
+		}
+		out[i] = obj
+	}
+	return vm.ToValue(out)
+}
