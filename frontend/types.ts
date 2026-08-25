@@ -165,7 +165,10 @@ export type ChatMessage =
 // every pending query together, so the user reviews and approves them at once.
 export interface AgentPendingQuery {
 	toolCallId: string
-	sql: string
+	// The SQL to show (dashboard execute_sql), or a label for a pending call
+	// with nothing to show (a script run_script).
+	sql?: string
+	label?: string
 }
 
 // AgentApproval is a user's verdict on one pending execute_sql (mirrors

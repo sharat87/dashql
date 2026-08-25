@@ -427,6 +427,58 @@ export async function getSchema(
 
 // --- scripts ---------------------------------------------------------------
 
+// The script agent's view of the form; mirrors internal/server scriptAgentForm.
+export interface ScriptAgentForm {
+	title: string
+	description: string
+	schedule: string
+	code: string
+}
+
+// One turn of the script coding agent (same protocol as agentChat: the
+// server owns the tool loop, persists each edit to the script row — creating
+// it on the first edit when scriptId is 0 — and may pause for approval of a
+// run_script call).
+export interface ScriptAgentChatResult {
+	messages: ChatMessage[]
+	form: ScriptAgentForm
+	scriptId: number
+	stopped: boolean
+	awaitingApproval?: boolean
+	pendingQueries?: AgentPendingQuery[]
+}
+
+export function scriptAgentChat(body: {
+	messages: ChatMessage[]
+	form: ScriptAgentForm
+	scriptId: number
+	approvals?: AgentApproval[]
+}): Promise<ScriptAgentChatResult> {
+	return request<ScriptAgentChatResult>("/api/scripts/agent/chat", {
+		method: "POST",
+		body,
+	})
+}
+
+export async function getScriptChat(
+	id: number | string,
+): Promise<ChatMessage[]> {
+	const d = await request<{ messages: ChatMessage[] }>(
+		`/api/scripts/${id}/chat`,
+	)
+	return d.messages
+}
+
+export async function saveScriptChat(
+	id: number | string,
+	messages: ChatMessage[],
+): Promise<void> {
+	await request<{ ok: true }>(`/api/scripts/${id}/chat`, {
+		method: "PUT",
+		body: { messages },
+	})
+}
+
 // The spec payload shared by create and update.
 export interface ScriptSpec {
 	title: string

@@ -15,6 +15,10 @@ interface AgentChatProps {
 	pendingApproval: AgentPendingQuery[] | null
 	onSubmitApprovals: (approvedIds: ReadonlySet<string>) => void
 	onDenyAll: (reason: string) => void
+	// Empty-thread hint and composer placeholder — the dashboard and script
+	// agents describe themselves differently.
+	intro: string
+	placeholder: string
 }
 
 // Presentational chat UI for the Agent tab of the dashboard form: the message
@@ -30,6 +34,8 @@ export function AgentChat({
 	pendingApproval,
 	onSubmitApprovals,
 	onDenyAll,
+	intro,
+	placeholder,
 }: AgentChatProps) {
 	const textareaRef = useRef<HTMLTextAreaElement>(null)
 	const threadRef = useRef<HTMLDivElement>(null)
@@ -70,10 +76,7 @@ export function AgentChat({
 				class="flex-grow-1 min-h-0 overflow-y-auto px-3 py-3 vstack gap-2"
 			>
 				{messages.length === 0 && !sending ? (
-					<p class="text-body-secondary small mb-0">
-						Ask me to write or tweak the SQL. I can see the schema of the
-						selected database, and I can inspect data with queries you approve.
-					</p>
+					<p class="text-body-secondary small mb-0">{intro}</p>
 				) : (
 					messages.map((m, i) => <MessageBubble key={i} msg={m} />)
 				)}
@@ -115,9 +118,7 @@ export function AgentChat({
 					rows={2}
 					disabled={!!pendingApproval}
 					placeholder={
-						pendingApproval
-							? "Waiting for your approval of the queries above…"
-							: "Ask me to write or tweak the SQL…"
+						pendingApproval ? "Waiting for your approval above…" : placeholder
 					}
 					onKeyDown={(e) => {
 						if (e.key === "Enter" && !e.shiftKey) {
@@ -151,6 +152,14 @@ function toolActivityLabel(name: string, argsJson: string): string {
 			return "Rewrote SQL"
 		case "replace_in_sql":
 			return "Edited SQL"
+		case "set_schedule":
+			return "Set schedule"
+		case "set_code":
+			return "Rewrote code"
+		case "replace_in_code":
+			return "Edited code"
+		case "run_script":
+			return "Wants to run the script"
 		case "execute_sql": {
 			try {
 				const args = JSON.parse(argsJson) as { sql?: unknown }
@@ -238,18 +247,15 @@ function ApprovalList({
 						class="spinner-border spinner-border-sm text-primary"
 						role="status"
 					/>
-					<span>
-						Running the approved query
-						{queries.length > 1 ? "s" : ""}…
-					</span>
+					<span>Running…</span>
 				</div>
 			) : (
 				<>
 					<div class="d-flex align-items-center gap-2 small text-body-secondary mb-1">
 						<i class="bi bi-shield-lock" />
 						<span>
-							I want to run these query{queries.length > 1 ? "ies" : ""} — check
-							the ones to approve:
+							I want to run {queries.length > 1 ? "these" : "this"} — check what
+							to approve:
 						</span>
 					</div>
 
@@ -286,20 +292,28 @@ function ApprovalList({
 									/>
 									<span class="small text-body-secondary">
 										{queries.length > 1
-											? `Query ${queries.indexOf(q) + 1}`
-											: "Query"}
+											? `${q.sql !== undefined ? "Query" : "Run"} ${queries.indexOf(q) + 1}`
+											: q.sql !== undefined
+												? "Query"
+												: "Run"}
 									</span>
 								</label>
-								<pre
-									class="sql-highlight bg-body-secondary p-2 rounded mb-0 overflow-auto small"
-									style={{
-										whiteSpace: "pre-wrap",
-										marginLeft: "1.5em",
-									}}
-									dangerouslySetInnerHTML={{
-										__html: formatAndHighlightSql(q.sql),
-									}}
-								/>
+								{q.sql !== undefined ? (
+									<pre
+										class="sql-highlight bg-body-secondary p-2 rounded mb-0 overflow-auto small"
+										style={{
+											whiteSpace: "pre-wrap",
+											marginLeft: "1.5em",
+										}}
+										dangerouslySetInnerHTML={{
+											__html: formatAndHighlightSql(q.sql),
+										}}
+									/>
+								) : (
+									<div class="small mb-1" style={{ marginLeft: "1.5em" }}>
+										{q.label ?? "Run"}
+									</div>
+								)}
 							</div>
 						))}
 					</div>

@@ -128,7 +128,11 @@ func (s *Server) startScriptRun(ctx context.Context, scriptID int64, trigger str
 // the script's old runs. It is called on its own goroutine; it never returns
 // an error because there is nobody to return it to — failures are logged.
 func (s *Server) finishScriptRun(ctx context.Context, run *ScriptRun, code string, lim jsrun.Limits) {
-	res := jsrun.Run(ctx, code, lim)
+	s.recordScriptRun(run, jsrun.Run(ctx, code, lim))
+}
+
+// recordScriptRun finalizes the run row with the outcome and prunes old runs.
+func (s *Server) recordScriptRun(run *ScriptRun, res jsrun.Result) {
 	status, errText := "ok", ""
 	if res.Err != nil {
 		status, errText = "error", res.Err.Error()

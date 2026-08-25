@@ -157,7 +157,9 @@ type agentApproval struct {
 // field on a follow-up request.
 type agentPendingQuery struct {
 	ToolCallID string `json:"toolCallId"`
-	SQL        string `json:"sql"`
+	SQL        string `json:"sql,omitempty"`
+	// Label describes a pending call that has no SQL to show (a script run).
+	Label string `json:"label,omitempty"`
 }
 
 // --- prompt & ephemeral context ---------------------------------------------
@@ -793,8 +795,7 @@ type deepInfraResponse struct {
 // message, sends the given transcript (already carrying the ephemeral
 // context snapshot on its last message) with the tool definitions, and returns
 // the assistant message verbatim. The caller owns orchestration across calls.
-func (s *Server) callDeepInfra(ctx context.Context, apiKey string, messages []ChatMessage) (ChatMessage, error) {
-	prompt := systemPrompt()
+func (s *Server) callDeepInfra(ctx context.Context, apiKey, prompt string, tools []chatTool, messages []ChatMessage) (ChatMessage, error) {
 	system := ChatMessage{Role: "system", Content: &prompt}
 	msgs := make([]ChatMessage, 0, len(messages)+1)
 	msgs = append(msgs, system)
@@ -803,7 +804,7 @@ func (s *Server) callDeepInfra(ctx context.Context, apiKey string, messages []Ch
 	body := deepInfraRequest{
 		Model:      deepInfraModel,
 		Messages:   msgs,
-		Tools:      agentTools(),
+		Tools:      tools,
 		ToolChoice: "auto",
 	}
 	payload, err := json.Marshal(body)
@@ -930,216 +931,66 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// transcript grows with each assistant + tool message; the client re-sends
-	// the full history each turn, so we start from it.
-	transcript := req.Messages
-	stopped := false
-
-	// A resume request carries Approval verdicts for the pending execute_sql
-	// queries whose assistant tool calls sit unresolved at the tail of the
-	// transcript. Resolve them here — the ONLY place an execute_sql is ever
-	// executed — before the loop runs more LLM turns. Every query the user was
-	// asked about must be covered: checked ones run, unchecked ones record a
-	// denial.
-	if len(req.Approvals) > 0 {
-		stillPending, err := s.resolveApprovals(r.Context(), uid, dash, &transcript, req.Approvals)
-		if err != nil {
-			http.Error(w, jsonError(err), http.StatusBadRequest)
-			return
-		}
-		if stillPending {
-			// The resumed transcript somehow needs more approvals; hand them back.
-			writeJSON(w, http.StatusOK, map[string]any{
-				"messages":         transcript,
-				"form":             dashboardToAgentForm(dash),
-				"dashboardId":      dash.ID,
-				"stopped":          false,
-				"awaitingApproval": true,
-				"pendingQueries":   pendingSQLQueries(transcript),
-			})
-			return
-		}
-	}
-
-	for i := 0; i < agentMaxToolCalls; i++ {
-		// Fresh snapshot of the live dashboard + schema on the last message, on
-		// a copy — never persisted, never replayed stale.
-		withSnapshot := appendEphemeralContext(transcript, s.ephemeralContext(r.Context(), uid, dash))
-
-		assistant, err := s.callDeepInfra(r.Context(), apiKey, withSnapshot)
-		if err != nil {
-			http.Error(w, jsonError(err), http.StatusBadGateway)
-			return
-		}
-		transcript = append(transcript, assistant)
-
-		calls := assistant.ToolCalls
-		if len(calls) == 0 {
-			stopped = true
-			break
-		}
-		// execute_sql is never run autonomously. Collect every execute_sql in
-		// this message, execute the non-SQL calls as usual, then pause once for
-		// ALL of the pending queries together — so the user sees one approval
-		// list instead of a separate prompt per query.
-		sqlCalls := []ChatToolCall{}
-		rest := []ChatToolCall{}
-		for _, call := range calls {
-			if call.Function.Name == toolExecuteSQL &&
-				pendingToolCall(transcript, call.ID) != nil {
-				sqlCalls = append(sqlCalls, call)
-				continue
-			}
-			rest = append(rest, call)
-		}
-
-		// persist commits a mutation to the dashboard row. A successful tool
-		// call mutates the dashboard; persisting it IS the save. On the first
-		// persisted edit in create mode the row is created here.
-		persist := func() bool {
-			if dash.ID == 0 {
-				if err := s.createDashboardRow(r.Context(), uid, dash); err != nil {
-					writeErr(w, err)
-					return false
-				}
-			} else if err := s.updateDashboardRow(r.Context(), uid, dash); err != nil {
-				writeErr(w, err)
-				return false
-			}
-			return true
-		}
-		appendToolResult := func(call ChatToolCall, result string) {
-			transcript = append(transcript, ChatMessage{
-				Role:       "tool",
-				ToolCallID: call.ID,
-				Name:       call.Function.Name,
-				Content:    &result,
-			})
-		}
-
-		// Run the non-approval calls in order, but treat each run of consecutive
-		// replace_in_sql calls as a single atomic batch (see executeReplaceBatch):
-		// the model issues several replacements together for coupled edits that
-		// are only valid once every replacement is applied, so they are applied
-		// to the SQL and verified as one change rather than each in isolation.
-		for j := 0; j < len(rest); {
-			call := rest[j]
-			if call.Function.Name == "replace_in_sql" {
-				k := j
-				for k < len(rest) && rest[k].Function.Name == "replace_in_sql" {
-					k++
-				}
-				batch := rest[j:k]
-				results, changed := s.executeReplaceBatch(r.Context(), uid, dash, batch)
-				if changed && !persist() {
-					return
-				}
-				for m, call := range batch {
-					appendToolResult(call, results[m])
-				}
-				j = k
-				continue
-			}
-			result, changed := s.executeTool(r.Context(), uid, dash, call)
-			if changed && !persist() {
-				return
-			}
-			appendToolResult(call, result)
-			j++
-		}
-		if len(sqlCalls) > 0 {
-			// Pause: collect the current pending query set (all questions the
-			// user still owes a verdict on) and hand it to the client as one
-			// approval list. The client resumes with a verdict for each.
-			writeJSON(w, http.StatusOK, map[string]any{
-				"messages":         transcript,
-				"form":             dashboardToAgentForm(dash),
-				"dashboardId":      dash.ID,
-				"stopped":          false,
-				"awaitingApproval": true,
-				"pendingQueries":   pendingSQLQueries(transcript),
-			})
-			return
-		}
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"messages":    transcript,
-		"form":        dashboardToAgentForm(dash),
-		"dashboardId": dash.ID,
-		"stopped":     stopped,
-	})
+	s.runAgentLoop(w, r, apiKey, &dashboardTarget{s: s, userID: uid, dash: dash}, req.Messages, req.Approvals)
 }
 
-// resolveApprovals applies the user's verdicts to the pending execute_sql
-// queries named by the approvals: for each it locates the unanswered assistant
-// tool call, runs the query (approved) or records a denial (denied), and appends
-// the tool-role result message — the shape the model consumes — to *transcript
-// (the caller's slice is grown by reference). It returns whether any pending
-// execute_sql still lies unresolved after all verdicts are applied, and an
-// error if any verdict does not match a genuine pending query (the client must
-// always send a verdict for every query it was asked about).
-func (s *Server) resolveApprovals(ctx context.Context, userID int64, dash *Dashboard, transcript *[]ChatMessage, approvals []agentApproval) (stillPending bool, err error) {
-	for _, ap := range approvals {
-		call := pendingToolCall(*transcript, ap.ToolCallID)
-		if call == nil {
-			return false, fmt.Errorf("approval %q does not match a pending query", ap.ToolCallID)
-		}
-		var sql string
-		if args := map[string]any{}; json.Unmarshal([]byte(call.Function.Arguments), &args) == nil {
-			sql, _ = args["sql"].(string)
-		}
+// dashboardTarget adapts a dashboard to the generic agent loop. The tool
+// implementations (executeTool, executeReplaceBatch, executeAgentQuery) are
+// the dashboard-specific functions above; this only routes to them.
+type dashboardTarget struct {
+	s      *Server
+	userID int64
+	dash   *Dashboard
+}
 
-		var content string
-		if ap.Approved {
-			dbID := int64(0)
-			if dash.DatabaseID != nil {
-				dbID = *dash.DatabaseID
-			}
-			if dbID <= 0 {
-				content = "error: no database selected; cannot run the query"
-			} else {
-				content = s.executeAgentQuery(ctx, userID, dbID, sql)
-			}
-		} else {
-			content = "denied: " + ap.Reason
-		}
-
-		*transcript = append(*transcript, ChatMessage{
-			Role:       "tool",
-			ToolCallID: call.ID,
-			Name:       call.Function.Name,
-			Content:    &content,
-		})
+func (t *dashboardTarget) systemPrompt() string { return systemPrompt() }
+func (t *dashboardTarget) tools() []chatTool    { return agentTools() }
+func (t *dashboardTarget) ephemeral(ctx context.Context) string {
+	return t.s.ephemeralContext(ctx, t.userID, t.dash)
+}
+func (t *dashboardTarget) approvalTool() string { return toolExecuteSQL }
+func (t *dashboardTarget) batchTool() string    { return "replace_in_sql" }
+func (t *dashboardTarget) executeBatch(ctx context.Context, calls []ChatToolCall) ([]string, bool) {
+	return t.s.executeReplaceBatch(ctx, t.userID, t.dash, calls)
+}
+func (t *dashboardTarget) execute(ctx context.Context, call ChatToolCall) (string, bool) {
+	return t.s.executeTool(ctx, t.userID, t.dash, call)
+}
+func (t *dashboardTarget) runApproved(ctx context.Context, call ChatToolCall) string {
+	dbID := int64(0)
+	if t.dash.DatabaseID != nil {
+		dbID = *t.dash.DatabaseID
 	}
+	if dbID <= 0 {
+		return "error: no database selected; cannot run the query"
+	}
+	return t.s.executeAgentQuery(ctx, t.userID, dbID, toolArgString(call, "sql"))
+}
+func (t *dashboardTarget) persist(ctx context.Context) error {
+	if t.dash.ID == 0 {
+		return t.s.createDashboardRow(ctx, t.userID, t.dash)
+	}
+	return t.s.updateDashboardRow(ctx, t.userID, t.dash)
+}
+func (t *dashboardTarget) idKey() string { return "dashboardId" }
+func (t *dashboardTarget) id() int64     { return t.dash.ID }
+func (t *dashboardTarget) form() any     { return dashboardToAgentForm(t.dash) }
+func (t *dashboardTarget) describePending(call ChatToolCall) agentPendingQuery {
+	return agentPendingQuery{ToolCallID: call.ID, SQL: toolArgString(call, "sql")}
+}
 
-	// Any execute_sql still lying unanswered is abnormal (the client should
-	// have sent a verdict for every query it was asked about); surface it
-	// rather than looping silently.
-	return pendingSQLQueries(*transcript) != nil, nil
+// resolveApprovals is the dashboard-flavoured resolveApprovalsFor (see
+// agent_loop.go): the user's verdicts on pending execute_sql calls.
+func (s *Server) resolveApprovals(ctx context.Context, userID int64, dash *Dashboard, transcript *[]ChatMessage, approvals []agentApproval) (stillPending bool, err error) {
+	return resolveApprovalsFor(ctx, &dashboardTarget{s: s, userID: userID, dash: dash}, transcript, approvals)
 }
 
 // pendingSQLQueries returns every currently-unanswered execute_sql as an
-// agentPendingQuery, in transcript order, or nil if none is pending. Used to
-// report the full approval list back on a pause response.
+// agentPendingQuery, in transcript order, or nil if none is pending.
 func pendingSQLQueries(messages []ChatMessage) []agentPendingQuery {
 	var out []agentPendingQuery
-	for _, m := range messages {
-		if m.Role != "assistant" {
-			continue
-		}
-		for _, c := range m.ToolCalls {
-			if c.Function.Name != toolExecuteSQL {
-				continue
-			}
-			if p := pendingToolCall(messages, c.ID); p != nil {
-				var sql string
-				if args := map[string]any{}; json.Unmarshal([]byte(p.Function.Arguments), &args) == nil {
-					sql, _ = args["sql"].(string)
-				}
-				out = append(out, agentPendingQuery{ToolCallID: p.ID, SQL: sql})
-			}
-		}
+	for _, c := range pendingCalls(messages, toolExecuteSQL) {
+		out = append(out, agentPendingQuery{ToolCallID: c.ID, SQL: toolArgString(c, "sql")})
 	}
 	return out
 }
@@ -1186,10 +1037,15 @@ func (s *Server) getDashboardChat(w http.ResponseWriter, r *http.Request) {
 		handleQueryErr(w, errNotFound)
 		return
 	}
+	s.getChat(w, r, "dashboard_id", id)
+}
 
+// getChat reads the transcript owned by ownerCol = ownerID (one llm_messages
+// row per message, ordered by seq). The caller has verified ownership.
+func (s *Server) getChat(w http.ResponseWriter, r *http.Request, ownerCol string, ownerID int64) {
 	rows, err := s.db.Query(r.Context(), `
 		SELECT role, content, tool_calls, tool_call_id, name
-		FROM llm_messages WHERE dashboard_id = $1 ORDER BY seq`, id)
+		FROM llm_messages WHERE `+ownerCol+` = $1 ORDER BY seq`, ownerID)
 	if err != nil {
 		handleQueryErr(w, err)
 		return
@@ -1251,17 +1107,8 @@ func (s *Server) putDashboardChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	uid := currentUser(r).ID
-	tx, err := s.db.Begin(r.Context())
+	exists, err := s.dashboardExists(r.Context(), currentUser(r).ID, id)
 	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-
-	var exists bool
-	if err := tx.QueryRow(r.Context(),
-		`SELECT EXISTS(SELECT 1 FROM dashboards WHERE id = $1 AND user_id = $2)`, id, uid).Scan(&exists); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -1269,13 +1116,26 @@ func (s *Server) putDashboardChat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 		return
 	}
+	s.putChat(w, r, "dashboard_id", id, req.Messages)
+}
 
-	if _, err := tx.Exec(r.Context(),
-		`DELETE FROM llm_messages WHERE dashboard_id = $1`, id); err != nil {
+// putChat atomically replaces the transcript owned by ownerCol = ownerID:
+// DELETE + INSERT in one transaction with seq equal to the array index. The
+// caller has validated the messages and verified ownership.
+func (s *Server) putChat(w http.ResponseWriter, r *http.Request, ownerCol string, ownerID int64, messages []ChatMessage) {
+	tx, err := s.db.Begin(r.Context())
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	for i, m := range req.Messages {
+	defer tx.Rollback(r.Context())
+
+	if _, err := tx.Exec(r.Context(),
+		`DELETE FROM llm_messages WHERE `+ownerCol+` = $1`, ownerID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	for i, m := range messages {
 		var toolCalls json.RawMessage
 		if m.ToolCalls != nil {
 			toolCalls, err = json.Marshal(m.ToolCalls)
@@ -1292,9 +1152,9 @@ func (s *Server) putDashboardChat(w http.ResponseWriter, r *http.Request) {
 			name = &m.Name
 		}
 		if _, err := tx.Exec(r.Context(), `
-			INSERT INTO llm_messages (dashboard_id, seq, role, content, tool_calls, tool_call_id, name)
+			INSERT INTO llm_messages (`+ownerCol+`, seq, role, content, tool_calls, tool_call_id, name)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			id, i, m.Role, m.Content, toolCalls, toolCallID, name); err != nil {
+			ownerID, i, m.Role, m.Content, toolCalls, toolCallID, name); err != nil {
 			writeErr(w, err)
 			return
 		}

@@ -99,6 +99,17 @@ func Run(ctx context.Context, code string, lim Limits) Result {
 	return res
 }
 
+// Check compiles code without running it — the syntax check the coding agent
+// applies before accepting an edit. Same wrapper as Run, so what passes here
+// runs.
+func Check(code string) error {
+	_, err := goja.Compile("script.js", "(async () => {"+code+"\n})()", false)
+	if err != nil {
+		return fmt.Errorf("syntax error: %s", cleanCompileError(err))
+	}
+	return nil
+}
+
 // run compiles and executes the wrapped script, returning the JS error (if
 // any) as a Go error with the goja stack included.
 func run(vm *goja.Runtime, code string) error {

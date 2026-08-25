@@ -162,6 +162,8 @@ func (s *Server) routeScriptDetail(w http.ResponseWriter, r *http.Request) {
 		s.runScriptNow(w, r)
 	case strings.HasSuffix(r.URL.Path, "/runs") && r.Method == http.MethodGet:
 		s.listScriptRuns(w, r)
+	case strings.HasSuffix(r.URL.Path, "/chat"):
+		s.routeScriptChat(w, r)
 	default:
 		switch r.Method {
 		case http.MethodGet:

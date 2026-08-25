@@ -110,6 +110,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/scripts":
 		s.routeScripts(w, r)
 
+	case r.URL.Path == "/api/scripts/agent/chat":
+		s.scriptAgentChat(w, r)
+
 	case r.URL.Path == "/api/scripts/test":
 		// Run unsaved editor code synchronously. Routed before
 		// /api/scripts/{id} so "test" isn't parsed as an id.

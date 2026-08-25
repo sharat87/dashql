@@ -803,6 +803,8 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 										pendingApproval={pendingApproval}
 										onSubmitApprovals={submitApprovals}
 										onDenyAll={denyAll}
+										intro="Ask me to write or tweak the SQL. I can see the schema of the selected database, and I can inspect data with queries you approve."
+										placeholder="Ask me to write or tweak the SQL…"
 									/>
 								),
 							},

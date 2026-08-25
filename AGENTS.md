@@ -46,7 +46,9 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   - `GET /api/health`
   - Scripts: `GET|POST /api/scripts`, `GET|PUT|DELETE /api/scripts/{id}`,
     `POST /api/scripts/{id}/run` (background; poll `GET /api/scripts/{id}/runs`),
-    `POST /api/scripts/test` `{code}` (synchronous, unsaved code).
+    `POST /api/scripts/test` `{code}` (synchronous, unsaved code),
+    `POST /api/scripts/agent/chat` (coding agent; same protocol as
+    `/api/agent/chat`), `GET|PUT /api/scripts/{id}/chat`.
 
 ## Scripts (scheduled JavaScript)
 
@@ -58,6 +60,11 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   `scripts.next_run_at`, claimed with `FOR UPDATE SKIP LOCKED`. Cron is
   5-field (robfig/cron parser), evaluated in the server's local time zone.
 - Only the last 20 runs per script are kept.
+- The agent loop (`internal/server/agent_loop.go`) is generic over an
+  `agentTarget`; dashboards and scripts each implement it (prompt, tools,
+  how a tool applies, what "verify" means). The consent-gated tool
+  (`execute_sql` / `run_script`) never runs without an approval on a resume
+  request. Client side, `lib/useAgentChat.ts` owns the turn/approval state.
 
 ## Environment
 
