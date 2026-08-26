@@ -124,6 +124,7 @@ export function AccountPage({ user }: AccountPageProps) {
 						class="btn btn-primary"
 						disabled={saving || !current || !next || !confirm}
 					>
+						<i class="bi bi-key" />
 						{saving ? "Saving…" : "Update password"}
 					</button>
 				</div>

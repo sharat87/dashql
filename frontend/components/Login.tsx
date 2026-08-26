@@ -84,6 +84,9 @@ export function Login({ mode, onAuthenticated }: LoginProps) {
 				{error && <div class="alert alert-danger py-2 mb-0 small">{error}</div>}
 
 				<button type="submit" class="btn btn-primary" disabled={loading}>
+					<i
+						class={`bi ${mode === "login" ? "bi-box-arrow-in-right" : "bi-person-plus"}`}
+					/>
 					{loading ? "Please wait…" : mode === "login" ? "Log in" : "Sign up"}
 				</button>
 

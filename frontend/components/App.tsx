@@ -445,6 +445,7 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 		<div class="h-100 d-flex flex-column align-items-center justify-content-center gap-3">
 			<p class="text-body-secondary mb-0">That page doesn't exist.</p>
 			<a role="button" class="btn-outline-secondary" href="/">
+				<i class="bi bi-house" />
 				Back home
 			</a>
 		</div>

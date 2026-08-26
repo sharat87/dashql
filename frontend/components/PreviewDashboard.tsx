@@ -190,6 +190,7 @@ export function PreviewDashboard({
 										class="btn btn-primary small"
 										disabled={running}
 									>
+										<i class="bi bi-play-fill" />
 										{running ? "Running…" : "Apply"}
 									</button>
 								</td>

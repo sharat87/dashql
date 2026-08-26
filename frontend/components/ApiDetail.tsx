@@ -53,6 +53,7 @@ export function ApiDetail({ id }: ApiDetailProps) {
 						class="btn-outline-secondary align-self-start"
 						href="/apis"
 					>
+						<i class="bi bi-arrow-left" />
 						Back to APIs
 					</a>
 				</div>
@@ -191,6 +192,7 @@ function WriteDetail({ api }: { api: Api }) {
 							disabled={regenerating}
 							onClick={() => void handleRegenerate()}
 						>
+							<i class="bi bi-arrow-repeat" />
 							{regenerating ? "Regenerating…" : "Regenerate key"}
 						</button>
 					</div>

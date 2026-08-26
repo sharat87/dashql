@@ -372,6 +372,7 @@ function ApprovalList({
 									disabled={busy}
 									onClick={confirmDenyAll}
 								>
+									<i class="bi bi-send-x" />
 									Deny all &amp; tell agent
 								</button>
 								<button
@@ -380,6 +381,7 @@ function ApprovalList({
 									disabled={busy}
 									onClick={() => setDenying(false)}
 								>
+									<i class="bi bi-x-lg" />
 									Cancel
 								</button>
 							</div>

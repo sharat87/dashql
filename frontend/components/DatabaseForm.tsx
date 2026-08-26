@@ -228,6 +228,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 						class="btn btn-outline-secondary"
 						onClick={openUrlModal}
 					>
+						<i class="bi bi-link-45deg" />
 						Fill from DB URL
 					</button>
 				</div>
@@ -313,6 +314,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 
 				<div class="d-flex flex-wrap align-items-center gap-2">
 					<button type="submit" class="btn btn-primary" disabled={saving}>
+						<i class="bi bi-check-lg" />
 						{saving
 							? "Saving…"
 							: mode === "create"
@@ -336,7 +338,10 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 									Deleting…
 								</>
 							) : (
-								"Delete database"
+								<>
+									<i class="bi bi-trash3" />
+									Delete database
+								</>
 							)}
 						</button>
 					)}
@@ -381,6 +386,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 							}
 						}}
 					>
+						<i class="bi bi-check-lg" />
 						Fill fields
 					</button>
 				</Modal>

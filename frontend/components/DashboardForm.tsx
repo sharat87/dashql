@@ -745,16 +745,19 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 													class="btn btn-primary"
 													disabled={saving}
 												>
+													<i class="bi bi-check-lg" />
 													{saving ? "Saving…" : "Save"}
 												</button>
 												<a
-													class="btn btn-outline-secondary"
+													role="button"
+													class="btn-outline-secondary"
 													href={
 														mode === "edit" && editId
 															? detailRoute(Number(editId), title)
 															: "/"
 													}
 												>
+													<i class="bi bi-x-lg" />
 													Cancel
 												</a>
 												{mode === "edit" && editId && (

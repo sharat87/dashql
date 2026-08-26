@@ -27,7 +27,7 @@ export function DatabasesPage() {
 	}
 
 	return (
-		<div class="container py-4 vstack gap-3" style={{ maxWidth: "48rem" }}>
+		<div class="container px-4 py-4 vstack gap-3">
 			<header class="d-flex flex-wrap align-items-center gap-2">
 				<div class="vstack gap-1 flex-grow-1">
 					<h1 class="h3 mb-0">Databases</h1>
@@ -36,6 +36,7 @@ export function DatabasesPage() {
 					</p>
 				</div>
 				<a role="button" class="btn-primary small" href="/databases/new">
+					<i class="bi bi-plus-lg" />
 					New database
 				</a>
 			</header>

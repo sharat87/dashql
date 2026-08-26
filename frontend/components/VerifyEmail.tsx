@@ -152,6 +152,7 @@ export function VerifyPending({ user, onLoggedOut }: VerifyPendingProps) {
 						onClick={handleResend}
 						disabled={sending}
 					>
+						<i class="bi bi-envelope" />
 						{sending ? "Sending…" : "Resend email"}
 					</button>
 					{sent && (
@@ -166,6 +167,7 @@ export function VerifyPending({ user, onLoggedOut }: VerifyPendingProps) {
 						onClick={handleLogout}
 						disabled={loggingOut}
 					>
+						<i class="bi bi-door-closed" />
 						Log out
 					</button>
 				</div>

@@ -165,6 +165,16 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   can't.
 - Any element that navigates to another page must be an `<a href>`, never a
   `<button onClick={navigate(...)}>`. A `<button>` is only for in-page actions.
+  A button-styled link is `<a role="button" class="btn-*">` — plain `a.btn`
+  gets none of the button styling (the sass keys off `role="button"`).
+- Every button carries a `bootstrap-icons` glyph before its label
+  (`<i class="bi bi-check-lg" />` then the text; the button's own `gap`
+  spaces them, so no `me-*`). That includes button-styled links. Tabs and the
+  modal close button are the exceptions — a tab is not a button, and
+  `.btn-close` is already a glyph.
+- List pages (Databases, Dashboards, Scripts, APIs) run the full width of the
+  content area (`container px-4 py-4`, no `maxWidth`), like a dashboard's
+  results table. Forms and detail pages stay in a narrow column.
 - When a form is opened, focus its first input once it's ready (not while the
   edit-mode loading gate is up). Wire a ref on the first field and focus it in
   a `useEffect` gated on `!loading`; see `DatabaseForm` / `QueryForm`.

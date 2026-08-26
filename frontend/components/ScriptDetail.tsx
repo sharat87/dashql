@@ -79,6 +79,7 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 					class="btn-outline-secondary align-self-start"
 					href="/scripts"
 				>
+					<i class="bi bi-arrow-left" />
 					Back to scripts
 				</a>
 			</div>

@@ -107,6 +107,7 @@ export function ResetPassword({ onAuthenticated }: ResetPasswordProps) {
 					class="btn btn-primary"
 					disabled={loading || !password || !confirm}
 				>
+					<i class="bi bi-key" />
 					{loading ? "Please wait…" : "Set password"}
 				</button>
 			</form>

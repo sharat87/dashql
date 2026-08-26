@@ -56,6 +56,7 @@ export function DashboardDetail({ id }: DashboardDetailProps) {
 						class="btn-outline-secondary align-self-start"
 						href="/"
 					>
+						<i class="bi bi-arrow-left" />
 						Back to databases
 					</a>
 				</div>
@@ -192,6 +193,7 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 										class="btn btn-primary small"
 										disabled={running}
 									>
+										<i class="bi bi-play-fill" />
 										{running ? "Running…" : "Apply"}
 									</button>
 								</td>
@@ -458,7 +460,8 @@ export function Pager({
 				disabled={running || result.offset === 0}
 				onClick={() => onPage(Math.max(0, result.offset - result.limit))}
 			>
-				‹ Prev
+				<i class="bi bi-chevron-left" />
+				Prev
 			</button>
 			<span class="small text-body-secondary">
 				Rows {first}–{last}
@@ -469,7 +472,8 @@ export function Pager({
 				disabled={running || !result.hasMore}
 				onClick={() => onPage(result.offset + result.limit)}
 			>
-				Next ›
+				Next
+				<i class="bi bi-chevron-right" />
 			</button>
 		</div>
 	)

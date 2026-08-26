@@ -266,6 +266,7 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 												class="btn-outline-secondary small"
 												href={cancelHref}
 											>
+												<i class="bi bi-x-lg" />
 												Cancel
 											</a>
 											<button
@@ -284,6 +285,7 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 												disabled={saving}
 												title="Save (Cmd/Ctrl+S)"
 											>
+												<i class="bi bi-check-lg" />
 												{saving ? "Saving…" : "Save"}
 											</button>
 										</header>

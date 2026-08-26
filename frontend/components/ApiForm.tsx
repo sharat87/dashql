@@ -221,6 +221,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 					</div>
 
 					<a role="button" class="btn-primary" href={`/apis/${createdId ?? 0}`}>
+						<i class="bi bi-arrow-right" />
 						Go to API
 					</a>
 				</div>
@@ -413,6 +414,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 
 							<div class="d-flex gap-2">
 								<button type="submit" class="btn btn-primary" disabled={saving}>
+									<i class="bi bi-check-lg" />
 									{saving
 										? "Saving…"
 										: mode === "create"
@@ -423,6 +425,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 						    to mid-create, and it reads as a second submit-ish action. */}
 								{mode !== "create" && (
 									<a role="button" class="btn-outline-secondary" href="/">
+										<i class="bi bi-x-lg" />
 										Cancel
 									</a>
 								)}

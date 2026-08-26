@@ -68,6 +68,7 @@ export function ForgotPassword() {
 					)}
 
 					<button type="submit" class="btn btn-primary" disabled={loading}>
+						<i class="bi bi-envelope" />
 						{loading ? "Please wait…" : "Send reset link"}
 					</button>
 
