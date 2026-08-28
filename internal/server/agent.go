@@ -116,7 +116,7 @@ func validateTranscript(messages []ChatMessage) error {
 type agentForm struct {
 	Title       string      `json:"title,omitempty"`
 	Description string      `json:"description,omitempty"`
-	SQL         string      `json:"sql,omitempty"`
+	Code        string      `json:"code,omitempty"`
 	Params      []BindParam `json:"params,omitempty"`
 	DatabaseID  int64       `json:"databaseId"`
 }
@@ -175,31 +175,28 @@ func systemPrompt() string {
 	var b strings.Builder
 
 	b.WriteString("You are an assistant embedded in the dashql dashboard editor. ")
-	b.WriteString("You help the user write and adjust the dashboard's Postgres SELECT query and ")
+	b.WriteString("You help the user write and adjust the dashboard's JavaScript source and ")
 	b.WriteString("its form fields via tool calls. Be concise.\n\n")
 
-	b.WriteString("RULES\n")
-	b.WriteString("- Dashboards are read-only SELECT queries.\n")
+	b.WriteString("RUNTIME\n")
+	b.WriteString("- A dashboard defines function main() and returns one widget description. In v1 the only supported widget is a table.\n")
+	b.WriteString("- Use sqlToTable(sql) to build that widget. The SQL must be a read-only Postgres SELECT or WITH query.\n")
 	b.WriteString("- Bind parameters in the SQL use $name placeholders where name matches [A-Za-z_][A-Za-z0-9_]* ")
-	b.WriteString("(e.g. $level) — NOT $1 positional arguments. Params are a pure function of the SQL: ")
-	b.WriteString("the set of params is exactly the set of $placeholders, re-derived on every SQL change. ")
-	b.WriteString("You never declare, add, remove, or set metadata on params — editing the SQL is the only ")
-	b.WriteString("way to change them.\n")
-	b.WriteString("- Write standard Postgres.\n")
+	b.WriteString("(e.g. $level) — NOT $1 positional arguments. Params are a pure function of the SQL returned from sqlToTable: ")
+	b.WriteString("the set of params is exactly the set of $placeholders, re-derived on every code change.\n")
+	b.WriteString("- Write standard Postgres inside sqlToTable.\n")
 	b.WriteString("- Money/currency columns should be rounded to 2 decimal places in the SELECT (e.g. wrap them in ")
 	b.WriteString("ROUND(...::numeric, 2)) unless the user asks otherwise.\n\n")
 
 	b.WriteString("TOOL GUIDANCE\n")
-	b.WriteString("- Prefer replace_in_sql for small, targeted edits: its `old` argument must be an exact substring ")
-	b.WriteString("of the current SQL that occurs exactly once. Consecutive replace_in_sql calls in a single message are ")
-	b.WriteString("applied to the SQL and then verified together as one change — so use several in one message when a ")
-	b.WriteString("column must move in more than one place at once (e.g. SELECT, GROUP BY).\n")
-	b.WriteString("- Use set_sql for full rewrites or brand-new queries. When you set a brand-new or fully-rewritten query ")
+	b.WriteString("- Prefer replace_in_code for small, targeted edits: its `old` argument must be an exact substring ")
+	b.WriteString("of the current code that occurs exactly once. Consecutive replace_in_code calls in a single message are ")
+	b.WriteString("applied to the code and then verified together as one change.\n")
+	b.WriteString("- Use set_code for full rewrites or a brand-new dashboard. When you set a brand-new or fully-rewritten dashboard ")
 	b.WriteString("and the dashboard has no title yet, also set an appropriate descriptive title (set_title) rather than ")
 	b.WriteString("leaving it empty.\n")
-	b.WriteString("- Every SQL change (set_sql, replace_in_sql) is verified against the selected database before it is ")
-	b.WriteString("applied. On failure the edit is NOT applied and the tool reports the verification error — fix the SQL ")
-	b.WriteString("and retry. SQL edits also require a database to be selected; pick a database or ask the user to.\n")
+	b.WriteString("- Every code change (set_code, replace_in_code) is syntax-checked, evaluated, and its returned table SQL is verified ")
+	b.WriteString("against the selected database before it is applied. On failure the edit is NOT applied and the tool reports the error.\n")
 	b.WriteString("- You cannot change the database — only the user picks it. Never invent tables or columns ")
 	b.WriteString("that aren't in the schema.\n")
 	b.WriteString("- You may run read-only SELECT queries against the database (execute_sql) to inspect the shape of the data — ")
@@ -257,7 +254,7 @@ func (s *Server) ephemeralContext(ctx context.Context, userID int64, d *Dashboar
 	state := map[string]any{
 		"title":       d.Title,
 		"description": d.Description,
-		"sql":         d.SQL,
+		"code":        d.Code,
 		"params":      d.Params,
 	}
 	if bs, err := json.Marshal(state); err == nil {
@@ -355,18 +352,18 @@ func agentTools() []chatTool {
 		{
 			Type: "function",
 			Function: chatToolFunc{
-				Name:        "set_sql",
-				Description: "Replace the entire SQL query with a new one. Use for full rewrites or a brand-new query.",
-				Parameters:  rawJSON(`{"type":"object","properties":{"sql":{"type":"string","description":"The complete new Postgres SELECT query."}},"required":["sql"]}`),
+				Name:        "set_code",
+				Description: "Replace the entire dashboard code. Use for full rewrites or a brand-new dashboard.",
+				Parameters:  rawJSON(`{"type":"object","properties":{"code":{"type":"string","description":"The complete new dashboard JavaScript source."}},"required":["code"]}`),
 			},
 		},
 		{
 			Type: "function",
 			Function: chatToolFunc{
-				Name:        "replace_in_sql",
-				Description: "Replace the single exact occurrence of `old` in the current SQL with `new`. `old` must be an exact substring of the current SQL occurring exactly once; it fails otherwise. Use for small, targeted edits.",
+				Name:        "replace_in_code",
+				Description: "Replace the single exact occurrence of `old` in the current code with `new`. `old` must be an exact substring of the current code occurring exactly once; it fails otherwise. Use for small, targeted edits.",
 				Parameters: rawJSON(`{"type":"object","properties":` +
-					`{"old":{"type":"string","description":"The exact substring of the current SQL to replace (must occur exactly once)."},` +
+					`{"old":{"type":"string","description":"The exact substring of the current code to replace (must occur exactly once)."},` +
 					`"new":{"type":"string","description":"The replacement text."}},"required":["old","new"]}`),
 			},
 		},
@@ -395,34 +392,29 @@ func userQueryError(err error) string {
 	return err.Error()
 }
 
-// verifyFormSQL runs a would-be SQL body against a database in a read-only
-// transaction (never reading any rows) and returns a user-facing error string,
-// "" on success. Params are bound loose with their declared defaults, mirroring
-// how the form verifies before save. Used by the SQL-editing tools to confirm
-// a query runs before it is applied.
-// verifyFormSQL infers a would-be SQL body's params against the configured
-// database — the Parse that doubles as verification. It returns the inferred
-// params (names from the SQL, types from the target schema) and a user-facing
-// error string, "" on success. The agent's SQL-editing tools use this so a SQL
-// change is verified AND its param types re-inferred in one step: on a
-// non-empty msg the edit is not applied and the tool reports the error; on
-// success the inferred params are persisted with the new SQL.
-func (s *Server) verifyFormSQL(ctx context.Context, userID, databaseID int64, sql string) ([]BindParam, string) {
-	ps, err := s.inferParamsForDB(ctx, userID, databaseID, sql)
+// verifyDashboardCode syntax-checks and evaluates a would-be dashboard source,
+// then verifies the returned table SQL against the configured database. It
+// returns the inferred params (names from the returned SQL, types from the
+// target schema) and a user-facing error string, "" on success.
+func (s *Server) verifyDashboardCode(ctx context.Context, userID, databaseID int64, code string) ([]BindParam, string) {
+	res, err := evalDashboardScript(code)
 	if err != nil {
-		return paramsFromSQL(sql), userQueryError(err)
+		return nil, err.Error()
+	}
+	ps, err := s.inferParamsForDB(ctx, userID, databaseID, res.Widget.SQL)
+	if err != nil {
+		return paramsFromSQL(res.Widget.SQL), userQueryError(err)
 	}
 	return ps, ""
 }
 
 // dashboardToAgentForm converts a Dashboard back to the client-facing form
-// shape carried in the /api/agent/chat response. Params are just names now
-// (derived from the SQL), so they copy straight across.
+// shape carried in the /api/agent/chat response.
 func dashboardToAgentForm(d *Dashboard) agentForm {
 	f := agentForm{
 		Title:       d.Title,
 		Description: d.Description,
-		SQL:         d.SQL,
+		Code:        d.Code,
 		Params:      d.Params,
 	}
 	if d.DatabaseID != nil {
@@ -564,7 +556,7 @@ func pendingToolCall(messages []ChatMessage, id string) *ChatToolCall {
 
 // countReplacements returns how many times old occurs as a substring of src,
 // along with the index of its first occurrence (or -1 when it never occurs).
-// Used by the replace_in_sql machinery to enforce the "old must occur exactly
+// Used by the replace_in_code machinery to enforce the "old must occur exactly
 // once" rule (count) and to know where to splice (idx).
 func countReplacements(old, src string) (count int, idx int) {
 	idx = -1
@@ -587,47 +579,46 @@ func countReplacements(old, src string) (count int, idx int) {
 	return count, idx
 }
 
-// executeReplaceBatch applies a run of consecutive replace_in_sql calls from a
+// executeReplaceBatch applies a run of consecutive replace_in_code calls from a
 // single assistant message as one atomic change. The model issues several
-// replace_in_sql calls together when it wants a set of coordinated edits to the
-// SQL — and those edits are often individually invalid, because each half of a
-// coupled change (e.g. a column used in both SELECT and GROUP BY) only becomes
-// valid once all halves are applied. Verifying each replacement in isolation
-// would reject exactly those coupled batches, which is why this applies every
-// replacement to a working copy first and then verifies the combined SQL once
-// against the selected database.
+// replace_in_code calls together when it wants a set of coordinated edits to the
+// dashboard source, and those edits are often individually invalid until all
+// are applied. Verifying each replacement in isolation would reject exactly
+// those coupled batches, which is why this applies every replacement to a
+// working copy first and then verifies the combined code once against the
+// selected database.
 //
 // The batch is all-or-nothing: dash is only mutated (and so only persisted by
-// the caller) when every replacement matches exactly once and the combined SQL
+// the caller) when every replacement matches exactly once and the combined code
 // verifies. Each call gets its own result string: "ok" for the whole batch on
 // success, or the specific error (a bad match, or the combined verification
-// failure) on failure. The callers guarantee every element is a replace_in_sql.
+// failure) on failure. The callers guarantee every element is a replace_in_code.
 func (s *Server) executeReplaceBatch(ctx context.Context, userID int64, dash *Dashboard, calls []ChatToolCall) ([]string, bool) {
 	dbID := int64(0)
 	if dash.DatabaseID != nil {
 		dbID = *dash.DatabaseID
 	}
 	if dbID <= 0 {
-		return sameResult(len(calls), "error: no database selected, can't verify SQL"), false
+		return sameResult(len(calls), "error: no database selected, can't verify dashboard code"), false
 	}
 
 	// Phase 1: apply every replacement to a working copy (see
 	// applyReplacements) — the dashboard is untouched until the whole batch
 	// verifies.
-	workSQL, failures, ok := applyReplacements(dash.SQL, calls)
+	workCode, failures, ok := applyReplacements(dash.Code, calls)
 	if !ok {
 		return failures, false
 	}
 
-	// Phase 2: verify the combined SQL once against the database. On failure
+	// Phase 2: verify the combined code once against the database. On failure
 	// nothing is committed; every call in the batch sees the same error so the
 	// model knows the batch as a whole didn't land.
-	newParams, msg := s.verifyFormSQL(ctx, userID, dbID, workSQL)
+	newParams, msg := s.verifyDashboardCode(ctx, userID, dbID, workCode)
 	if msg != "" {
 		return sameResult(len(calls), "error: verification failed: "+msg), false
 	}
 
-	dash.SQL = workSQL
+	dash.Code = workCode
 	dash.Params = newParams
 	return sameResult(len(calls), "ok"), true
 }
@@ -635,11 +626,10 @@ func (s *Server) executeReplaceBatch(ctx context.Context, userID int64, dash *Da
 // executeTool applies a single assistant tool call to the dashboard row the
 // agent is editing and returns the one-line result ("ok" or "error: ...") that
 // becomes the tool-role message content, plus whether a field actually changed
-// (and therefore must be persisted). It mutates dash in place. SQL-changing
-// tools (set_sql, replace_in_sql) verify the new SQL against the configured
-// database before applying: on failure (or with no database selected) the edit
-// is NOT applied and the verification error is returned so the model can
-// correct and retry.
+// (and therefore must be persisted). It mutates dash in place. Code-changing
+// tools (set_code, replace_in_code) verify the new dashboard code against the
+// configured database before applying: on failure the edit is NOT applied and
+// the verification error is returned so the model can correct and retry.
 func (s *Server) executeTool(ctx context.Context, userID int64, dash *Dashboard, call ChatToolCall) (string, bool) {
 	var args map[string]any
 	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
@@ -670,44 +660,44 @@ func (s *Server) executeTool(ctx context.Context, userID int64, dash *Dashboard,
 		}
 		return "error: missing description", false
 
-	case "set_sql":
-		newSQL, ok := str("sql")
+	case "set_code":
+		newCode, ok := str("code")
 		if !ok {
-			return "error: missing sql", false
+			return "error: missing code", false
 		}
 		if dbID <= 0 {
-			return "error: no database selected, can't verify SQL", false
+			return "error: no database selected, can't verify dashboard code", false
 		}
-		newParams, msg := s.verifyFormSQL(ctx, userID, dbID, newSQL)
+		newParams, msg := s.verifyDashboardCode(ctx, userID, dbID, newCode)
 		if msg != "" {
 			return "error: verification failed: " + msg, false
 		}
-		dash.SQL = newSQL
+		dash.Code = newCode
 		dash.Params = newParams
 		return "ok", true
 
-	case "replace_in_sql":
+	case "replace_in_code":
 		old, ok1 := str("old")
 		new, ok2 := str("new")
 		if !ok1 || !ok2 {
 			return "error: missing old/new", false
 		}
-		count, idx := countReplacements(old, dash.SQL)
+		count, idx := countReplacements(old, dash.Code)
 		if count != 1 {
 			if count == 0 {
 				return "error: old not found", false
 			}
 			return "error: old appears more than once", false
 		}
-		newSQL := dash.SQL[:idx] + new + dash.SQL[idx+len(old):]
+		newCode := dash.Code[:idx] + new + dash.Code[idx+len(old):]
 		if dbID <= 0 {
-			return "error: no database selected, can't verify SQL", false
+			return "error: no database selected, can't verify dashboard code", false
 		}
-		newParams, msg := s.verifyFormSQL(ctx, userID, dbID, newSQL)
+		newParams, msg := s.verifyDashboardCode(ctx, userID, dbID, newCode)
 		if msg != "" {
 			return "error: verification failed: " + msg, false
 		}
-		dash.SQL = newSQL
+		dash.Code = newCode
 		dash.Params = newParams
 		return "ok", true
 
@@ -873,7 +863,7 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 		dash = d
 	} else {
 		if form.DatabaseID <= 0 {
-			http.Error(w, `{"error":"select a database first — the agent needs one to build and verify the dashboard's SQL"}`, http.StatusBadRequest)
+			http.Error(w, `{"error":"select a database first — the agent needs one to build and verify the dashboard"}`, http.StatusBadRequest)
 			return
 		}
 		// The first persisted edit inserts this id as the dashboard's
@@ -887,8 +877,8 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 		dash = &Dashboard{
 			Title:       form.Title,
 			Description: form.Description,
-			SQL:         form.SQL,
-			Params:      paramsFromSQL(form.SQL),
+			Code:        form.Code,
+			Params:      form.Params,
 			DatabaseID:  &dbID,
 		}
 	}
@@ -911,7 +901,7 @@ func (t *dashboardTarget) ephemeral(ctx context.Context) string {
 	return t.s.ephemeralContext(ctx, t.userID, t.dash)
 }
 func (t *dashboardTarget) approvalTool() string { return toolExecuteSQL }
-func (t *dashboardTarget) batchTool() string    { return "replace_in_sql" }
+func (t *dashboardTarget) batchTool() string    { return "replace_in_code" }
 func (t *dashboardTarget) executeBatch(ctx context.Context, calls []ChatToolCall) ([]string, bool) {
 	return t.s.executeReplaceBatch(ctx, t.userID, t.dash, calls)
 }

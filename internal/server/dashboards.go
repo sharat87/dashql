@@ -20,7 +20,7 @@ type Dashboard struct {
 	Title       string      `json:"title"`
 	Description string      `json:"description"`
 	DatabaseID  *int64      `json:"databaseId,omitempty"`
-	SQL         string      `json:"sql,omitempty"` // only in single-dashboard responses
+	Code        string      `json:"code,omitempty"` // only in single-dashboard responses
 	Params      []BindParam `json:"params,omitempty"`
 	CreatedAt   time.Time   `json:"createdAt"`
 	UpdatedAt   time.Time   `json:"updatedAt"`
@@ -86,10 +86,10 @@ func (s *Server) fetchDashboard(ctx context.Context, userID, id int64) (*Dashboa
 	var d Dashboard
 	var stored qParamsJSON
 	err := s.db.QueryRow(ctx, `
-		SELECT id, title, description, sql, params, database_id, created_at, updated_at
+		SELECT id, title, description, code, params, database_id, created_at, updated_at
 		FROM dashboards WHERE id = $1 AND user_id = $2
 	`, id, userID).Scan(
-		&d.ID, &d.Title, &d.Description, &d.SQL,
+		&d.ID, &d.Title, &d.Description, &d.Code,
 		&stored, &d.DatabaseID, &d.CreatedAt, &d.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -98,9 +98,14 @@ func (s *Server) fetchDashboard(ctx context.Context, userID, id int64) (*Dashboa
 	if err != nil {
 		return nil, err
 	}
-	// Names are a pure function of the SQL; types are the cached inference
-	// (joined by name from the stored column, default "text").
-	d.Params = joinParamTypes(d.SQL, []BindParam(stored))
+	res, err := evalDashboardScript(d.Code)
+	if err != nil {
+		return nil, err
+	}
+	// Names are a pure function of the table SQL returned by the dashboard code;
+	// types are the cached inference (joined by name from the stored column,
+	// default "text").
+	d.Params = joinParamTypes(res.Widget.SQL, []BindParam(stored))
 	return &d, nil
 }
 
@@ -180,13 +185,18 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid := currentUser(r).ID
-	// Params: names are pure f(SQL); types are inferred from the target DB's
-	// schema. The inference (Parse) IS the verification — a syntax/column/
-	// table error fails the save here with the Postgres message. It also
-	// verifies the selected database belongs to the user (connectDatabase
-	// fetches it scoped), so a dashboard can never point at another user's
-	// database.
-	params, err := s.inferParamsForDB(r.Context(), uid, *d.DatabaseID, d.SQL)
+	res, err := evalDashboardScript(d.Code)
+	if err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	// Params: names are a pure function of the table SQL returned by the
+	// dashboard code; types are inferred from the target DB's schema. The
+	// inference (Parse) IS the verification — a syntax/column/table error fails
+	// the save here with the Postgres message. It also verifies the selected
+	// database belongs to the user (connectDatabase fetches it scoped), so a
+	// dashboard can never point at another user's database.
+	params, err := s.inferParamsForDB(r.Context(), uid, *d.DatabaseID, res.Widget.SQL)
 	if err != nil {
 		writeInferErr(w, err)
 		return
@@ -194,10 +204,10 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 	d.Params = params
 
 	err = s.db.QueryRow(r.Context(), `
-		INSERT INTO dashboards (title, description, sql, params, database_id, user_id)
+		INSERT INTO dashboards (title, description, code, params, database_id, user_id)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, created_at, updated_at
-	`, d.Title, d.Description, d.SQL, qParamsJSON(d.Params), d.DatabaseID, uid,
+	`, d.Title, d.Description, normalizeDashboardCode(d.Code), qParamsJSON(d.Params), d.DatabaseID, uid,
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		writeErr(w, err)
@@ -213,10 +223,10 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 // The dashboard is owned by userID (the session user driving the agent).
 func (s *Server) createDashboardRow(ctx context.Context, userID int64, d *Dashboard) error {
 	return s.db.QueryRow(ctx, `
-		INSERT INTO dashboards (title, description, sql, params, database_id, user_id)
+		INSERT INTO dashboards (title, description, code, params, database_id, user_id)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, created_at, updated_at
-	`, d.Title, d.Description, d.SQL, qParamsJSON(d.Params), d.DatabaseID, userID,
+	`, d.Title, d.Description, normalizeDashboardCode(d.Code), qParamsJSON(d.Params), d.DatabaseID, userID,
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 }
 
@@ -227,10 +237,10 @@ func (s *Server) createDashboardRow(ctx context.Context, userID int64, d *Dashbo
 func (s *Server) updateDashboardRow(ctx context.Context, userID int64, d *Dashboard) error {
 	return s.db.QueryRow(ctx, `
 		UPDATE dashboards
-		SET title = $1, description = $2, sql = $3, params = $4, database_id = $5
+		SET title = $1, description = $2, code = $3, params = $4, database_id = $5
 		WHERE id = $6 AND user_id = $7
 		RETURNING created_at, updated_at
-	`, d.Title, d.Description, d.SQL, qParamsJSON(d.Params), d.DatabaseID, d.ID, userID,
+	`, d.Title, d.Description, normalizeDashboardCode(d.Code), qParamsJSON(d.Params), d.DatabaseID, d.ID, userID,
 	).Scan(&d.CreatedAt, &d.UpdatedAt)
 }
 
@@ -273,13 +283,19 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Title = in.Title
 	d.Description = in.Description
-	d.SQL = in.SQL
+	d.Code = in.Code
 	d.DatabaseID = in.DatabaseID
-	// Params: names are pure f(new SQL); types re-inferred from the target
-	// DB's schema. The inference (Parse) IS the verification — a syntax/
-	// column/table error fails the save here with the Postgres message. It
-	// also re-verifies the selected database belongs to the user.
-	params, err := s.inferParamsForDB(r.Context(), uid, *d.DatabaseID, d.SQL)
+	res, err := evalDashboardScript(d.Code)
+	if err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	// Params: names are a pure function of the table SQL returned by the new
+	// dashboard code; types are re-inferred from the target DB's schema. The
+	// inference (Parse) IS the verification — a syntax/column/table error fails
+	// the save here with the Postgres message. It also re-verifies the selected
+	// database belongs to the user.
+	params, err := s.inferParamsForDB(r.Context(), uid, *d.DatabaseID, res.Widget.SQL)
 	if err != nil {
 		writeInferErr(w, err)
 		return
@@ -288,10 +304,10 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 
 	err = s.db.QueryRow(r.Context(), `
 		UPDATE dashboards
-		SET title = $1, description = $2, sql = $3, params = $4, database_id = $5
+		SET title = $1, description = $2, code = $3, params = $4, database_id = $5
 		WHERE id = $6 AND user_id = $7
 		RETURNING created_at, updated_at
-	`, d.Title, d.Description, d.SQL, qParamsJSON(d.Params), d.DatabaseID, d.ID, uid,
+	`, d.Title, d.Description, normalizeDashboardCode(d.Code), qParamsJSON(d.Params), d.DatabaseID, d.ID, uid,
 	).Scan(&d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		writeErr(w, err)
@@ -451,7 +467,13 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 		req.Params = map[string]any{}
 	}
 
-	binds := bindParams(d.Params, req.Params)
+	res, err := evalDashboardScript(d.Code)
+	if err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	params := joinParamTypes(res.Widget.SQL, d.Params)
+	binds := bindParams(params, req.Params)
 
 	if d.DatabaseID == nil {
 		http.Error(w, `{"error":"this dashboard has no database; edit it to choose one"}`, http.StatusBadRequest)
@@ -464,7 +486,7 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(ctx)
 
-	resp, err := runPagedQuery(ctx, conn, d.SQL, d.Params, binds, &req)
+	resp, err := runPagedQuery(ctx, conn, res.Widget.SQL, params, binds, &req)
 	if err != nil {
 		writeRunErr(w, err)
 		return

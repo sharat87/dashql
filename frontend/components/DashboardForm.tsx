@@ -20,7 +20,7 @@ import {
 	updateDashboard,
 } from "./lib/api"
 import { autoResize } from "./lib/autoResize"
-import { paramsFromSQL } from "./lib/params"
+import { paramsFromDashboardCode } from "./lib/dashboardCode"
 import { titleSlug } from "./lib/slug"
 import { submitSqlForm } from "./lib/sqlShortcut"
 import { PreviewDashboard } from "./PreviewDashboard"
@@ -92,7 +92,7 @@ function dashboardApprovalKey(dashboardId: number): string {
 
 // The Agent tab's form is committed by the server after it runs the tool loop;
 // the client no longer executes tools. This file owns only the manual form
-// editing (the SQL textarea re-derives params via paramsFromSQL below).
+// editing (the code textarea re-derives params for preview while typing).
 
 interface DashboardFormProps {
 	mode: "create" | "edit"
@@ -100,12 +100,13 @@ interface DashboardFormProps {
 	editId?: string
 }
 
-// Handles both /d/new (create) and /d/{id}/{slug}/edit (edit). A dashboard is always a read-only SELECT view, so there is no kind
+// Handles both /d/new (create) and /d/{id}/{slug}/edit (edit). A dashboard is
+// authored as JS and currently returns one table widget, so there is no kind
 // selector and no name field. Create does POST, edit does PUT.
 export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	const [title, setTitle] = useState("")
 	const [description, setDescription] = useState("")
-	const [sql, setSql] = useState("")
+	const [code, setCode] = useState("")
 	const [params, setParams] = useState<Param[]>([])
 	const [databaseId, setDatabaseId] = useState<number | "">("")
 	const [databases, setDatabases] = useState<Database[]>([])
@@ -166,24 +167,24 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	// The first focusable input once the form is ready (not while loading).
 	const firstFieldRef = useRef<HTMLInputElement>(null)
 
-	// The SQL editor textarea, auto-resized to fit its content.
-	const sqlRef = useRef<HTMLTextAreaElement>(null)
+	// The dashboard code editor textarea, auto-resized to fit its content.
+	const codeRef = useRef<HTMLTextAreaElement>(null)
 
 	// Focus the Title field once the form is ready (not while loading).
 	useEffect(() => {
 		if (!loading) firstFieldRef.current?.focus()
 	}, [loading])
 
-	// Grow/shrink the SQL editor to fit its content: once the loaded value is
-	// ready, and again whenever the SQL changes — including when the agent
-	// rewrites it programmatically (setSql in sendChat), which the onInput
-	// handler never sees. The editor sits in the Details tab, which may be
+	// Grow/shrink the code editor to fit its content: once the loaded value is
+	// ready, and again whenever the code changes — including when the agent
+	// rewrites it programmatically, which the onInput handler never sees. The
+	// editor sits in the Details tab, which may be
 	// hidden (display: none measures 0), so it also re-runs when that tab
 	// is shown — autoResize itself no-ops while hidden.
 	useEffect(() => {
-		const el = sqlRef.current
+		const el = codeRef.current
 		if (!loading && el) autoResize(el)
-	}, [loading, sql, leftTab])
+	}, [loading, code, leftTab])
 
 	// Load the available databases into the selector.
 	useEffect(() => {
@@ -218,7 +219,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 				if (cancelled) return
 				setTitle(d.title)
 				setDescription(d.description)
-				setSql(d.sql ?? "")
+				setCode(d.code ?? "")
 				setParams(d.params ?? [])
 				setDatabaseId(d.databaseId ?? "")
 				setChatMessages(msgs)
@@ -260,7 +261,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 
 	// Fetch the schema for the database selected in the dropdown, and show it
 	// in the right-hand pane so the dashboard author can reference the tables /
-	// columns while writing SQL. Only fires when a concrete database is chosen.
+	// columns while writing dashboard code. Only fires when a concrete database is chosen.
 	useEffect(() => {
 		if (!databaseId) {
 			setSchema(null)
@@ -310,7 +311,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		try {
 			const res = await agentChat({
 				messages,
-				form: { title, description, sql, params, databaseId },
+				form: { title, description, code, params, databaseId },
 				dashboardId: agentDashboardId,
 				approvals,
 			})
@@ -323,7 +324,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			setChatMessages(res.messages)
 			setTitle(res.form.title ?? "")
 			setDescription(res.form.description ?? "")
-			setSql(res.form.sql ?? "")
+			setCode(res.form.code ?? "")
 			setParams(res.form.params ?? [])
 			// The backend uses 0 for "no database"; keep the client's "" sentinel.
 			setDatabaseId(res.form.databaseId ? res.form.databaseId : "")
@@ -452,16 +453,16 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			return
 		}
 
-		// Saving IS the verify now: the server infers the params by preparing
-		// the SQL against the target database, and a syntax/column/table error
-		// fails the save with the Postgres message. Route that to the Fix-it
-		// banner so the author can hand it to the agent; other failures land
-		// there too (harmless — the agent will report a non-SQL issue).
+		// Saving IS the verify now: the server evaluates the dashboard code and
+		// verifies the returned table SQL against the target database, and a
+		// syntax/column/table error fails the save with the Postgres message.
+		// Route that to the Fix-it banner so the author can hand it to the agent;
+		// other failures land there too.
 		const spec = {
 			title,
 			description,
 			databaseId,
-			sql,
+			code,
 		}
 		setSaving(true)
 		try {
@@ -503,7 +504,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		}
 	}
 
-	// "fix it" in the verification error: hand the SQL and the failure over to
+	// "fix it" in the verification error: hand the dashboard code and the failure over to
 	// the agent tab so it can repair the query. Switches to the Agent tab and
 	// sends a prompt containing the specific verify error; the agent has the
 	// selected database's schema, so it can act on it.
@@ -511,7 +512,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		if (!verifyOutcome) return
 		setActiveTab("agent")
 		await sendChat(
-			`Saving this dashboard failed with: ${verifyOutcome}\n\nPlease fix the SQL so it runs. I'll save after you're done.`,
+			`Saving this dashboard failed with: ${verifyOutcome}\n\nPlease fix the dashboard code so it runs. I'll save after you're done.`,
 		)
 	}
 
@@ -543,7 +544,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		<div class="h-100 overflow-auto">
 			<div class="query-form-split">
 				{/* Left pane: the dashboard form plus a live preview of the
-					current (unsaved) SQL, as two tabs. */}
+					current (unsaved) dashboard code, as two tabs. */}
 				<div class="query-form-pane d-flex flex-column">
 					<Tabs
 						label="Form tabs"
@@ -557,7 +558,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 								children: (
 									<PreviewDashboard
 										databaseId={databaseId}
-										sql={sql}
+										code={code}
 										params={params}
 									/>
 								),
@@ -658,29 +659,32 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 											</div>
 
 											<div>
-												<label class="form-label" for="dashboard-sql">
-													SQL
+												<label class="form-label" for="dashboard-code">
+													Code
 												</label>
 												<textarea
-													id="dashboard-sql"
-													ref={sqlRef}
+													id="dashboard-code"
+													ref={codeRef}
 													class="form-control font-monospace"
-													rows={3}
-													value={sql}
+													rows={6}
+													value={code}
 													required
 													spellcheck={false}
-													placeholder="SELECT level, count(*) FROM logs GROUP BY level"
+													placeholder={
+														"function main() {\n  return sqlToTable(`SELECT level, count(*) FROM logs GROUP BY level`)\n}"
+													}
 													onInput={(e) => {
 														const el = e.target as HTMLTextAreaElement
-														const sql = el.value
-														setSql(sql)
-														setParams(paramsFromSQL(sql))
+														const nextCode = el.value
+														setCode(nextCode)
+														setParams(paramsFromDashboardCode(nextCode))
 														autoResize(el)
 													}}
 													onKeyDown={(e) => submitSqlForm(e)}
 												/>
 												<div class="form-text">
-													SELECT … — write your query with $param placeholders.
+													Define <code>main()</code> and return{" "}
+													<code>sqlToTable(...)</code>.
 												</div>
 											</div>
 
@@ -693,13 +697,15 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 
 												{params.length === 0 ? (
 													<p class="text-body-secondary small mb-0">
-														No parameters yet. Write a <code>$placeholder</code>{" "}
-														in your SQL to declare one.
+														No parameters yet. Put a <code>$placeholder</code>{" "}
+														inside the SQL you pass to <code>sqlToTable()</code>
+														.
 													</p>
 												) : (
 													<p class="text-body-secondary small mb-0">
-														Derived from the <code>$placeholders</code> in your
-														SQL — one per placeholder, nothing to set.
+														Derived from the <code>$placeholders</code> in the
+														SQL passed to <code>sqlToTable()</code> — one per
+														placeholder, nothing to set.
 													</p>
 												)}
 
@@ -806,8 +812,8 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 										pendingApproval={pendingApproval}
 										onSubmitApprovals={submitApprovals}
 										onDenyAll={denyAll}
-										intro="Ask me to write or tweak the SQL. I can see the schema of the selected database, and I can inspect data with queries you approve."
-										placeholder="Ask me to write or tweak the SQL…"
+										intro="Ask me to write or tweak the dashboard code. I can see the schema of the selected database, and I can inspect data with queries you approve."
+										placeholder="Ask me to write or tweak the dashboard code…"
 									/>
 								),
 							},

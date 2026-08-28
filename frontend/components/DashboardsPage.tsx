@@ -4,8 +4,8 @@ import { listDashboards, listDatabases } from "./lib/api"
 import { titleSlug } from "./lib/slug"
 import { formatDateTime, relativeTime } from "./lib/time"
 
-// The Dashboards page: every read-only SELECT view in one table, same shape as
-// the Scripts and APIs pages. Rows link to the dashboard itself; creation and
+// The Dashboards page: every saved dashboard in one table, same shape as the
+// Scripts and APIs pages. Rows link to the dashboard itself; creation and
 // editing happen on the form pages.
 //
 // Databases are fetched alongside so a row can name the connection it runs
@@ -46,7 +46,7 @@ export function DashboardsPage() {
 				<div class="vstack gap-1 flex-grow-1">
 					<h1 class="h3 mb-0">Dashboards</h1>
 					<p class="text-body-secondary mb-0 small">
-						Saved SELECTs you run against a database and read as a table.
+						Saved JS dashboards that currently render one SQL-backed table.
 					</p>
 				</div>
 				<a role="button" class="btn-primary small" href="/d/new">
@@ -61,7 +61,7 @@ export function DashboardsPage() {
 				<p class="text-body-tertiary small mb-0">Loading…</p>
 			) : dashboards.length === 0 ? (
 				<p class="text-body-secondary mb-0">
-					No dashboards yet. <a href="/d/new">Write your first SELECT</a>.
+					No dashboards yet. <a href="/d/new">Write your first dashboard</a>.
 				</p>
 			) : (
 				<div class="table-responsive">

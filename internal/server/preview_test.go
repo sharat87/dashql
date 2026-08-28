@@ -30,7 +30,7 @@ func TestDashboardPreviewRunsCurrentSQL(t *testing.T) {
 
 	body, _ := json.Marshal(map[string]any{
 		"databaseId": dbID,
-		"sql":        "SELECT level, n FROM preview_test_tmp WHERE level = $level ORDER BY n",
+		"code":       "function main() { return sqlToTable(\"SELECT level, n FROM preview_test_tmp WHERE level = $level ORDER BY n\") }",
 		"params":     []map[string]string{{"name": "level", "type": "text"}},
 		"values":     map[string]string{"level": "ERROR"},
 	})

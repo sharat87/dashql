@@ -3,16 +3,16 @@ import type { Param, RunResult, SortSpec } from "../types"
 import { PAGE_SIZE, ParamInput, ParamLabel, Results } from "./DashboardDetail"
 import { previewDashboard } from "./lib/api"
 
-// PreviewDashboard renders the live dashboard view of the CURRENT, unsaved SQL
+// PreviewDashboard renders the live dashboard view of the CURRENT, unsaved JS
 // in the edit form — the same results table the saved dashboard will show, but
-// run against the SQL + database as they stand in the form right now. It lives
-// in the edit page's "Preview" tab (the left pane) so the author can see the
-// result they want without saving first.
+// run against the code + database as they stand in the form right now. It
+// lives in the edit page's "Preview" tab (the left pane) so the author can
+// see the result they want without saving first.
 
 interface PreviewDashboardProps {
 	// "" means no database chosen yet — nothing to preview against.
 	databaseId: number | ""
-	sql: string
+	code: string
 	params: Param[]
 }
 
@@ -24,7 +24,7 @@ function defaultValues(params: Param[]): Record<string, string> {
 
 export function PreviewDashboard({
 	databaseId,
-	sql,
+	code,
 	params,
 }: PreviewDashboardProps) {
 	const [values, setValues] = useState<Record<string, string>>(() =>
@@ -52,13 +52,13 @@ export function PreviewDashboard({
 		})
 	}, [params])
 
-	// Runs the current SQL against the database. `next` optionally overrides
+	// Runs the current dashboard code against the database. `next` optionally overrides
 	// sort/offset (used by sort-header clicks and paging, and to reset paging
 	// when the query changes). Reading the passed-in values rather than state
 	// avoids racing on a stale read when a header click flips sort + resets
 	// offset in the same render.
 	async function run(next?: { sort?: SortSpec | null; offset?: number }) {
-		if (!databaseId || sql.trim() === "") {
+		if (!databaseId || code.trim() === "") {
 			setError(!databaseId ? "Choose a database to preview" : "")
 			return
 		}
@@ -86,7 +86,7 @@ export function PreviewDashboard({
 		try {
 			const r = await previewDashboard({
 				databaseId,
-				sql,
+				code,
 				params,
 				values: valuesBody,
 				sort: runSort ?? undefined,
@@ -101,17 +101,17 @@ export function PreviewDashboard({
 		}
 	}
 
-	// Auto-run the preview whenever the query or database changes, debounced so
-	// the tail of typing settles before a run fires. A change to the query
+	// Auto-run the preview whenever the code or database changes, debounced so
+	// the tail of typing settles before a run fires. A change to the code
 	// resets paging and sort back to the first page.
 	useEffect(() => {
-		if (!databaseId || sql.trim() === "") return
+		if (!databaseId || code.trim() === "") return
 		setSort(null)
 		setOffset(0)
 		const t = setTimeout(() => void run({ sort: null, offset: 0 }), 400)
 		return () => clearTimeout(t)
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [databaseId, sql])
+	}, [databaseId, code])
 
 	// Clicking a column header cycles sort on that column: none → asc → desc →
 	// none, resetting to the first page on any change.
@@ -143,7 +143,7 @@ export function PreviewDashboard({
 		<div class="h-100 vstack">
 			<div class="hstack flex-wrap gap-2 px-3 pt-3">
 				<span class="small text-body-secondary">
-					Preview of the unsaved query
+					Preview of the unsaved dashboard
 				</span>
 				<span class="flex-grow-1" />
 				<button

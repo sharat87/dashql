@@ -152,15 +152,15 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 	return data as T
 }
 
-// The spec payload shared by create and update. Dashboards carry no name (and
-// no kind) — they are always read-only SELECT views; their URL slug derives
-// from `title`. The server infers the param set from the SQL's $placeholders,
+// The spec payload shared by create and update. Dashboards carry no name —
+// they are authored as JS and their URL slug derives from `title`. The server
+// evaluates the code and infers the param set from the table SQL it returns,
 // so the client sends no `params`.
 export interface DashboardSpec {
 	title: string
 	description: string
 	databaseId: number
-	sql: string
+	code: string
 }
 
 export async function listDashboards(): Promise<Dashboard[]> {
@@ -222,7 +222,7 @@ export function runDashboard(
 // preview renders exactly like the saved view.
 export interface PreviewOptions {
 	databaseId: number
-	sql: string
+	code: string
 	params: Param[]
 	values: Record<string, unknown>
 	sort?: SortSpec
@@ -230,7 +230,7 @@ export interface PreviewOptions {
 	offset?: number
 }
 
-// previewDashboard runs the current (unsaved) dashboard SQL against the given
+// previewDashboard runs the current (unsaved) dashboard code against the given
 // database and returns the same RunResult shape as runDashboard.
 export function previewDashboard(opts: PreviewOptions): Promise<RunResult> {
 	return request<RunResult>("/api/databases/preview", {
@@ -246,7 +246,7 @@ export function previewDashboard(opts: PreviewOptions): Promise<RunResult> {
 export interface AgentChatForm {
 	title: string
 	description: string
-	sql: string
+	code: string
 	params: Param[]
 	databaseId: number | ""
 }
@@ -297,7 +297,7 @@ export async function agentChat(body: {
 			form: {
 				title: body.form.title,
 				description: body.form.description,
-				sql: body.form.sql,
+				code: body.form.code,
 				params: body.form.params,
 				databaseId: body.form.databaseId === "" ? 0 : body.form.databaseId,
 			},

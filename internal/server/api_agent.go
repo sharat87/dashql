@@ -229,9 +229,9 @@ func (t *apiTarget) verifyApiSQL(ctx context.Context, sql string) ([]BindParam, 
 	if dbID <= 0 {
 		return nil, "no database selected, can't verify SQL"
 	}
-	params, msg := t.s.verifyFormSQL(ctx, t.userID, dbID, sql)
-	if msg != "" {
-		return nil, msg
+	params, err := t.s.inferParamsForDB(ctx, t.userID, dbID, sql)
+	if err != nil {
+		return nil, userQueryError(err)
 	}
 	return params, ""
 }

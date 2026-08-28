@@ -231,22 +231,18 @@ func intPtr(v int) *int { return &v }
 func TestValidateDashboardSpec(t *testing.T) {
 	dbID := int64(1)
 	valid := &Dashboard{
-		Title: "Errors", SQL: "SELECT * FROM errors",
+		Title:      "Errors",
+		Code:       `function main() { return sqlToTable("SELECT * FROM errors") }`,
 		DatabaseID: &dbID,
 	}
 	if err := validateDashboardSpec(valid); err != nil {
 		t.Fatalf("valid dashboard rejected: %v", err)
 	}
-	// Dashboards have no name requirement, and SELECT is the norm.
-	a := &Dashboard{Title: "T", SQL: "SELECT * FROM t", DatabaseID: &dbID}
-	if err := validateDashboardSpec(a); err != nil {
-		t.Errorf("SELECT dashboard rejected: %v", err)
-	}
 
 	cases := map[string]*Dashboard{
-		"empty title": {Title: "", SQL: "SELECT 1", DatabaseID: &dbID},
-		"empty sql":   {Title: "T", SQL: "  ", DatabaseID: &dbID},
-		"no database": {Title: "T", SQL: "SELECT 1"},
+		"empty title": {Title: "", Code: "function main() {}", DatabaseID: &dbID},
+		"empty code":  {Title: "T", Code: "  ", DatabaseID: &dbID},
+		"no database": {Title: "T", Code: "function main() {}"},
 	}
 	for name, d := range cases {
 		if err := validateDashboardSpec(d); err == nil {
@@ -254,19 +250,16 @@ func TestValidateDashboardSpec(t *testing.T) {
 		}
 	}
 
-	// A dashboard must never get to run a write: reject a write verb even
-	// though the SQL would otherwise validate. (The guaranteed enforcement is
-	// the read-only transaction at run time — see runDashboard.)
-	writes := []string{
+	// A dashboard must never get to run a write: the dashboard runtime rejects
+	// a returned table SQL that is a write. (The guaranteed enforcement is the
+	// read-only transaction at run time — see runDashboard.)
+	for _, sql := range []string{
 		"INSERT INTO t (x) VALUES (1)",
 		"update t set x = 2",
 		"DELETE FROM t",
-		"  insert into t (x) values (1)",
-	}
-	for _, sql := range writes {
-		d := &Dashboard{Title: "T", SQL: sql, DatabaseID: &dbID}
-		if err := validateDashboardSpec(d); err == nil {
-			t.Errorf("validateDashboardSpec(%q) should reject a write, got nil", sql)
+	} {
+		if _, err := evalDashboardScript(`function main() { return sqlToTable("` + sql + `") }`); err == nil {
+			t.Errorf("evalDashboardScript(%q) should reject a write, got nil", sql)
 		}
 	}
 }

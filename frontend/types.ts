@@ -39,16 +39,16 @@ export interface Database {
 	updatedAt: string
 }
 
-// A dashboard is a read-only SELECT view: title + SQL + params, run live
-// against a database. It has no name (and no API key) — its URL slug is
-// derived from `title`. `sql` and `params` are present only in single-fetch
+// A dashboard is authored in JavaScript and currently returns one table widget
+// backed by SQL. It has no name (and no API key) — its URL slug is derived
+// from `title`. `code` and `params` are present only in single-fetch
 // (GET /api/dashboards/:id) responses; list items omit them.
 export interface Dashboard {
 	id: number
 	title: string
 	description: string
 	databaseId?: number
-	sql?: string
+	code?: string
 	params?: Param[]
 	createdAt: string
 	updatedAt: string

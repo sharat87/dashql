@@ -230,35 +230,35 @@ func newToolCall(name, argsJSON string) ChatToolCall {
 func dbPtr(id int64) *int64 { return &id }
 
 // TestExecuteToolNoDatabaseRefusesSQLEdits verifies the decision-1b behavior:
-// with no database selected, set_sql and replace_in_sql refuse to apply and
+// with no database selected, set_code and replace_in_code refuse to apply and
 // report a clear error, and the dashboard's SQL is left untouched. No DB is
 // needed because the check happens before any verification.
 func TestExecuteToolNoDatabaseRefusesSQLEdits(t *testing.T) {
 	s := &Server{} // no db — the no-database path never touches it
 
-	dash := &Dashboard{SQL: "SELECT 1"}
+	dash := &Dashboard{Code: `function main() { return sqlToTable("SELECT 1") }`}
 
-	res, changed := s.executeTool(context.Background(), 0, dash, newToolCall("set_sql", `{"sql":"SELECT * FROM nope"}`))
+	res, changed := s.executeTool(context.Background(), 0, dash, newToolCall("set_code", `{"code":"function main() { return sqlToTable(\"SELECT * FROM nope\") }"}`))
 	if !strings.Contains(res, "no database selected") {
-		t.Fatalf("set_sql no-DB: got %q", res)
+		t.Fatalf("set_code no-DB: got %q", res)
 	}
 	if changed {
-		t.Fatal("set_sql no-DB should report un-changed")
+		t.Fatal("set_code no-DB should report un-changed")
 	}
-	if dash.SQL != "SELECT 1" {
-		t.Fatalf("set_sql should not have applied, SQL = %q", dash.SQL)
+	if dash.Code != `function main() { return sqlToTable("SELECT 1") }` {
+		t.Fatalf("set_code should not have applied, Code = %q", dash.Code)
 	}
 
-	dash = &Dashboard{SQL: "SELECT 1"}
-	res, changed = s.executeTool(context.Background(), 0, dash, newToolCall("replace_in_sql", `{"old":"1","new":"42"}`))
+	dash = &Dashboard{Code: `function main() { return sqlToTable("SELECT 1") }`}
+	res, changed = s.executeTool(context.Background(), 0, dash, newToolCall("replace_in_code", `{"old":"SELECT 1","new":"SELECT 42"}`))
 	if !strings.Contains(res, "no database selected") {
-		t.Fatalf("replace_in_sql no-DB: got %q", res)
+		t.Fatalf("replace_in_code no-DB: got %q", res)
 	}
 	if changed {
-		t.Fatal("replace_in_sql no-DB should report un-changed")
+		t.Fatal("replace_in_code no-DB should report un-changed")
 	}
-	if dash.SQL != "SELECT 1" {
-		t.Fatalf("replace_in_sql should not have applied, SQL = %q", dash.SQL)
+	if dash.Code != `function main() { return sqlToTable("SELECT 1") }` {
+		t.Fatalf("replace_in_code should not have applied, Code = %q", dash.Code)
 	}
 }
 
@@ -295,12 +295,12 @@ func TestExecuteToolNonSQL(t *testing.T) {
 }
 
 // TestExecuteToolErrors verifies the tool rejection paths that don't need a DB:
-// malformed args, unknown tools, and replace_in_sql's exact-once guarantee.
+// malformed args, unknown tools, and replace_in_code's exact-once guarantee.
 func TestExecuteToolErrors(t *testing.T) {
 	s := &Server{}
-	dash := &Dashboard{SQL: "SELECT a, a FROM t", DatabaseID: dbPtr(1)}
+	dash := &Dashboard{Code: `function main() { return sqlToTable("SELECT a, a FROM t") }`, DatabaseID: dbPtr(1)}
 
-	res, changed := s.executeTool(context.Background(), 0, dash, newToolCall("set_sql", `not json`))
+	res, changed := s.executeTool(context.Background(), 0, dash, newToolCall("set_code", `not json`))
 	if !strings.Contains(res, "invalid arguments") || changed {
 		t.Fatalf("malformed args: %q changed=%v", res, changed)
 	}
@@ -308,17 +308,17 @@ func TestExecuteToolErrors(t *testing.T) {
 	if !strings.Contains(res, "unknown tool") || changed {
 		t.Fatalf("unknown tool: %q changed=%v", res, changed)
 	}
-	res, changed = s.executeTool(context.Background(), 0, dash, newToolCall("replace_in_sql", `{"old":"a","new":"b"}`))
+	res, changed = s.executeTool(context.Background(), 0, dash, newToolCall("replace_in_code", `{"old":"a","new":"b"}`))
 	if !strings.Contains(res, "appears more than once") || changed {
 		t.Fatalf("replace multi-match: %q changed=%v", res, changed)
 	}
-	res, changed = s.executeTool(context.Background(), 0, dash, newToolCall("replace_in_sql", `{"old":"zzz","new":"b"}`))
+	res, changed = s.executeTool(context.Background(), 0, dash, newToolCall("replace_in_code", `{"old":"zzz","new":"b"}`))
 	if !strings.Contains(res, "not found") || changed {
 		t.Fatalf("replace no-match: %q changed=%v", res, changed)
 	}
 	// SQL untouched by all the above.
-	if dash.SQL != "SELECT a, a FROM t" {
-		t.Fatalf("SQL should be untouched, got %q", dash.SQL)
+	if dash.Code != `function main() { return sqlToTable("SELECT a, a FROM t") }` {
+		t.Fatalf("Code should be untouched, got %q", dash.Code)
 	}
 }
 
@@ -344,7 +344,7 @@ func TestCountReplacements(t *testing.T) {
 }
 
 // TestExecuteReplaceBatchCouple verifies the batch-apply behavior that this
-// change exists for: two replace_in_sql calls in one message that are each
+// change exists for: two replace_in_code calls in one message that are each
 // individually invalid but jointly valid are applied and verified together as
 // one change, so both succeed rather than both failing. DB-backed; skips
 // without DB_URL.
@@ -357,12 +357,12 @@ func TestExecuteReplaceBatchCouple(t *testing.T) {
 	// (select a column while grouping by a different one), so verifying them
 	// individually rejects the batch nobody could have intended to split.
 	dash := &Dashboard{
-		SQL:        "SELECT migration_name FROM migration_log GROUP BY migration_name",
+		Code:       `function main() { return sqlToTable("SELECT migration_name FROM migration_log GROUP BY migration_name") }`,
 		DatabaseID: dbPtr(dbID),
 	}
 	batch := []ChatToolCall{
-		newToolCall("replace_in_sql", `{"old":"SELECT migration_name","new":"SELECT created_at"}`),
-		newToolCall("replace_in_sql", `{"old":"GROUP BY migration_name","new":"GROUP BY created_at"}`),
+		newToolCall("replace_in_code", `{"old":"SELECT migration_name","new":"SELECT created_at"}`),
+		newToolCall("replace_in_code", `{"old":"GROUP BY migration_name","new":"GROUP BY created_at"}`),
 	}
 
 	results, changed := s.executeReplaceBatch(context.Background(), uid, dash, batch)
@@ -378,12 +378,12 @@ func TestExecuteReplaceBatchCouple(t *testing.T) {
 		}
 	}
 	want := "SELECT created_at FROM migration_log GROUP BY created_at"
-	if dash.SQL != want {
-		t.Fatalf("dash.SQL = %q, want %q", dash.SQL, want)
+	if dash.Code != want {
+		t.Fatalf("dash.Code = %q, want %q", dash.Code, want)
 	}
-	// The combined SQL is valid, so its params re-derived cleanly (none here).
+	// The combined dashboard code is valid, so its params re-derived cleanly (none here).
 	if dash.Params == nil {
-		t.Fatalf("params should be a non-nil, empty set after a batch SQL edit")
+		t.Fatalf("params should be a non-nil, empty set after a batch code edit")
 	}
 }
 
@@ -395,14 +395,14 @@ func TestExecuteReplaceBatchBadMatchFailsWholeBatch(t *testing.T) {
 	dbID := insertTestDatabase(t, s, uid)
 
 	dash := &Dashboard{
-		SQL:        "SELECT migration_name FROM migration_log GROUP BY migration_name",
+		Code:       `function main() { return sqlToTable("SELECT migration_name FROM migration_log GROUP BY migration_name") }`,
 		DatabaseID: dbPtr(dbID),
 	}
 	// First replace targets text that doesn't exist (typo), second is a
 	// perfectly good edit. The batch must not apply either.
 	batch := []ChatToolCall{
-		newToolCall("replace_in_sql", `{"old":"SELECT nope_column","new":"SELECT created_at"}`),
-		newToolCall("replace_in_sql", `{"old":"GROUP BY migration_name","new":"GROUP BY created_at"}`),
+		newToolCall("replace_in_code", `{"old":"SELECT nope_column","new":"SELECT created_at"}`),
+		newToolCall("replace_in_code", `{"old":"GROUP BY migration_name","new":"GROUP BY created_at"}`),
 	}
 
 	results, changed := s.executeReplaceBatch(context.Background(), uid, dash, batch)
@@ -415,8 +415,8 @@ func TestExecuteReplaceBatchBadMatchFailsWholeBatch(t *testing.T) {
 	if !strings.Contains(results[1], "not applied") {
 		t.Fatalf("result 1 = %q, want a not-applied marker", results[1])
 	}
-	if dash.SQL != "SELECT migration_name FROM migration_log GROUP BY migration_name" {
-		t.Fatalf("dash.SQL should be untouched, got %q", dash.SQL)
+	if dash.Code != "SELECT migration_name FROM migration_log GROUP BY migration_name" {
+		t.Fatalf("dash.Code should be untouched, got %q", dash.Code)
 	}
 }
 
@@ -429,15 +429,15 @@ func TestExecuteReplaceBatchVerifyFailureFailsWholeBatch(t *testing.T) {
 	dbID := insertTestDatabase(t, s, uid)
 
 	dash := &Dashboard{
-		SQL:        "SELECT migration_name FROM migration_log GROUP BY migration_name",
+		Code:       `function main() { return sqlToTable("SELECT migration_name FROM migration_log GROUP BY migration_name") }`,
 		DatabaseID: dbPtr(dbID),
 	}
 	// Each edit is individually fine, but the combined SQL references a column
 	// that doesn't exist, so the joint verification fails — and the whole batch
 	// is rejected, not half-applied.
 	batch := []ChatToolCall{
-		newToolCall("replace_in_sql", `{"old":"SELECT migration_name","new":"SELECT bogus_col"}`),
-		newToolCall("replace_in_sql", `{"old":"GROUP BY migration_name","new":"GROUP BY bogus_col"}`),
+		newToolCall("replace_in_code", `{"old":"SELECT migration_name","new":"SELECT bogus_col"}`),
+		newToolCall("replace_in_code", `{"old":"GROUP BY migration_name","new":"GROUP BY bogus_col"}`),
 	}
 
 	results, changed := s.executeReplaceBatch(context.Background(), uid, dash, batch)
@@ -449,31 +449,31 @@ func TestExecuteReplaceBatchVerifyFailureFailsWholeBatch(t *testing.T) {
 			t.Fatalf("result %d = %q, want a verification-failed error", i, r)
 		}
 	}
-	if dash.SQL != "SELECT migration_name FROM migration_log GROUP BY migration_name" {
-		t.Fatalf("dash.SQL should be untouched, got %q", dash.SQL)
+	if dash.Code != "SELECT migration_name FROM migration_log GROUP BY migration_name" {
+		t.Fatalf("dash.Code should be untouched, got %q", dash.Code)
 	}
 }
 
 // TestDashboardFormRoundTrip verifies the Dashboard <-> agentForm conversion
-// preserves every field. Params are just names now (derived from the SQL), so
+// preserves every field. Params are just names now (derived from the returned table SQL), so
 // they copy straight across. Pure — no DB needed.
 func TestDashboardFormRoundTrip(t *testing.T) {
 	f := agentForm{
 		Title:       "T",
 		Description: "D",
-		SQL:         "SELECT $level",
+		Code:        `function main() { return sqlToTable("SELECT $level") }`,
 		Params:      []BindParam{{Name: "level"}},
 		DatabaseID:  9,
 	}
 	d := &Dashboard{
 		Title:       f.Title,
 		Description: f.Description,
-		SQL:         f.SQL,
+		Code:        f.Code,
 		Params:      f.Params,
 		DatabaseID:  dbPtr(9),
 	}
 	back := dashboardToAgentForm(d)
-	if back.Title != f.Title || back.Description != f.Description || back.SQL != f.SQL || back.DatabaseID != 9 {
+	if back.Title != f.Title || back.Description != f.Description || back.Code != f.Code || back.DatabaseID != 9 {
 		t.Fatalf("round-trip mismatch: got %#v", back)
 	}
 	if len(back.Params) != 1 || back.Params[0].Name != "level" {
@@ -508,7 +508,7 @@ func TestAgentDashboardRowPersistence(t *testing.T) {
 	d := &Dashboard{
 		Title:       "Agent built",
 		Description: "",
-		SQL:         "SELECT $level",
+		Code:        `function main() { return sqlToTable("SELECT $level") }`,
 		Params:      []BindParam{{Name: "level"}},
 		DatabaseID:  dbPtr(dbID),
 	}
@@ -600,8 +600,8 @@ func TestChatRoundtrip(t *testing.T) {
 
 	transcript := `[
 		{"role":"user","content":"add a level param"},
-		{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"set_sql","arguments":"{\"sql\":\"SELECT * FROM t WHERE level=$level\"}"}}]},
-		{"role":"tool","tool_call_id":"call_1","name":"set_sql","content":"ok"}
+		{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"set_code","arguments":"{\"sql\":\"SELECT * FROM t WHERE level=$level\"}"}}]},
+		{"role":"tool","tool_call_id":"call_1","name":"set_code","content":"ok"}
 	]`
 
 	chatPath := "/api/dashboards/" + strconv.FormatInt(id, 10) + "/chat"
