@@ -128,14 +128,22 @@ function DeleteButton({ id }: { id: number }) {
 }
 
 function WriteDetail({ api }: { api: Api }) {
-	const [revealedKey, setRevealedKey] = useState("")
+	// The key as stored — a regenerate swaps it for a new one in place.
+	const [apiKey, setApiKey] = useState(api.apiKey ?? "")
 	const [regenerating, setRegenerating] = useState(false)
 
 	async function handleRegenerate() {
+		if (
+			apiKey &&
+			!window.confirm(
+				"Replace this endpoint's key? Anything using the current one stops working immediately.",
+			)
+		) {
+			return
+		}
 		setRegenerating(true)
 		try {
-			const key = await regenerateApiKey(api.id)
-			setRevealedKey(key)
+			setApiKey(await regenerateApiKey(api.id))
 		} catch (err) {
 			window.alert(err instanceof Error ? err.message : "Regenerate failed")
 		} finally {
@@ -145,6 +153,10 @@ function WriteDetail({ api }: { api: Api }) {
 
 	const origin = window.location.origin
 	const curlBody = curlBodyFor(api.params ?? [])
+	const curlExample = `curl -X POST "${origin}/api/q/${api.name}" \\
+  -H "Authorization: Bearer ${apiKey || "<API_KEY>"}" \\
+  -H "Content-Type: application/json" \\
+  -d '${curlBody}'`
 
 	return (
 		<div class="vstack gap-4">
@@ -164,49 +176,47 @@ function WriteDetail({ api }: { api: Api }) {
 
 			<section class="vstack gap-2">
 				<h2 class="h5 mb-0">API key</h2>
-				{api.hasApiKey ? (
-					<p class="text-body-secondary small mb-0">
-						API key shown once at creation; copy it now or regenerate it.
-					</p>
-				) : (
-					<p class="text-body-secondary small mb-0">
-						No API key yet — regenerate to create one.
-					</p>
-				)}
-				{revealedKey ? (
-					<div class="vstack gap-2">
-						<div class="alert alert-warning py-2 mb-0 small">
-							<b>Save this key now.</b> It is shown only this once — you cannot
-							look it up again later.
-						</div>
+				{apiKey ? (
+					<>
+						<p class="text-body-secondary small mb-0">
+							Anyone holding this key can write through this endpoint.
+						</p>
 						<div class="d-flex align-items-center gap-2">
-							<code class="text-break flex-grow-1">{revealedKey}</code>
-							<CopyButton text={revealedKey} />
+							<code class="text-break flex-grow-1">{apiKey}</code>
+							<CopyButton text={apiKey} />
 						</div>
-					</div>
+					</>
 				) : (
-					<div>
-						<button
-							type="button"
-							class="btn btn-outline-secondary"
-							disabled={regenerating}
-							onClick={() => void handleRegenerate()}
-						>
-							<i class="bi bi-arrow-repeat" />
-							{regenerating ? "Regenerating…" : "Regenerate key"}
-						</button>
-					</div>
+					<p class="text-body-secondary small mb-0">
+						No API key — this endpoint answers 401 until you make one.
+					</p>
 				)}
+				<div>
+					<button
+						type="button"
+						class="btn btn-outline-secondary"
+						disabled={regenerating}
+						onClick={() => void handleRegenerate()}
+					>
+						<i class="bi bi-arrow-repeat" />
+						{regenerating
+							? "Regenerating…"
+							: apiKey
+								? "Regenerate key"
+								: "Create key"}
+					</button>
+				</div>
 			</section>
 
 			<section class="vstack gap-2">
 				<h2 class="h5 mb-0">Example</h2>
-				<pre class="bg-body-secondary rounded p-3 font-monospace small overflow-auto mb-0">
-					{`curl -X POST "${origin}/api/q/${api.name}" \\
-  -H "Authorization: Bearer <API_KEY>" \\
-  -H "Content-Type: application/json" \\
-  -d '${curlBody}'`}
-				</pre>
+				{/* The real key goes in, so this runs as pasted. */}
+				<div class="d-flex align-items-start gap-2">
+					<pre class="bg-body-secondary rounded p-3 font-monospace small overflow-auto mb-0 flex-grow-1">
+						{curlExample}
+					</pre>
+					<CopyButton text={curlExample} />
+				</div>
 			</section>
 
 			<section class="vstack gap-2">

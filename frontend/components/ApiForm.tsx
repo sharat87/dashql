@@ -42,10 +42,6 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 	const [databaseId, setDatabaseId] = useState<number | "">("")
 	const [databases, setDatabases] = useState<Database[]>([])
 	const [databasesLoaded, setDatabasesLoaded] = useState(false)
-	// One-time API key revealed after a create.
-	const [revealedKey, setRevealedKey] = useState("")
-	const [createdId, setCreatedId] = useState<number | null>(null)
-
 	const [loading, setLoading] = useState(mode === "edit")
 	const [saving, setSaving] = useState(false)
 	const [error, setError] = useState("")
@@ -62,8 +58,8 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 
 	// The agent edits the same form. In edit mode it writes straight to the
 	// row (like the dashboard and script agents); in create mode it can't —
-	// creating an API mints its one-time key — so it only fills the form in
-	// and the user's own submit creates the endpoint.
+	// creating an API mints its key — so it only fills the form in and the
+	// user's own submit creates the endpoint.
 	const chat = useAgentChat<ApiAgentForm>({
 		initialId: mode === "edit" && editId ? Number(editId) : 0,
 		run: (messages, apiId, approvals) =>
@@ -226,7 +222,6 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 		try {
 			if (mode === "create") {
 				const res = await createApi(spec)
-				setCreatedId(res.api.id)
 				if (chat.messages.length > 0) {
 					try {
 						await saveApiChat(res.api.id, chat.messages)
@@ -234,15 +229,9 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 						console.error("Failed to save agent chat", err)
 					}
 				}
-				if (res.apiKey) {
-					// Show the one-time key before navigating, so the user can
-					// copy it while it's still on screen (it is never shown again).
-					setRevealedKey(res.apiKey)
-				} else {
-					// No key on this create (e.g. re-submit) — go straight to
-					// the API page.
-					window.location.assign(`/apis/${res.api.id}`)
-				}
+				// Straight to the API's page — the key is shown there, and on
+				// every later visit, so there is nothing to catch on the way.
+				window.location.assign(`/apis/${res.api.id}`)
 			} else if (editId) {
 				await updateApi(editId, spec)
 				window.location.assign(`/apis/${editId}`)
@@ -252,51 +241,6 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 		} finally {
 			setSaving(false)
 		}
-	}
-
-	// The one-time API key reveal. Shown instead of the form; the user copies
-	// it and then navigates to the created API.
-	if (revealedKey) {
-		return (
-			<div class="h-100 overflow-auto">
-				<div class="container py-5 vstack gap-4" style={{ maxWidth: "40rem" }}>
-					<div class="vstack gap-1">
-						<h1 class="h3 mb-0">API created</h1>
-						<p class="text-body-secondary mb-0">
-							Here is your API key. Copy it now — it will not be shown again.
-						</p>
-					</div>
-
-					<div class="vstack gap-2">
-						<div class="alert alert-warning py-2 mb-0 small">
-							<b>Save this somewhere safe.</b> You cannot view it again —
-							regenerate a new one if you lose it.
-						</div>
-						<div class="d-flex gap-2">
-							<input
-								class="form-control font-monospace"
-								readonly
-								value={revealedKey}
-								aria-label="API key"
-							/>
-							<CopyButton text={revealedKey} />
-						</div>
-					</div>
-
-					{/* align-self-start: a vstack stretches its children, which
-					    would render the one action on this page as a full-width
-					    band rather than a button. */}
-					<a
-						role="button"
-						class="btn-primary align-self-start"
-						href={`/apis/${createdId ?? 0}`}
-					>
-						<i class="bi bi-arrow-right" />
-						Go to API
-					</a>
-				</div>
-			</div>
-		)
 	}
 
 	if (loading) {
@@ -532,7 +476,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 										onDenyAll={chat.denyAll}
 										intro={
 											mode === "create"
-												? "Tell me what this endpoint should record. I write the INSERT/UPDATE/DELETE and its $parameters, suggest a URL path while it's still blank, and keep the title and description right — pick a database first. Nothing is created until you submit the form (that's when your API key is shown)."
+												? "Tell me what this endpoint should record. I write the INSERT/UPDATE/DELETE and its $parameters, suggest a URL path while it's still blank, and keep the title and description right — pick a database first. Nothing is created until you submit the form."
 												: "Tell me what this endpoint should record. I write the INSERT/UPDATE/DELETE and its $parameters, keep the title and description right, and can read the data (with your approval) to check what I'm writing against."
 										}
 										placeholder="What should this endpoint do?"
@@ -610,37 +554,5 @@ function SchemaPane({
 				</div>
 			))}
 		</div>
-	)
-}
-
-// A copy-to-clipboard button with transient "copied" feedback.
-function CopyButton({ text }: { text: string }) {
-	const [copied, setCopied] = useState(false)
-
-	async function copy() {
-		try {
-			await navigator.clipboard.writeText(text)
-		} catch {
-			// Fallback for contexts without the async clipboard API.
-			const ta = document.createElement("textarea")
-			ta.value = text
-			document.body.appendChild(ta)
-			ta.select()
-			document.execCommand("copy")
-			document.body.removeChild(ta)
-		}
-		setCopied(true)
-		window.setTimeout(() => setCopied(false), 2000)
-	}
-
-	return (
-		<button
-			type="button"
-			class="btn btn-outline-secondary text-nowrap"
-			onClick={copy}
-		>
-			<i class={`bi ${copied ? "bi-check-lg" : "bi-clipboard"} me-1`} />
-			{copied ? "Copied" : "Copy"}
-		</button>
 	)
 }

@@ -32,9 +32,12 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 - In-house: email + password (bcrypt, minimum 8 characters — the one rule,
   in `hashPassword`), session cookie renewed per request. The `sessions`
   row stores only the sha256 of the cookie token (`token_hash`, like
-  `email_tokens` and `apis.api_key_hash`) — the plaintext exists nowhere
-  but the browser. The cookie is `HttpOnly`, `SameSite=Lax`, and `Secure`
-  whenever `BASE_URL` is https (or the request itself was).
+  `email_tokens`) — the plaintext exists nowhere but the browser. API keys
+  are the deliberate exception: `apis.api_key` holds the key as issued
+  (migration 024) so an endpoint's page can show it at any time, which means
+  a reader of that table holds working keys. The cookie is `HttpOnly`,
+  `SameSite=Lax`, and `Secure` whenever `BASE_URL` is https (or the request
+  itself was).
 - Hardening that applies to every request lives in one file,
   `internal/server/hardening.go`, wired at the top of `ServeHTTP`: security
   headers (CSP locked to self + Google Fonts, `frame-ancestors 'none'`,
@@ -76,7 +79,7 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 - `/api/*` returns JSON. Auth'd endpoints return `401` when signed out; the
   client bounces to `/login`.
 - `POST /api/q/{name}` (public write API) authenticates by Bearer key
-  first — the api row is looked up by the key's hash, then the name is
+  first — the api row is looked up by the key, then the name is
   compared — so a missing/wrong key is `401` for every name (no
   enumeration) and only a valid key can get a `404` for a wrong name.
 - The production static handler (`staticfs_prod.go`) serves files only: no

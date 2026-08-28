@@ -13,16 +13,17 @@ import (
 )
 
 // Api is a write endpoint (INSERT/UPDATE/DELETE) exposed publicly at
-// /api/q/{name} and guarded by a Bearer API key. The plaintext key is shown
-// only at creation/regeneration time; only its hash is stored.
+// /api/q/{name} and guarded by a Bearer API key. The key is stored as issued
+// (migration 024) so the API's own page can show it at any time — it is the
+// one secret in the schema that is not hashed.
 type Api struct {
 	ID          int64       `json:"id"`
 	Name        string      `json:"name"`
 	Title       string      `json:"title"`
 	Description string      `json:"description"`
 	DatabaseID  *int64      `json:"databaseId,omitempty"`
-	HasApiKey   bool        `json:"hasApiKey,omitempty"`
-	SQL         string      `json:"sql,omitempty"` // only in single-api responses
+	ApiKey      string      `json:"apiKey,omitempty"` // only in single-api responses
+	SQL         string      `json:"sql,omitempty"`    // only in single-api responses
 	Params      []BindParam `json:"params,omitempty"`
 	CreatedAt   time.Time   `json:"createdAt"`
 	UpdatedAt   time.Time   `json:"updatedAt"`
@@ -54,12 +55,12 @@ func (s *Server) fetchApi(ctx context.Context, userID, id int64) (*Api, error) {
 	var stored qParamsJSON
 	err := s.db.QueryRow(ctx, `
 		SELECT id, name, title, description, sql, params, database_id,
-		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
+		       COALESCE(api_key, ''),
 		       created_at, updated_at, user_id
 		FROM apis WHERE id = $1 AND user_id = $2
 	`, id, userID).Scan(
 		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
-		&stored, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt, &a.UserID,
+		&stored, &a.DatabaseID, &a.ApiKey, &a.CreatedAt, &a.UpdatedAt, &a.UserID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -72,25 +73,25 @@ func (s *Server) fetchApi(ctx context.Context, userID, id int64) (*Api, error) {
 	return &a, nil
 }
 
-// fetchApiByKeyHash is the unscoped public lookup by API-key hash — the
-// public write API (/api/q/{name}) is authorized by its Bearer key, not a
-// session, so the key is the identity and the row is found by it regardless
-// of owner. It returns the owner's user_id so the caller can connect to the
-// api's database as that owner. Keys are 256-bit random, so a hash matches
-// at most one row in practice; an empty hash never matches (keys are never
-// stored empty, and the query refuses it anyway).
-func (s *Server) fetchApiByKeyHash(ctx context.Context, keyHash string) (*Api, error) {
+// fetchApiByKey is the unscoped public lookup by API key — the public write
+// API (/api/q/{name}) is authorized by its Bearer key, not a session, so the
+// key is the identity and the row is found by it regardless of owner. It
+// returns the owner's user_id so the caller can connect to the api's database
+// as that owner. Keys are 256-bit random, so one matches at most one row in
+// practice; an empty key never matches (a row without one is unreachable,
+// and the query refuses it anyway).
+func (s *Server) fetchApiByKey(ctx context.Context, key string) (*Api, error) {
 	var a Api
 	var stored qParamsJSON
 	err := s.db.QueryRow(ctx, `
 		SELECT id, name, title, description, sql, params, database_id,
-		       true AS has_api_key,
+		       COALESCE(api_key, ''),
 		       created_at, updated_at, user_id
-		FROM apis WHERE api_key_hash = $1 AND api_key_hash <> ''
+		FROM apis WHERE api_key = $1 AND api_key <> ''
 		ORDER BY id LIMIT 1
-	`, keyHash).Scan(
+	`, key).Scan(
 		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
-		&stored, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt, &a.UserID,
+		&stored, &a.DatabaseID, &a.ApiKey, &a.CreatedAt, &a.UpdatedAt, &a.UserID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -143,7 +144,7 @@ func (s *Server) routeApiDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listApis(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
 		SELECT id, name, title, description, database_id,
-		       (api_key_hash IS NOT NULL AND api_key_hash <> '') AS has_api_key,
+		       (api_key IS NOT NULL AND api_key <> '') AS has_api_key,
 		       created_at, updated_at
 		FROM apis WHERE user_id = $1 ORDER BY title
 	`, currentUser(r).ID)
@@ -169,8 +170,9 @@ func (s *Server) listApis(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"apis": list})
 }
 
-// createApi handles POST /api/apis. It returns the one-time plaintext API
-// key in the response.
+// createApi handles POST /api/apis. It mints the endpoint's API key and
+// returns it; the key is stored as issued, so the API's page can show it
+// again on any later visit.
 func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 	var a Api
 	if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
@@ -198,14 +200,12 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	h := apiKeyHash(key)
-
 	err = s.db.QueryRow(r.Context(), `
-		INSERT INTO apis (name, title, description, sql, params, database_id, api_key_hash, user_id)
+		INSERT INTO apis (name, title, description, sql, params, database_id, api_key, user_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING id, created_at, updated_at
 	`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params),
-		a.DatabaseID, h, uid,
+		a.DatabaseID, key, uid,
 	).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -215,7 +215,7 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	a.HasApiKey = true
+	a.ApiKey = key
 	writeJSON(w, http.StatusOK, map[string]any{"api": a, "created": true, "apiKey": key})
 }
 
@@ -312,8 +312,9 @@ func (s *Server) deleteApi(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// regenerateApiKey handles POST /api/apis/{id}/regenerate-key. It returns the
-// new one-time plaintext key.
+// regenerateApiKey handles POST /api/apis/{id}/regenerate-key. It replaces
+// the endpoint's key with a fresh one — the old key stops working the moment
+// this returns — and hands back the new one.
 func (s *Server) regenerateApiKey(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r.URL.Path, "/api/apis/")
 	if !ok {
@@ -330,9 +331,8 @@ func (s *Server) regenerateApiKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	h := apiKeyHash(key)
 	if _, err := s.db.Exec(r.Context(),
-		`UPDATE apis SET api_key_hash = $1 WHERE id = $2 AND user_id = $3`, h, id, uid,
+		`UPDATE apis SET api_key = $1 WHERE id = $2 AND user_id = $3`, key, id, uid,
 	); err != nil {
 		writeErr(w, err)
 		return
@@ -345,7 +345,7 @@ func (s *Server) regenerateApiKey(w http.ResponseWriter, r *http.Request) {
 // servePublicApi handles POST /api/q/{name} — the API-key-protected write
 // endpoint consumed by external apps. Auth is the Bearer API key in the
 // Authorization header, and it comes first: the api is looked up by the
-// key's hash, and only then is the name checked against it. So without a
+// key, and only then is the name checked against it. So without a
 // valid key every name answers the same 401 — nobody can enumerate which
 // endpoints exist — and a valid key learns nothing beyond its own api.
 func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
@@ -360,7 +360,7 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"missing API key"}`, http.StatusUnauthorized)
 		return
 	}
-	a, err := s.fetchApiByKeyHash(r.Context(), apiKeyHash(key))
+	a, err := s.fetchApiByKey(r.Context(), key)
 	if errors.Is(err, errNotFound) {
 		http.Error(w, `{"error":"invalid API key"}`, http.StatusUnauthorized)
 		return

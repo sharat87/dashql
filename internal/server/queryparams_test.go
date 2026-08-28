@@ -94,13 +94,19 @@ func TestBindParamsOmitsMissing(t *testing.T) {
 	}
 }
 
-func TestApiKeyHashRoundTrip(t *testing.T) {
-	key := "abcdefghijk"
-	if !hashEqual(apiKeyHash(key), apiKeyHash(key)) {
-		t.Error("same key should hash to same value")
-	}
-	if hashEqual(apiKeyHash("a"), apiKeyHash("b")) {
-		t.Error("different keys should not collide")
+// Keys are stored as issued, so the only property left to hold is that
+// newApiKey never repeats itself.
+func TestNewApiKeyIsUnique(t *testing.T) {
+	seen := map[string]bool{}
+	for range 100 {
+		k, err := newApiKey()
+		if err != nil {
+			t.Fatalf("newApiKey: %v", err)
+		}
+		if k == "" || seen[k] {
+			t.Fatalf("key %q repeated or empty", k)
+		}
+		seen[k] = true
 	}
 }
 

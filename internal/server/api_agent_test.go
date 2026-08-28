@@ -146,7 +146,7 @@ func TestApiAgent(t *testing.T) {
 	// Edit mode: the row is real, so every change is persisted as it happens.
 	var id int64
 	if err := s.db.QueryRow(ctx, `
-		INSERT INTO apis (name, title, description, sql, params, database_id, api_key_hash, user_id)
+		INSERT INTO apis (name, title, description, sql, params, database_id, api_key, user_id)
 		VALUES ('log-it', 'Log it', '', $1, '[]'::jsonb, $2, 'h', $3) RETURNING id
 	`, before, dbID, uid).Scan(&id); err != nil {
 		t.Fatal(err)

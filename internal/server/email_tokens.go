@@ -34,7 +34,8 @@ var emailTokenTTL = map[string]time.Duration{
 // all look the same to the caller, and to the client.
 var errBadToken = errors.New("this link is invalid or has expired")
 
-// emailTokenHash is the stored form of a token: sha256 hex, like apiKeyHash.
+// emailTokenHash is the stored form of a token: sha256 hex, like
+// sessionTokenHash.
 // A leaked email_tokens row is then useless without the emailed plaintext.
 func emailTokenHash(token string) string {
 	h := sha256.Sum256([]byte(token))

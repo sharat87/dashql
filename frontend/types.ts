@@ -55,10 +55,9 @@ export interface Dashboard {
 }
 
 // An API is a write endpoint (INSERT/UPDATE/DELETE) exposed publicly at
-// POST /api/q/{name}. `name` is the public endpoint slug; `hasApiKey` reports
-// whether an API key exists (it is never returned in full). `sql` and `params`
-// are present only in single-fetch (GET /api/apis/:id) responses; list items
-// omit them.
+// POST /api/q/{name}. `name` is the public endpoint slug. `apiKey`, `sql` and
+// `params` are present only in single-fetch (GET /api/apis/:id) responses;
+// list items carry `hasApiKey` instead, which only says whether one exists.
 export interface Api {
 	id: number
 	name: string
@@ -66,6 +65,7 @@ export interface Api {
 	description: string
 	databaseId?: number
 	hasApiKey?: boolean
+	apiKey?: string
 	sql?: string
 	params?: Param[]
 	createdAt: string

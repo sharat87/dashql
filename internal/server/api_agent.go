@@ -127,10 +127,9 @@ func apiAgentTools() []chatTool {
 // apiTarget adapts an api row to the agent loop.
 //
 // In edit mode every change is persisted as it happens, like a dashboard. In
-// create mode (a.ID == 0) nothing is persisted: creating an API mints its
-// one-time plaintext key, which is shown to the user exactly once, so the row
-// must be created by the user's own "Create API" submit — never as a side
-// effect of a tool call. The agent still builds the whole form and the client
+// create mode (a.ID == 0) nothing is persisted: creating an API mints a live
+// key for a public endpoint, so the row must be created by the user's own
+// "Create API" submit — never as a side effect of a tool call. The agent still builds the whole form and the client
 // commits it on save.
 type apiTarget struct {
 	s      *Server
@@ -197,8 +196,7 @@ func (t *apiTarget) ephemeral(ctx context.Context) string {
 	b.WriteString("\n\n# CURRENT API\n")
 	if t.a.ID == 0 {
 		b.WriteString("This API does not exist yet — the user creates it themselves when they submit the form ")
-		b.WriteString("(that is when its API key is minted and shown to them once). Your edits are held in the ")
-		b.WriteString("form until then.\n")
+		b.WriteString("(that is when its API key is minted). Your edits are held in the form until then.\n")
 	} else {
 		b.WriteString("The current saved state of the API. Effects of any tool calls earlier in this turn are already applied and persisted.\n")
 	}
@@ -332,7 +330,7 @@ func (t *apiTarget) runApproved(ctx context.Context, call ChatToolCall) string {
 }
 
 // persist saves the api row. In create mode there is no row and none is made:
-// the user's own submit creates it (and reveals its one-time key), so a tool
+// the user's own submit creates it (and mints its key), so a tool
 // call is deliberately not a creation path.
 //
 // `name` is absent on purpose: a saved row always has one, and set_url_path
