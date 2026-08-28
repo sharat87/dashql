@@ -603,59 +603,20 @@ func countReplacements(old, src string) (count int, idx int) {
 // success, or the specific error (a bad match, or the combined verification
 // failure) on failure. The callers guarantee every element is a replace_in_sql.
 func (s *Server) executeReplaceBatch(ctx context.Context, userID int64, dash *Dashboard, calls []ChatToolCall) ([]string, bool) {
-	results := make([]string, len(calls))
-
 	dbID := int64(0)
 	if dash.DatabaseID != nil {
 		dbID = *dash.DatabaseID
 	}
 	if dbID <= 0 {
-		for i := range results {
-			results[i] = "error: no database selected, can't verify SQL"
-		}
-		return results, false
+		return sameResult(len(calls), "error: no database selected, can't verify SQL"), false
 	}
 
-	// Phase 1: apply each replacement to a working copy, in order. A
-	// replacement may target text an earlier one in the batch introduced, so
-	// each match is found against the evolving copy — never against dash.SQL
-	// and never touching the dashboard until the whole batch verifies.
-	workSQL := dash.SQL
-	for i, call := range calls {
-		var args map[string]any
-		if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
-			results[i] = "error: invalid arguments"
-			for j := i + 1; j < len(results); j++ {
-				results[j] = "error: not applied (an earlier replace_in_sql failed)"
-			}
-			return results, false
-		}
-		old, ok1 := args["old"].(string)
-		new, ok2 := args["new"].(string)
-		if !ok1 || !ok2 {
-			results[i] = "error: missing old/new"
-			for j := i + 1; j < len(results); j++ {
-				results[j] = "error: not applied (an earlier replace_in_sql failed)"
-			}
-			return results, false
-		}
-		count, idx := countReplacements(old, workSQL)
-		switch count {
-		case 0:
-			results[i] = "error: old not found"
-			for j := i + 1; j < len(results); j++ {
-				results[j] = "error: not applied (an earlier replace_in_sql failed)"
-			}
-			return results, false
-		case 1:
-			workSQL = workSQL[:idx] + new + workSQL[idx+len(old):]
-		default:
-			results[i] = "error: old appears more than once"
-			for j := i + 1; j < len(results); j++ {
-				results[j] = "error: not applied (an earlier replace_in_sql failed)"
-			}
-			return results, false
-		}
+	// Phase 1: apply every replacement to a working copy (see
+	// applyReplacements) — the dashboard is untouched until the whole batch
+	// verifies.
+	workSQL, failures, ok := applyReplacements(dash.SQL, calls)
+	if !ok {
+		return failures, false
 	}
 
 	// Phase 2: verify the combined SQL once against the database. On failure
@@ -663,18 +624,12 @@ func (s *Server) executeReplaceBatch(ctx context.Context, userID int64, dash *Da
 	// model knows the batch as a whole didn't land.
 	newParams, msg := s.verifyFormSQL(ctx, userID, dbID, workSQL)
 	if msg != "" {
-		for i := range results {
-			results[i] = "error: verification failed: " + msg
-		}
-		return results, false
+		return sameResult(len(calls), "error: verification failed: "+msg), false
 	}
 
 	dash.SQL = workSQL
 	dash.Params = newParams
-	for i := range results {
-		results[i] = "ok"
-	}
-	return results, true
+	return sameResult(len(calls), "ok"), true
 }
 
 // executeTool applies a single assistant tool call to the dashboard row the

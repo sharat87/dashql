@@ -97,6 +97,10 @@ owner has built software this way for 20+ years; follow it, don't fight it.
     `POST /api/scripts/test` `{code}` (synchronous, unsaved code),
     `POST /api/scripts/agent/chat` (coding agent; same protocol as
     `/api/agent/chat`), `GET|PUT /api/scripts/{id}/chat`.
+  - APIs: `GET|POST /api/apis`, `GET|PUT|DELETE /api/apis/{id}`,
+    `POST /api/apis/{id}/regenerate-key`,
+    `POST /api/apis/agent/chat` (same protocol as `/api/agent/chat`),
+    `GET|PUT /api/apis/{id}/chat`.
 
 ## Scripts (scheduled JavaScript)
 
@@ -120,10 +124,18 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   `nextRuns` (next 3 fire times), which the UI shows in local time.
 - Only the last 20 runs per script are kept.
 - The agent loop (`internal/server/agent_loop.go`) is generic over an
-  `agentTarget`; dashboards and scripts each implement it (prompt, tools,
-  how a tool applies, what "verify" means). The consent-gated tool
+  `agentTarget`; dashboards, scripts and APIs each implement it (prompt,
+  tools, how a tool applies, what "verify" means). The consent-gated tool
   (`execute_sql` / `run_script`) never runs without an approval on a resume
   request. Client side, `lib/useAgentChat.ts` owns the turn/approval state.
+- The API agent (`internal/server/api_agent.go`) is the dashboard agent
+  pointed at a write statement: an edit is verified by preparing it (the
+  same Parse that create/update use — it writes nothing), and the only tool
+  that executes anything is the read-only `execute_sql`, so the endpoint's
+  own INSERT/UPDATE/DELETE is never run to "try it". It is also the one
+  agent that never creates its row: creating an API mints the one-time key
+  the user must see, so in create mode it fills the form in and the user's
+  own submit creates the endpoint.
 
 ## Environment
 

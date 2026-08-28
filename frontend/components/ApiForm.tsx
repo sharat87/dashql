@@ -1,15 +1,26 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type { Api, Database, Param, SchemaTable } from "../types"
+import type { Api, ChatMessage, Database, Param, SchemaTable } from "../types"
+import { AgentChat } from "./AgentChat"
 import {
+	type ApiAgentForm,
+	apiAgentChat,
 	createApi,
 	getApi,
+	getApiChat,
 	getSchema,
 	listDatabases,
+	saveApiChat,
 	updateApi,
 } from "./lib/api"
 import { autoResize } from "./lib/autoResize"
 import { paramsFromSQL } from "./lib/params"
 import { submitSqlForm } from "./lib/sqlShortcut"
+import { pendingFromTranscript, useAgentChat } from "./lib/useAgentChat"
+import { Tabs } from "./Tabs"
+
+function apiApprovalKey(id: number): string {
+	return `dashql:api-approval:${id}`
+}
 
 const namePattern = /^[a-z0-9][a-z0-9_-]*$/
 
@@ -45,6 +56,33 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 	const [schemaError, setSchemaError] = useState("")
 
 	const nameValid = namePattern.test(name)
+
+	const [rightTab, setRightTab] = useState<"agent" | "schema">("agent")
+
+	// The agent edits the same form. In edit mode it writes straight to the
+	// row (like the dashboard and script agents); in create mode it can't —
+	// creating an API mints its one-time key — so it only fills the form in
+	// and the user's own submit creates the endpoint.
+	const chat = useAgentChat<ApiAgentForm>({
+		initialId: mode === "edit" && editId ? Number(editId) : 0,
+		run: (messages, apiId, approvals) =>
+			apiAgentChat({
+				messages,
+				form: { name, title, description, sql, params, databaseId },
+				apiId,
+				approvals,
+			}).then((res) => ({ ...res, targetId: res.apiId })),
+		save: (id, messages) => saveApiChat(id, messages),
+		onForm: (f) => {
+			setTitle(f.title)
+			setDescription(f.description)
+			setSql(f.sql)
+			setParams(f.params ?? [])
+		},
+		// Never fires: the agent never creates the API (see above).
+		onCreated: () => {},
+		approvalKey: apiApprovalKey,
+	})
 
 	// The first focusable input once the form is ready (not while loading) —
 	// Name on create, Title on edit.
@@ -86,12 +124,12 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 		}
 	}, [])
 
-	// Load the existing API when editing.
+	// Load the existing API — and its agent transcript — when editing.
 	useEffect(() => {
 		if (mode !== "edit" || !editId) return
 		let cancelled = false
-		getApi(editId)
-			.then((a: Api) => {
+		Promise.all([getApi(editId), getApiChat(editId)])
+			.then(([a, msgs]: [Api, ChatMessage[]]) => {
 				if (cancelled) return
 				setName(a.name)
 				setTitle(a.title)
@@ -99,6 +137,18 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 				setSql(a.sql ?? "")
 				setParams(a.params ?? [])
 				setDatabaseId(a.databaseId ?? "")
+				chat.load(
+					msgs,
+					pendingFromTranscript(msgs, "execute_sql", (args, toolCallId) => {
+						let sql = ""
+						try {
+							sql = (JSON.parse(args) as { sql?: string }).sql ?? ""
+						} catch {
+							sql = ""
+						}
+						return { toolCallId, sql }
+					}),
+				)
 				setLoading(false)
 			})
 			.catch((err: unknown) => {
@@ -171,6 +221,13 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 			if (mode === "create") {
 				const res = await createApi(spec)
 				setCreatedId(res.api.id)
+				if (chat.messages.length > 0) {
+					try {
+						await saveApiChat(res.api.id, chat.messages)
+					} catch (err) {
+						console.error("Failed to save agent chat", err)
+					}
+				}
 				if (res.apiKey) {
 					// Show the one-time key before navigating, so the user can
 					// copy it while it's still on screen (it is never shown again).
@@ -436,58 +493,105 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 
 				<div class="query-form-divider" aria-hidden="true" />
 
-				{/* Right: schema of the selected database. */}
-				<div class="query-form-pane">
-					<div class="container py-4">
-						<h2 class="h5 mb-3">Schema</h2>
-						{!databaseId && (
-							<div class="text-body-secondary small">
-								Choose a database to see its schema here.
-							</div>
-						)}
-						{databaseId && schemaLoading && (
-							<div class="d-flex align-items-center gap-2 text-body-secondary small">
-								<div
-									class="spinner-border spinner-border-sm text-primary"
-									role="status"
-								/>
-								Loading schema…
-							</div>
-						)}
-						{databaseId && !schemaLoading && schemaError && (
-							<div class="text-danger small">{schemaError}</div>
-						)}
-						{databaseId &&
-							!schemaLoading &&
-							!schemaError &&
-							schema &&
-							schema.length === 0 && (
-								<div class="text-body-secondary small">No tables found.</div>
-							)}
-						{databaseId &&
-							!schemaLoading &&
-							!schemaError &&
-							schema &&
-							schema.length > 0 && (
-								<div class="vstack gap-4">
-									{schema.map((t) => (
-										<div key={`${t.schema}.${t.name}`}>
-											<div class="small fw-bold text-body-secondary mb-1">
-												{t.schema}.{t.name}
-											</div>
-											<pre
-												class="p-3 bg-body-secondary rounded mb-0 overflow-auto"
-												style={{ fontSize: ".8rem" }}
-											>
-												{t.ddl}
-											</pre>
-										</div>
-									))}
-								</div>
-							)}
-					</div>
+				{/* Right: the agent, and the selected database's schema. */}
+				<div class="query-form-pane d-flex flex-column">
+					<Tabs
+						label="API tabs"
+						activeKey={rightTab}
+						onTabChange={(k) => setRightTab(k as "agent" | "schema")}
+						tabs={[
+							{
+								key: "agent",
+								label: "Agent",
+								bodyClass: "d-flex flex-column",
+								children: (
+									<AgentChat
+										messages={chat.messages}
+										sending={chat.sending}
+										error={chat.error}
+										onSend={chat.send}
+										pendingApproval={chat.pendingApproval}
+										onSubmitApprovals={chat.submitApprovals}
+										onDenyAll={chat.denyAll}
+										intro={
+											mode === "create"
+												? "Tell me what this endpoint should record. I write the INSERT/UPDATE/DELETE and its $parameters and keep the title and description right — pick a database first. Nothing is created until you submit the form (that's when your API key is shown)."
+												: "Tell me what this endpoint should record. I write the INSERT/UPDATE/DELETE and its $parameters, keep the title and description right, and can read the data (with your approval) to check what I'm writing against."
+										}
+										placeholder="What should this endpoint do?"
+									/>
+								),
+							},
+							{
+								key: "schema",
+								label: "Schema",
+								bodyClass: "container py-4",
+								children: (
+									<SchemaPane
+										hasDatabase={databaseId !== ""}
+										loading={schemaLoading}
+										error={schemaError}
+										schema={schema}
+									/>
+								),
+							},
+						]}
+					/>
 				</div>
 			</div>
+		</div>
+	)
+}
+
+// The schema of the selected database, for reference while writing the SQL.
+function SchemaPane({
+	hasDatabase,
+	loading,
+	error,
+	schema,
+}: {
+	hasDatabase: boolean
+	loading: boolean
+	error: string
+	schema: SchemaTable[] | null
+}) {
+	if (!hasDatabase) {
+		return (
+			<div class="text-body-secondary small">
+				Choose a database to see its schema here.
+			</div>
+		)
+	}
+	if (loading) {
+		return (
+			<div class="d-flex align-items-center gap-2 text-body-secondary small">
+				<div
+					class="spinner-border spinner-border-sm text-primary"
+					role="status"
+				/>
+				Loading schema…
+			</div>
+		)
+	}
+	if (error) return <div class="text-danger small">{error}</div>
+	if (!schema || schema.length === 0) {
+		return <div class="text-body-secondary small">No tables found.</div>
+	}
+	return (
+		<div class="vstack gap-4">
+			{schema.map((t) => (
+				<div key={`${t.schema}.${t.name}`}>
+					<div class="small fw-bold text-body-secondary mb-1">
+						{t.schema}.{t.name}
+					</div>
+					<pre
+						class="p-3 bg-body-secondary rounded mb-0 overflow-auto"
+						style={{ fontSize: ".8rem" }}
+					>
+						{t.ddl}
+					</pre>
+				</div>
+			))}
 		</div>
 	)
 }

@@ -338,46 +338,15 @@ func (t *scriptTarget) execute(ctx context.Context, call ChatToolCall) (string, 
 // executeBatch applies consecutive replace_in_code calls to a working copy in
 // order, then syntax-checks the result once. All-or-nothing.
 func (t *scriptTarget) executeBatch(ctx context.Context, calls []ChatToolCall) ([]string, bool) {
-	results := make([]string, len(calls))
-	fail := func(i int, msg string) ([]string, bool) {
-		results[i] = msg
-		for j := i + 1; j < len(results); j++ {
-			results[j] = "error: not applied (an earlier replace_in_code failed)"
-		}
-		return results, false
-	}
-	work := t.sc.Code
-	for i, call := range calls {
-		var args map[string]any
-		if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
-			return fail(i, "error: invalid arguments")
-		}
-		old, ok1 := args["old"].(string)
-		new, ok2 := args["new"].(string)
-		if !ok1 || !ok2 {
-			return fail(i, "error: missing old/new")
-		}
-		count, idx := countReplacements(old, work)
-		switch count {
-		case 0:
-			return fail(i, "error: old not found")
-		case 1:
-			work = work[:idx] + new + work[idx+len(old):]
-		default:
-			return fail(i, "error: old appears more than once")
-		}
+	work, failures, ok := applyReplacements(t.sc.Code, calls)
+	if !ok {
+		return failures, false
 	}
 	if err := jsrun.Check(work); err != nil {
-		for i := range results {
-			results[i] = "error: " + err.Error()
-		}
-		return results, false
+		return sameResult(len(calls), "error: "+err.Error()), false
 	}
 	t.sc.Code = work
-	for i := range results {
-		results[i] = "ok"
-	}
-	return results, true
+	return sameResult(len(calls), "ok"), true
 }
 
 // databaseSchema renders the DDL of one of the owner's databases, looked up by

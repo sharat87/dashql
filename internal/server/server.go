@@ -140,6 +140,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/apis":
 		s.routeApis(w, r)
 
+	case r.URL.Path == "/api/apis/agent/chat":
+		// The API editor's agent. Routed before /api/apis/{id} so "agent"
+		// isn't parsed as an id.
+		s.apiAgentChat(w, r)
+
 	case strings.HasPrefix(r.URL.Path, "/api/apis/"):
 		s.routeApiDetail(w, r)
 

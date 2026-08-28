@@ -389,6 +389,70 @@ export async function regenerateApiKey(id: number | string): Promise<string> {
 	return d.apiKey
 }
 
+// The API agent's view of the form; mirrors internal/server apiAgentForm.
+// `name` and `databaseId` are the user's alone — the agent never changes
+// them — but they travel with the form so the server can build the endpoint's
+// context and verify SQL against the right database.
+export interface ApiAgentForm {
+	name: string
+	title: string
+	description: string
+	sql: string
+	params: Param[]
+	databaseId: number | ""
+}
+
+// One turn of the API agent (same protocol as agentChat: the server owns the
+// tool loop and may pause for approval of an execute_sql). Unlike dashboards
+// and scripts the agent never creates the row: creating an API mints its
+// one-time key, which only the user's own submit may do, so in create mode
+// `apiId` stays 0 and the edits live in the returned form until then.
+export interface ApiAgentChatResult {
+	messages: ChatMessage[]
+	form: ApiAgentForm
+	apiId: number
+	stopped: boolean
+	awaitingApproval?: boolean
+	pendingQueries?: AgentPendingQuery[]
+}
+
+export function apiAgentChat(body: {
+	messages: ChatMessage[]
+	form: ApiAgentForm
+	apiId: number
+	approvals?: AgentApproval[]
+}): Promise<ApiAgentChatResult> {
+	return request<ApiAgentChatResult>("/api/apis/agent/chat", {
+		method: "POST",
+		body: {
+			messages: body.messages,
+			form: {
+				...body.form,
+				databaseId: body.form.databaseId === "" ? 0 : body.form.databaseId,
+			},
+			apiId: body.apiId,
+			approvals: body.approvals,
+		},
+	})
+}
+
+// getApiChat loads an API's saved Agent chat transcript.
+export async function getApiChat(id: number | string): Promise<ChatMessage[]> {
+	const d = await request<{ messages: ChatMessage[] }>(`/api/apis/${id}/chat`)
+	return d.messages
+}
+
+// saveApiChat persists an API's Agent chat transcript.
+export async function saveApiChat(
+	id: number | string,
+	messages: ChatMessage[],
+): Promise<void> {
+	await request<{ ok: true }>(`/api/apis/${id}/chat`, {
+		method: "PUT",
+		body: { messages },
+	})
+}
+
 // --- databases -------------------------------------------------------------
 
 // The payload for creating/updating a configured database. `password` is

@@ -7,8 +7,8 @@ import (
 	"net/http"
 )
 
-// agentTarget is the thing an agent chat edits — a dashboard or a script.
-// The loop in runAgentLoop is the same for both: snapshot the target into the
+// agentTarget is the thing an agent chat edits — a dashboard, a script or an
+// API. The loop in runAgentLoop is the same for all three: snapshot the target into the
 // transcript, call the LLM, execute its tool calls against the target,
 // persist after each change, pause on the one tool that needs the user's
 // consent. Everything target-specific (prompt, tools, how a tool applies,
@@ -33,7 +33,8 @@ type agentTarget interface {
 	runApproved(ctx context.Context, call ChatToolCall) string
 	// persist saves the target (creating it on first change when id() == 0).
 	persist(ctx context.Context) error
-	// idKey is the response field carrying id() ("dashboardId"/"scriptId").
+	// idKey is the response field carrying id() ("dashboardId"/"scriptId"/
+	// "apiId").
 	idKey() string
 	id() int64
 	form() any
@@ -213,4 +214,55 @@ func (s *Server) runAgentLoop(w http.ResponseWriter, r *http.Request, apiKey str
 		t.idKey():  t.id(),
 		"stopped":  stopped,
 	})
+}
+
+// applyReplacements applies a run of consecutive replace-tool calls (each an
+// exact-once `old` → `new`) to src, in order, and returns the resulting text.
+// Every match is found against the evolving copy — never against the original
+// — so a replacement may target text an earlier one in the batch introduced,
+// and the target is left untouched until the caller verifies the combined
+// result. On the first failure it returns per-call result strings (the
+// specific error, then "not applied" for the rest) and ok=false; on success
+// results is nil.
+func applyReplacements(src string, calls []ChatToolCall) (string, []string, bool) {
+	fail := func(i int, msg string) (string, []string, bool) {
+		results := make([]string, len(calls))
+		results[i] = msg
+		for j := i + 1; j < len(results); j++ {
+			results[j] = "error: not applied (an earlier replacement failed)"
+		}
+		return src, results, false
+	}
+	work := src
+	for i, call := range calls {
+		var args map[string]any
+		if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
+			return fail(i, "error: invalid arguments")
+		}
+		old, ok1 := args["old"].(string)
+		replacement, ok2 := args["new"].(string)
+		if !ok1 || !ok2 {
+			return fail(i, "error: missing old/new")
+		}
+		count, idx := countReplacements(old, work)
+		switch count {
+		case 0:
+			return fail(i, "error: old not found")
+		case 1:
+			work = work[:idx] + replacement + work[idx+len(old):]
+		default:
+			return fail(i, "error: old appears more than once")
+		}
+	}
+	return work, nil, true
+}
+
+// sameResult fills a result string for every call in a batch (the batch is
+// all-or-nothing, so each call reports the same outcome).
+func sameResult(n int, msg string) []string {
+	results := make([]string, n)
+	for i := range results {
+		results[i] = msg
+	}
+	return results
 }
