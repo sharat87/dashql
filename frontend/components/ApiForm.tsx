@@ -56,6 +56,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 	const [schemaError, setSchemaError] = useState("")
 
 	const nameValid = namePattern.test(name)
+	const origin = window.location.origin
 
 	const [rightTab, setRightTab] = useState<"agent" | "schema">("agent")
 
@@ -200,8 +201,10 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 		e.preventDefault()
 		setError("")
 
-		if (mode === "create" && !nameValid) {
-			setError("Name must match ^[a-z0-9][a-z0-9_-]*$ (lowercase, no spaces)")
+		if (!nameValid) {
+			setError(
+				"The URL's last segment must match ^[a-z0-9][a-z0-9_-]*$ (lowercase, no spaces)",
+			)
 			return
 		}
 		if (databaseId === "") {
@@ -321,27 +324,31 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 
 							<div>
 								<label class="form-label" for="api-name">
-									Name
+									URL
 								</label>
-								<input
-									id="api-name"
-									type="text"
-									ref={mode === "create" ? firstFieldRef : undefined}
-									class={`form-control${!nameValid && name ? " is-invalid" : ""}`}
-									value={name}
-									readonly={mode === "edit"}
-									disabled={mode === "edit"}
-									placeholder={
-										mode === "edit" ? undefined : "e.g. daily_errors"
-									}
-									onInput={(e) =>
-										setName((e.target as HTMLInputElement).value.toLowerCase())
-									}
-								/>
+								<div class="input-group">
+									<span class="input-group-text font-monospace">
+										<span class="text-truncate">{origin}</span>/api/q/
+									</span>
+									<input
+										id="api-name"
+										type="text"
+										ref={mode === "create" ? firstFieldRef : undefined}
+										class={`form-control font-monospace${!nameValid && name ? " is-invalid" : ""}`}
+										value={name}
+										placeholder="e.g. report_error"
+										onInput={(e) =>
+											setName(
+												(e.target as HTMLInputElement).value.toLowerCase(),
+											)
+										}
+									/>
+								</div>
 								<div class="form-text">
-									{mode === "create"
-										? "Lowercase letters, digits, - and _ . Becomes the public API endpoint. Must match ^[a-z0-9][a-z0-9_-]*$"
-										: "The public API endpoint slug. Not editable."}
+									Where callers POST to. Lowercase letters, digits, - and _ ;
+									must match ^[a-z0-9][a-z0-9_-]*$
+									{mode === "edit" &&
+										" . Changing it moves the endpoint — anything still calling the old URL gets a 404."}
 								</div>
 							</div>
 

@@ -235,7 +235,8 @@ func (s *Server) getApi(w http.ResponseWriter, r *http.Request) {
 }
 
 // updateApi handles PUT /api/apis/{id}. The `name` (public endpoint slug) is
-// NOT editable and the API key is unchanged on edit.
+// editable — renaming moves the endpoint's URL, which is the owner's call to
+// make and their callers to follow. The API key is unchanged on edit.
 func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r.URL.Path, "/api/apis/")
 	if !ok {
@@ -253,12 +254,12 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	// The template/schema edits; the name and API key are unchanged.
-	in.Name = a.Name
+	// The name, template and schema all edit; the API key is unchanged.
 	if err := validateApiSpec(&in); err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
+	a.Name = in.Name
 	a.Title = in.Title
 	a.Description = in.Description
 	a.SQL = in.SQL
@@ -276,12 +277,16 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 
 	err = s.db.QueryRow(r.Context(), `
 		UPDATE apis
-		SET title = $1, description = $2, sql = $3, params = $4, database_id = $5
-		WHERE id = $6 AND user_id = $7
+		SET name = $1, title = $2, description = $3, sql = $4, params = $5, database_id = $6
+		WHERE id = $7 AND user_id = $8
 		RETURNING created_at, updated_at
-	`, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, a.ID, uid,
+	`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, a.ID, uid,
 	).Scan(&a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
+		if isUniqueViolation(err) {
+			http.Error(w, `{"error":"an api with this name already exists"}`, http.StatusConflict)
+			return
+		}
 		writeErr(w, err)
 		return
 	}

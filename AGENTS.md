@@ -58,7 +58,8 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   the client shows only a "check your inbox" page. Accounts that existed
   before migration 020 are grandfathered as verified. In `-tags dev` builds
   `dev@dashql.local` is created already-verified (no mail can reach a
-  `.local` address) — see `allowlist_dev.go`.
+  `.local` address) — see `allowlist_dev.go`. Its password on this machine is
+  `devdevdev`; log in with it to drive the local instance in a browser.
 - Forgot-password: `/forgot` emails a one-shot link to `/reset?token=`.
   Consuming it sets the password, marks the email verified, and deletes
   every other session for that user.

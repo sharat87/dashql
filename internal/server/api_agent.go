@@ -18,8 +18,9 @@ import (
 // same Parse that createApi/updateApi use), which touches no rows.
 
 // apiAgentForm is the API form as sent by the client and returned by the
-// agent chat endpoint. Name is create-only and never editable — it is echoed
-// back untouched so the client's form state stays whole.
+// agent chat endpoint. Name (the public URL slug) is the user's to choose —
+// there is no tool that sets it, so it is echoed back untouched and the
+// client's form state stays whole.
 type apiAgentForm struct {
 	Name        string      `json:"name"`
 	Title       string      `json:"title"`
@@ -54,7 +55,7 @@ func apiSystemPrompt() string {
 	b.WriteString("editing the SQL is the only way to change them.\n")
 	b.WriteString("- Write standard Postgres. RETURNING is pointless here: the endpoint answers with the number ")
 	b.WriteString("of rows affected, nothing else.\n")
-	b.WriteString("- You cannot change the endpoint's name or its database — only the user picks those. ")
+	b.WriteString("- You cannot change the endpoint's URL slug or its database — only the user picks those. ")
 	b.WriteString("Never invent tables or columns that aren't in the schema.\n")
 	b.WriteString("- Keep the title and description accurate for what the SQL does: a short descriptive title, ")
 	b.WriteString("and a description saying what the endpoint records and what its fields mean. When you write ")
