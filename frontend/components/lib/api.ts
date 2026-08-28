@@ -390,9 +390,10 @@ export async function regenerateApiKey(id: number | string): Promise<string> {
 }
 
 // The API agent's view of the form; mirrors internal/server apiAgentForm.
-// `name` and `databaseId` are the user's alone — the agent never changes
-// them — but they travel with the form so the server can build the endpoint's
-// context and verify SQL against the right database.
+// `databaseId` is the user's alone — the agent never changes it — and `name`
+// (the URL path) the agent may only fill in while it is empty. Both travel
+// with the form so the server can build the endpoint's context and verify SQL
+// against the right database.
 export interface ApiAgentForm {
 	name: string
 	title: string

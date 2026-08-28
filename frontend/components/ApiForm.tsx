@@ -75,6 +75,9 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 			}).then((res) => ({ ...res, targetId: res.apiId })),
 		save: (id, messages) => saveApiChat(id, messages),
 		onForm: (f) => {
+			// The agent only ever fills an empty URL path (a brand-new API),
+			// never moves one that already has an address.
+			setName(f.name)
 			setTitle(f.title)
 			setDescription(f.description)
 			setSql(f.sql)
@@ -522,7 +525,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 										onDenyAll={chat.denyAll}
 										intro={
 											mode === "create"
-												? "Tell me what this endpoint should record. I write the INSERT/UPDATE/DELETE and its $parameters and keep the title and description right — pick a database first. Nothing is created until you submit the form (that's when your API key is shown)."
+												? "Tell me what this endpoint should record. I write the INSERT/UPDATE/DELETE and its $parameters, suggest a URL path while it's still blank, and keep the title and description right — pick a database first. Nothing is created until you submit the form (that's when your API key is shown)."
 												: "Tell me what this endpoint should record. I write the INSERT/UPDATE/DELETE and its $parameters, keep the title and description right, and can read the data (with your approval) to check what I'm writing against."
 										}
 										placeholder="What should this endpoint do?"

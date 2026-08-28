@@ -57,6 +57,37 @@ func TestApiTargetExecuteNoDB(t *testing.T) {
 	}
 }
 
+// TestApiTargetSetUrlPath covers the one field the agent may fill but never
+// change: it can name a brand-new endpoint, and it can never move a live one.
+func TestApiTargetSetUrlPath(t *testing.T) {
+	ctx := context.Background()
+
+	// Named already (every saved row is): refused, address untouched.
+	named := &Api{Name: "log_error"}
+	tg := &apiTarget{a: named}
+	if r, ch := tg.execute(ctx, apiCall("1", "set_url_path", map[string]any{"path": "other"})); ch ||
+		!strings.Contains(r, "only the user changes it") || named.Name != "log_error" {
+		t.Fatalf("rename should be refused: %q %v %q", r, ch, named.Name)
+	}
+
+	// Empty (a create-mode form the user hasn't named): filled, normalized.
+	blank := &Api{}
+	tg = &apiTarget{a: blank}
+	if r, ch := tg.execute(ctx, apiCall("2", "set_url_path", map[string]any{"path": " Report_Error "})); r != "ok" || !ch || blank.Name != "report_error" {
+		t.Fatalf("set_url_path: %q %v %q", r, ch, blank.Name)
+	}
+
+	// A slug that isn't a legal path is refused, so the agent can't propose
+	// something the form would reject at submit.
+	for _, bad := range []string{"", "  ", "_leading", "has space", "UPPER!"} {
+		blank = &Api{}
+		tg = &apiTarget{a: blank}
+		if r, ch := tg.execute(ctx, apiCall("3", "set_url_path", map[string]any{"path": bad})); ch || !strings.Contains(r, "must match") || blank.Name != "" {
+			t.Fatalf("path %q should be refused: %q %v %q", bad, r, ch, blank.Name)
+		}
+	}
+}
+
 // TestApiAgent exercises the DB side: verified SQL edits with re-inferred
 // params, the atomic replace batch, persistence in edit mode, the deliberate
 // no-op persist in create mode, the chat storage under api_id, and the
