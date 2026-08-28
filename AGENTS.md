@@ -29,7 +29,7 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 
 ## Auth
 
-- In-house: email + password (bcrypt, minimum 8 characters — the one rule,
+- In-house: email + password (bcrypt, minimum 4 characters — the one rule,
   in `hashPassword`), session cookie renewed per request. The `sessions`
   row stores only the sha256 of the cookie token (`token_hash`, like
   `email_tokens`) — the plaintext exists nowhere but the browser. API keys

@@ -156,10 +156,10 @@ func TestLoginRateLimited(t *testing.T) {
 }
 
 func TestHashPasswordMinimumLength(t *testing.T) {
-	if _, err := hashPassword("short"); err == nil || !strings.Contains(err.Error(), "at least") {
+	if _, err := hashPassword("abc"); err == nil || !strings.Contains(err.Error(), "at least") {
 		t.Errorf("short password: err = %v, want a minimum-length error", err)
 	}
-	if _, err := hashPassword("long enough"); err != nil {
+	if _, err := hashPassword("abcd"); err != nil {
 		t.Errorf("valid password: unexpected error %v", err)
 	}
 }

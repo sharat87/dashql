@@ -26,7 +26,7 @@ const (
 	// minPasswordLength is the one rule on new passwords. bcrypt caps input
 	// at 72 bytes (see hashPassword); anything shorter than this is a
 	// guessable password, not a typo.
-	minPasswordLength = 8
+	minPasswordLength = 4
 )
 
 // sessionTokenHash is the stored form of a session token: sha256 hex, like
