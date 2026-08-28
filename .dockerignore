@@ -1,0 +1,28 @@
+# Keep the Docker build context lean.
+.git
+.logs
+bin
+node_modules
+.pnpm-store
+.env
+*.log
+/server
+
+# Editor and OS clutter.
+.vscode
+.idea
+*.sublime-workspace
+.DS_Store
+
+# Browser-test artifacts. They have no business in a build context, and they
+# used to land inside frontend/dist, which is embedded.
+.playwright
+.playwright-cli
+
+# frontend/dist MUST be ignored, even though the binary embeds it.
+#
+# The frontend stage builds it fresh, but the Go stage runs `COPY . .` before
+# `COPY --from=frontend`, and COPY merges into an existing directory rather
+# than replacing it. Ignoring it here means the only dist that can reach the
+# binary is the one built inside the image.
+frontend/dist

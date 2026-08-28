@@ -14,6 +14,7 @@ node_modules/
 # IDE
 .vscode/
 .idea/
+*.sublime-project
 *.sublime-workspace
 
 # OS

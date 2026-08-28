@@ -112,6 +112,25 @@ make dev            # sources .env, runs migrations, starts server on :7050
 Edit `frontend/` then `node build.mjs` to rebuild the bundle (no watch loop;
 see AGENTS.md). `.env` holds `DB_URL`; `PORT` overrides the listen port.
 
+## Docker
+
+A multi-stage `Dockerfile` builds the frontend bundle first, then compiles the
+Go server with the embedded `frontend/dist` assets.
+
+```sh
+docker build -t dashql .
+docker run --rm -p 7050:7050 \
+  -e DB_URL=postgres://... \
+  -e DEEPINFRA_API_KEY=... \
+  -e RESEND_API_KEY=... \
+  -e RESEND_FROM='DashQL <noreply@example.com>' \
+  -e BASE_URL=http://localhost:7050 \
+  dashql
+```
+
+The container defaults to `PORT=7050`; set `-e PORT=...` if your platform
+injects a different port.
+
 ## Layout
 
 ```
