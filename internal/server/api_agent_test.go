@@ -19,7 +19,7 @@ func apiCall(id, name string, args map[string]any) ChatToolCall {
 // database: field edits, the write-statement rule, and the two tools that can
 // never run on their own.
 func TestApiTargetExecuteNoDB(t *testing.T) {
-	a := &Api{Name: "log_error", SQL: "INSERT INTO logs (msg) VALUES ($msg)"}
+	a := &Api{Name: "log-error", SQL: "INSERT INTO logs (msg) VALUES ($msg)"}
 	tg := &apiTarget{a: a}
 	ctx := context.Background()
 
@@ -63,23 +63,23 @@ func TestApiTargetSetUrlPath(t *testing.T) {
 	ctx := context.Background()
 
 	// Named already (every saved row is): refused, address untouched.
-	named := &Api{Name: "log_error"}
+	named := &Api{Name: "log-error"}
 	tg := &apiTarget{a: named}
 	if r, ch := tg.execute(ctx, apiCall("1", "set_url_path", map[string]any{"path": "other"})); ch ||
-		!strings.Contains(r, "only the user changes it") || named.Name != "log_error" {
+		!strings.Contains(r, "only the user changes it") || named.Name != "log-error" {
 		t.Fatalf("rename should be refused: %q %v %q", r, ch, named.Name)
 	}
 
 	// Empty (a create-mode form the user hasn't named): filled, normalized.
 	blank := &Api{}
 	tg = &apiTarget{a: blank}
-	if r, ch := tg.execute(ctx, apiCall("2", "set_url_path", map[string]any{"path": " Report_Error "})); r != "ok" || !ch || blank.Name != "report_error" {
+	if r, ch := tg.execute(ctx, apiCall("2", "set_url_path", map[string]any{"path": " Report-Error "})); r != "ok" || !ch || blank.Name != "report-error" {
 		t.Fatalf("set_url_path: %q %v %q", r, ch, blank.Name)
 	}
 
 	// A slug that isn't a legal path is refused, so the agent can't propose
 	// something the form would reject at submit.
-	for _, bad := range []string{"", "  ", "_leading", "has space", "UPPER!"} {
+	for _, bad := range []string{"", "  ", "-leading", "has space", "UPPER!", "report_error"} {
 		blank = &Api{}
 		tg = &apiTarget{a: blank}
 		if r, ch := tg.execute(ctx, apiCall("3", "set_url_path", map[string]any{"path": bad})); ch || !strings.Contains(r, "must match") || blank.Name != "" {
@@ -116,7 +116,7 @@ func TestApiAgent(t *testing.T) {
 
 	// Create mode: the agent fills the form in but never creates the row —
 	// the API key is minted only by the user's own submit.
-	tg := &apiTarget{s: s, userID: uid, a: &Api{Name: "log_it", DatabaseID: &dbID}}
+	tg := &apiTarget{s: s, userID: uid, a: &Api{Name: "log-it", DatabaseID: &dbID}}
 	if r, ch := tg.execute(ctx, apiCall("1", "set_sql", map[string]any{
 		"sql": "INSERT INTO api_agent_test (level, msg) VALUES ($level, $msg)",
 	})); r != "ok" || !ch {
@@ -147,7 +147,7 @@ func TestApiAgent(t *testing.T) {
 	var id int64
 	if err := s.db.QueryRow(ctx, `
 		INSERT INTO apis (name, title, description, sql, params, database_id, api_key_hash, user_id)
-		VALUES ('log_it', 'Log it', '', $1, '[]'::jsonb, $2, 'h', $3) RETURNING id
+		VALUES ('log-it', 'Log it', '', $1, '[]'::jsonb, $2, 'h', $3) RETURNING id
 	`, before, dbID, uid).Scan(&id); err != nil {
 		t.Fatal(err)
 	}

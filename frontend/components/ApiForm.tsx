@@ -22,7 +22,7 @@ function apiApprovalKey(id: number): string {
 	return `dashql:api-approval:${id}`
 }
 
-const namePattern = /^[a-z0-9][a-z0-9_-]*$/
+const namePattern = /^[a-z0-9][a-z0-9-]*$/
 
 interface ApiFormProps {
 	mode: "create" | "edit"
@@ -206,7 +206,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 
 		if (!nameValid) {
 			setError(
-				"The URL's last segment must match ^[a-z0-9][a-z0-9_-]*$ (lowercase, no spaces)",
+				"The URL's last segment must match ^[a-z0-9][a-z0-9-]*$ (lowercase, hyphens, no spaces)",
 			)
 			return
 		}
@@ -283,7 +283,14 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 						</div>
 					</div>
 
-					<a role="button" class="btn-primary" href={`/apis/${createdId ?? 0}`}>
+					{/* align-self-start: a vstack stretches its children, which
+					    would render the one action on this page as a full-width
+					    band rather than a button. */}
+					<a
+						role="button"
+						class="btn-primary align-self-start"
+						href={`/apis/${createdId ?? 0}`}
+					>
 						<i class="bi bi-arrow-right" />
 						Go to API
 					</a>
@@ -339,7 +346,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 										ref={mode === "create" ? firstFieldRef : undefined}
 										class={`form-control font-monospace${!nameValid && name ? " is-invalid" : ""}`}
 										value={name}
-										placeholder="e.g. report_error"
+										placeholder="e.g. report-error"
 										onInput={(e) =>
 											setName(
 												(e.target as HTMLInputElement).value.toLowerCase(),
@@ -348,8 +355,8 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 									/>
 								</div>
 								<div class="form-text">
-									Where callers POST to. Lowercase letters, digits, - and _ ;
-									must match ^[a-z0-9][a-z0-9_-]*$
+									Where callers POST to. Lowercase letters, digits and hyphens;
+									must match ^[a-z0-9][a-z0-9-]*$
 									{mode === "edit" &&
 										" . Changing it moves the endpoint — anything still calling the old URL gets a 404."}
 								</div>

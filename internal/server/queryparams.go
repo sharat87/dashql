@@ -33,7 +33,12 @@ type BindParam struct {
 	Type string `json:"type,omitempty"` // "" (unknown) is treated as "text" by clients
 }
 
-const queryNamePattern = `^[a-z0-9][a-z0-9_-]*$`
+// The slug an API is published at: POST /api/q/{name}. Hyphens only — a URL
+// path reads as a hyphenated word everywhere else on the web, and offering
+// two separators just means half the endpoints pick the other one. Mirrored
+// by the CHECK constraint on apis.name (migration 023) and by namePattern in
+// the client's ApiForm.
+const queryNamePattern = `^[a-z0-9][a-z0-9-]*$`
 
 var apiKeyHeader = "Authorization"
 
@@ -79,7 +84,7 @@ func bearerKey(authHeader string) string {
 func validateApiSpec(a *Api) error {
 	a.Name = strings.TrimSpace(a.Name)
 	if !regexp.MustCompile(queryNamePattern).MatchString(a.Name) {
-		return fmt.Errorf("name must match ^[a-z0-9][a-z0-9_-]*$")
+		return fmt.Errorf("name must match %s (lowercase, hyphens, no underscores)", queryNamePattern)
 	}
 	if err := validateBoundSQL(a.Title, a.SQL, a.DatabaseID); err != nil {
 		return err

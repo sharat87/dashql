@@ -59,7 +59,7 @@ func apiSystemPrompt() string {
 	b.WriteString("- You cannot pick the endpoint's database — only the user does. ")
 	b.WriteString("Never invent tables or columns that aren't in the schema.\n")
 	b.WriteString("- The URL path is the endpoint's public address. You may propose one with set_url_path while it is ")
-	b.WriteString("still empty — do that for a brand-new API, naming it for what it records (e.g. report_error). Once it ")
+	b.WriteString("still empty — do that for a brand-new API, naming it for what it records (e.g. report-error). Once it ")
 	b.WriteString("has a value it is the user's alone: renaming moves a live URL, so never ask to change it and don't ")
 	b.WriteString("suggest they should.\n")
 	b.WriteString("- Keep the title and description accurate for what the SQL does: a short descriptive title, ")
@@ -91,7 +91,7 @@ func apiAgentTools() []chatTool {
 			Description: "Propose the endpoint's URL path — the last segment of POST /api/q/{path}. " +
 				"Only works while the field is still empty, i.e. on a brand-new API the user has not named yet; " +
 				"once it has a value it is the user's to change and this tool refuses.",
-			Parameters: rawJSON(`{"type":"object","properties":{"path":{"type":"string","description":"Lowercase slug matching ^[a-z0-9][a-z0-9_-]*$, e.g. report_error."}},"required":["path"]}`),
+			Parameters: rawJSON(`{"type":"object","properties":{"path":{"type":"string","description":"Lowercase hyphenated slug matching ^[a-z0-9][a-z0-9-]*$, e.g. report-error. Underscores are not allowed."}},"required":["path"]}`),
 		}},
 		{Type: "function", Function: chatToolFunc{
 			Name:        "set_title",
@@ -256,7 +256,7 @@ func (t *apiTarget) execute(ctx context.Context, call ChatToolCall) (string, boo
 		v, _ := str("path")
 		v = strings.TrimSpace(strings.ToLower(v))
 		if !regexp.MustCompile(queryNamePattern).MatchString(v) {
-			return "error: url path must match ^[a-z0-9][a-z0-9_-]*$", false
+			return "error: url path must match " + queryNamePattern + " — hyphens, not underscores", false
 		}
 		t.a.Name = v
 		return "ok", true

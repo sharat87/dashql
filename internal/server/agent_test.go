@@ -771,10 +771,10 @@ func testSlug(t *testing.T) string {
 	t.Helper()
 	s := strings.ToLower(t.Name())
 	return strings.Map(func(r rune) rune {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
 			return r
 		}
-		return '_'
+		return '-'
 	}, s)
 }
 
@@ -894,7 +894,8 @@ func TestUpdateApiDerivesParams(t *testing.T) {
 		_, _ = s.db.Exec(context.Background(), `DELETE FROM apis WHERE id = $1`, id)
 	})
 
-	body := fmt.Sprintf(`{"title":"T","description":"","sql":"INSERT INTO migration_log (migration_name, id) VALUES ($x, $y)","params":[{"name":"bogus"}],"databaseId":%d}`, dbID)
+	// `name` travels with every update now that the URL path is editable.
+	body := fmt.Sprintf(`{"name":%q,"title":"T","description":"","sql":"INSERT INTO migration_log (migration_name, id) VALUES ($x, $y)","params":[{"name":"bogus"}],"databaseId":%d}`, name, dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/apis/"+strconv.FormatInt(id, 10), strings.NewReader(body))
 	s.updateApi(rec, withTestUser(req, uid))

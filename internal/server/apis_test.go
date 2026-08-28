@@ -17,8 +17,8 @@ func TestValidateApiSpecName(t *testing.T) {
 	if err := validateApiSpec(base("users-api")); err != nil {
 		t.Fatalf("valid name rejected: %v", err)
 	}
-	// Numbers, dashes and underscores are allowed after the first char.
-	if err := validateApiSpec(base("users2_api-x")); err != nil {
+	// Numbers and dashes are allowed after the first char.
+	if err := validateApiSpec(base("users2-api-x")); err != nil {
 		t.Fatalf("valid compound name rejected: %v", err)
 	}
 
@@ -32,6 +32,8 @@ func TestValidateApiSpecName(t *testing.T) {
 		"-users",    // leading dash
 		"users!",    // trailing punctuation
 		"user name", // embedded space
+		"users_api", // underscore: a URL path is hyphenated
+		"_users",    // leading underscore
 	}
 	for _, name := range invalid {
 		if err := validateApiSpec(base(name)); err == nil {
