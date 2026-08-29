@@ -36,7 +36,57 @@ func normalizeDashboardCode(code string) string {
 		b, _ := json.Marshal(trimmed)
 		return "function main() {\n  return sqlToTable(" + string(b) + ")\n}"
 	}
+	// Repair the legacy migration-025 backfill. It wrapped the SQL in a
+	// single-quoted JS string (sqlToTable('<sql>')) using quote_literal's ''
+	// doubling, which is invalid JS whenever the SQL itself contains a quote
+	// (e.g. a string literal). Recover the SQL, JSON-encode it (escaping every
+	// quote/backslash/newline safely), and re-wrap — so the first read renders
+	// and the next save persists the fixed form.
+	if repaired, ok := repairLegacySingleQuoteBackfill(code); ok {
+		return repaired
+	}
 	return code
+}
+
+// repairLegacySingleQuoteBackfill recovers a dashboard row written by
+// migration 025's original backfill: `return sqlToTable('<postgres-quoted
+// sql>')`. It unquotes the Postgres literal (collapsing the ” escape back to
+// a single quote) and rewraps the SQL in a JSON-encoded string literal. ok is
+// false when code does not match that shape, so valid code is never touched.
+func repairLegacySingleQuoteBackfill(code string) (string, bool) {
+	idx := strings.Index(code, "sqlToTable(")
+	if idx < 0 {
+		return "", false
+	}
+	rest := code[idx+len("sqlToTable("):]
+	rest = strings.TrimLeft(rest, " \t\r\n")
+	if !strings.HasPrefix(rest, "'") {
+		return "", false
+	}
+	rest = rest[1:]
+	var sb strings.Builder
+	closed := false
+	for i := 0; i < len(rest); i++ {
+		if rest[i] == '\'' {
+			if i+1 < len(rest) && rest[i+1] == '\'' {
+				sb.WriteByte('\'')
+				i++
+				continue
+			}
+			closed = true
+			break
+		}
+		sb.WriteByte(rest[i])
+	}
+	if !closed {
+		return "", false
+	}
+	sql := sb.String()
+	if strings.TrimSpace(sql) == "" {
+		return "", false
+	}
+	b, _ := json.Marshal(sql)
+	return "function main() {\n  return sqlToTable(" + string(b) + ")\n}", true
 }
 
 // evalDashboardScript runs one dashboard's code server-side and returns the one

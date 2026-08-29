@@ -4,9 +4,13 @@
 
 ALTER TABLE dashboards ADD COLUMN IF NOT EXISTS code text;
 
+-- to_json(sql)::text yields a JSON string literal with every quote, backslash
+-- and newline escaped, so the produced code is valid JS for ANY SQL body —
+-- including SQL whose own string literals contain single quotes (which
+-- quote_literal would have doubled and broken).
 UPDATE dashboards
 SET code = 'function main() {
-  return sqlToTable(' || quote_literal(sql) || ')
+  return sqlToTable(' || to_json(sql)::text || ')
 }'
 WHERE code IS NULL;
 
