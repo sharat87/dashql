@@ -207,7 +207,7 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 		INSERT INTO dashboards (title, description, code, params, database_id, user_id)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, created_at, updated_at
-	`, d.Title, d.Description, normalizeDashboardCode(d.Code), qParamsJSON(d.Params), d.DatabaseID, uid,
+	`, d.Title, d.Description, d.Code, qParamsJSON(d.Params), d.DatabaseID, uid,
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		writeErr(w, err)
@@ -226,7 +226,7 @@ func (s *Server) createDashboardRow(ctx context.Context, userID int64, d *Dashbo
 		INSERT INTO dashboards (title, description, code, params, database_id, user_id)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, created_at, updated_at
-	`, d.Title, d.Description, normalizeDashboardCode(d.Code), qParamsJSON(d.Params), d.DatabaseID, userID,
+	`, d.Title, d.Description, d.Code, qParamsJSON(d.Params), d.DatabaseID, userID,
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 }
 
@@ -240,7 +240,7 @@ func (s *Server) updateDashboardRow(ctx context.Context, userID int64, d *Dashbo
 		SET title = $1, description = $2, code = $3, params = $4, database_id = $5
 		WHERE id = $6 AND user_id = $7
 		RETURNING created_at, updated_at
-	`, d.Title, d.Description, normalizeDashboardCode(d.Code), qParamsJSON(d.Params), d.DatabaseID, d.ID, userID,
+	`, d.Title, d.Description, d.Code, qParamsJSON(d.Params), d.DatabaseID, d.ID, userID,
 	).Scan(&d.CreatedAt, &d.UpdatedAt)
 }
 
@@ -307,7 +307,7 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 		SET title = $1, description = $2, code = $3, params = $4, database_id = $5
 		WHERE id = $6 AND user_id = $7
 		RETURNING created_at, updated_at
-	`, d.Title, d.Description, normalizeDashboardCode(d.Code), qParamsJSON(d.Params), d.DatabaseID, d.ID, uid,
+	`, d.Title, d.Description, d.Code, qParamsJSON(d.Params), d.DatabaseID, d.ID, uid,
 	).Scan(&d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		writeErr(w, err)

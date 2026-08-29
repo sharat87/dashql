@@ -5,18 +5,8 @@ import (
 	"testing"
 )
 
-func TestNormalizeDashboardCodeLegacySQL(t *testing.T) {
-	got := normalizeDashboardCode("select * from users")
-	if got == "select * from users" {
-		t.Fatalf("legacy SQL was not wrapped")
-	}
-	if want := "sqlToTable"; !strings.Contains(got, want) {
-		t.Fatalf("wrapped code %q does not contain %q", got, want)
-	}
-}
-
 func TestEvalDashboardScriptTable(t *testing.T) {
-	res, err := evalDashboardScript(`function main() { return sqlToTable("select 1 as n") }`)
+	res, err := evalDashboardScript("function main() { return sqlToTable(\"select 1 as n\") }")
 	if err != nil {
 		t.Fatalf("evalDashboardScript: %v", err)
 	}
@@ -29,70 +19,63 @@ func TestEvalDashboardScriptTable(t *testing.T) {
 }
 
 func TestEvalDashboardScriptRequiresMain(t *testing.T) {
-	_, err := evalDashboardScript(`const x = 1`)
-	if err == nil {
-		t.Fatal("expected error")
-	}
-}
-
-// TestRepairLegacySingleQuoteBackfill verifies the runtime recovers a row
-// written by migration 025's original (buggy) backfill, which wrapped the SQL
-// in a single-quoted JS string with Postgres ” doubling. That form is invalid
-// JS whenever the SQL contains a quote; the repair unquotes it, JSON-encodes
-// it, and rewraps it so the dashboard renders and the next save persists the
-// fixed form. This is the fix for the lost-code symptom on installed DBs.
-func TestRepairLegacySingleQuoteBackfill(t *testing.T) {
-	// Exactly the shape 025 produced for a SQL body with string literals
-	// ('' doubling of embedded single quotes).
-	code := `function main() {
-  return sqlToTable('select
-replace(p.root_path, ''/Users/shri/'', ''~/'') as root_path
-from projects p group by p.slug, p.root_path
-')
-}`
-	repaired, ok := repairLegacySingleQuoteBackfill(code)
-	if !ok {
-		t.Fatalf("repairLegacySingleQuoteBackfill did not recognize the legacy backfill")
-	}
-	wantSQL := "select\nreplace(p.root_path, '/Users/shri/', '~/') as root_path\nfrom projects p group by p.slug, p.root_path\n"
-	res, err := evalDashboardScript(repaired)
-	if err != nil {
-		t.Fatalf("evalDashboardScript on repaired code: %v", err)
-	}
-	if res.Widget.SQL != wantSQL {
-		t.Fatalf("recovered SQL =\n%q\nwant\n%q", res.Widget.SQL, wantSQL)
-	}
-}
-
-// TestNormalizeDashboardCodeLeavesValidCodeUntouched ensures the repair never
-// rewrites already-valid dashboard source — only the legacy single-quote
-// backfill shape.
-func TestNormalizeDashboardCodeLeavesValidCodeUntouched(t *testing.T) {
-	good := "function main() {\n  return sqlToTable(`select * from t`)\n}"
-	if got := normalizeDashboardCode(good); got != good {
-		t.Fatalf("valid code was rewritten:\n%s", got)
-	}
-}
-
-// TestRepairLegacySingleQuoteBackfillRejectsNonMatch ensures the repair is
-// conservative: unrelated code (including valid sqlToTable with double-quoted
-// strings) is not touched.
-func TestRepairLegacySingleQuoteBackfillRejectsNonMatch(t *testing.T) {
-	for _, code := range []string{
-		"function main() { return sqlToTable(`select 1`) }",
-		"function main() { return sqlToTable(\"select 1\") }",
-		"const x = 1",
-		"",
-	} {
-		if _, ok := repairLegacySingleQuoteBackfill(code); ok {
-			t.Errorf("repair matched non-legacy code: %q", code)
-		}
+	if _, err := evalDashboardScript("const x = 1"); err == nil {
+		t.Fatal("expected error for code without main()")
 	}
 }
 
 func TestEvalDashboardScriptRejectsWrite(t *testing.T) {
-	_, err := evalDashboardScript(`function main() { return sqlToTable("delete from users") }`)
-	if err == nil {
-		t.Fatal("expected error")
+	if _, err := evalDashboardScript(`function main() { return sqlToTable("delete from users") }`); err == nil {
+		t.Fatal("expected error for write SQL")
+	}
+}
+
+func TestEvalDashboardScriptEmpty(t *testing.T) {
+	if _, err := evalDashboardScript("   "); err == nil {
+		t.Fatal("expected error for empty code")
+	}
+}
+
+// backfillCode mirrors migration 025's backfill: it wraps a SQL body in a JS
+// template literal (backticks), escaping the three characters that would
+// otherwise break a template literal — backslash (escaped first, so the
+// backslashes introduced for ` and ${ are not themselves doubled), the backtick
+// itself, and the ${ sequence (which would start JS interpolation). This is
+// the Go mirror of the migration's SQL replace chain; the test proves the
+// resulting code is valid JS that goja evaluates back to the exact original SQL.
+func backfillCode(sql string) string {
+	s := strings.ReplaceAll(sql, `\`, `\\`)
+	s = strings.ReplaceAll(s, "`", "\\`")
+	s = strings.ReplaceAll(s, "${", "\\${")
+	return "function main() {\n  return sqlToTable(`" + s + "`)\n}"
+}
+
+// TestBackfillRoundTrip verifies the migration-025 backfill escaping produces
+// valid JS for every awkward SQL body — single quotes (which need no escaping
+// in a template literal), embedded backticks, ${ interpolation sequences,
+// backslashes, and multi-line bodies — and that goja evaluates it back to the
+// exact original SQL. This is the correctness guarantee for the prod backfill.
+func TestBackfillRoundTrip(t *testing.T) {
+	cases := []string{
+		"select 1",
+		"select 'q' as a",
+		"select 'has ''quoted''' as a",
+		"select `backtick` as a",
+		"select '${interp}' as a",
+		"select 'back\\slash' as a",
+		"select 'a', `b`, ${c}, \\d, 'multi\nline' as x",
+		"select 'mixes '' ` ${ \\ all in one' as z",
+		"with t as (select 1) select * from t",
+	}
+	for _, sql := range cases {
+		code := backfillCode(sql)
+		res, err := evalDashboardScript(code)
+		if err != nil {
+			t.Errorf("sql=%q\nbackfilled code failed to evaluate: %v\ncode:\n%s", sql, err, code)
+			continue
+		}
+		if res.Widget.SQL != sql {
+			t.Errorf("sql=%q\nround-trip mismatch, got %q\ncode:\n%s", sql, res.Widget.SQL, code)
+		}
 	}
 }
