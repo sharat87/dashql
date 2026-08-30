@@ -139,7 +139,7 @@ func TestOwnershipIsolatesUsers(t *testing.T) {
 	// Bob cannot create a dashboard pointing at Alice's database: save-time
 	// inference connects via the scoped fetchDatabase, which 404s for bob, so
 	// the save fails (never 200).
-	body := fmt.Sprintf(`{"title":"spy","description":"","sql":"SELECT 1","databaseId":%d}`, aliceDB)
+	body := fmt.Sprintf(`{"title":"spy","description":"","code":%s,"databaseId":%d}`, dashCodeJSON("SELECT 1"), aliceDB)
 	rec = httptest.NewRecorder()
 	s.createDashboard(rec, req(http.MethodPost, "/api/dashboards", body, bob))
 	if rec.Code == http.StatusOK {
@@ -147,7 +147,7 @@ func TestOwnershipIsolatesUsers(t *testing.T) {
 	}
 
 	// Alice creates a dashboard against her own database.
-	body = fmt.Sprintf(`{"title":"Alice dash","description":"","sql":"SELECT 1","databaseId":%d}`, aliceDB)
+	body = fmt.Sprintf(`{"title":"Alice dash","description":"","code":%s,"databaseId":%d}`, dashCodeJSON("SELECT 1"), aliceDB)
 	rec = httptest.NewRecorder()
 	s.createDashboard(rec, req(http.MethodPost, "/api/dashboards", body, alice))
 	if rec.Code != http.StatusOK {

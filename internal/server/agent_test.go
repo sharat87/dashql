@@ -118,10 +118,10 @@ func insertTestDashboard(t *testing.T, s *Server, userID, dbID int64) int64 {
 	t.Helper()
 	var id int64
 	err := s.db.QueryRow(context.Background(), `
-		INSERT INTO dashboards (title, description, sql, database_id, user_id)
-		VALUES ('Agent test', '', 'SELECT 1', $1, $2)
+		INSERT INTO dashboards (title, description, code, database_id, user_id)
+		VALUES ('Agent test', '', $1, $2, $3)
 		RETURNING id
-	`, dbID, userID).Scan(&id)
+	`, dashCode("SELECT 1"), dbID, userID).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert dashboard: %v", err)
 	}
@@ -129,6 +129,18 @@ func insertTestDashboard(t *testing.T, s *Server, userID, dbID int64) int64 {
 		_, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id)
 	})
 	return id
+}
+
+// dashCode is the smallest dashboard program around one SQL statement — the
+// shape migration 025 backfilled and the agent's set_code writes.
+func dashCode(sql string) string {
+	return `function main() { return sqlToTable("` + sql + `") }`
+}
+
+// dashCodeJSON is dashCode(sql) as a JSON string literal, for request bodies.
+func dashCodeJSON(sql string) string {
+	b, _ := json.Marshal(dashCode(sql))
+	return string(b)
 }
 
 // --- ephemeral context append -----------------------------------------------
@@ -357,7 +369,7 @@ func TestExecuteReplaceBatchCouple(t *testing.T) {
 	// (select a column while grouping by a different one), so verifying them
 	// individually rejects the batch nobody could have intended to split.
 	dash := &Dashboard{
-		Code:       `function main() { return sqlToTable("SELECT migration_name FROM migration_log GROUP BY migration_name") }`,
+		Code:       dashCode("SELECT migration_name FROM migration_log GROUP BY migration_name"),
 		DatabaseID: dbPtr(dbID),
 	}
 	batch := []ChatToolCall{
@@ -377,7 +389,7 @@ func TestExecuteReplaceBatchCouple(t *testing.T) {
 			t.Fatalf("result %d = %q, want ok", i, r)
 		}
 	}
-	want := "SELECT created_at FROM migration_log GROUP BY created_at"
+	want := dashCode("SELECT created_at FROM migration_log GROUP BY created_at")
 	if dash.Code != want {
 		t.Fatalf("dash.Code = %q, want %q", dash.Code, want)
 	}
@@ -395,7 +407,7 @@ func TestExecuteReplaceBatchBadMatchFailsWholeBatch(t *testing.T) {
 	dbID := insertTestDatabase(t, s, uid)
 
 	dash := &Dashboard{
-		Code:       `function main() { return sqlToTable("SELECT migration_name FROM migration_log GROUP BY migration_name") }`,
+		Code:       dashCode("SELECT migration_name FROM migration_log GROUP BY migration_name"),
 		DatabaseID: dbPtr(dbID),
 	}
 	// First replace targets text that doesn't exist (typo), second is a
@@ -415,7 +427,7 @@ func TestExecuteReplaceBatchBadMatchFailsWholeBatch(t *testing.T) {
 	if !strings.Contains(results[1], "not applied") {
 		t.Fatalf("result 1 = %q, want a not-applied marker", results[1])
 	}
-	if dash.Code != "SELECT migration_name FROM migration_log GROUP BY migration_name" {
+	if dash.Code != dashCode("SELECT migration_name FROM migration_log GROUP BY migration_name") {
 		t.Fatalf("dash.Code should be untouched, got %q", dash.Code)
 	}
 }
@@ -429,7 +441,7 @@ func TestExecuteReplaceBatchVerifyFailureFailsWholeBatch(t *testing.T) {
 	dbID := insertTestDatabase(t, s, uid)
 
 	dash := &Dashboard{
-		Code:       `function main() { return sqlToTable("SELECT migration_name FROM migration_log GROUP BY migration_name") }`,
+		Code:       dashCode("SELECT migration_name FROM migration_log GROUP BY migration_name"),
 		DatabaseID: dbPtr(dbID),
 	}
 	// Each edit is individually fine, but the combined SQL references a column
@@ -449,7 +461,7 @@ func TestExecuteReplaceBatchVerifyFailureFailsWholeBatch(t *testing.T) {
 			t.Fatalf("result %d = %q, want a verification-failed error", i, r)
 		}
 	}
-	if dash.Code != "SELECT migration_name FROM migration_log GROUP BY migration_name" {
+	if dash.Code != dashCode("SELECT migration_name FROM migration_log GROUP BY migration_name") {
 		t.Fatalf("dash.Code should be untouched, got %q", dash.Code)
 	}
 }
@@ -699,7 +711,7 @@ func TestChatNotClobberedByUpdate(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	body := fmt.Sprintf(`{"title":"New title","description":"","sql":"SELECT 42","params":[],"databaseId":%d}`, dbID)
+	body := fmt.Sprintf(`{"title":"New title","description":"","code":%s,"params":[],"databaseId":%d}`, dashCodeJSON("SELECT 42"), dbID)
 	req := httptest.NewRequest(http.MethodPut, "/api/dashboards/"+strconv.FormatInt(id, 10), strings.NewReader(body))
 	s.updateDashboard(rec, withTestUser(req, uid))
 	if rec.Code != http.StatusOK {
@@ -786,7 +798,8 @@ func TestCreateDashboardInfersParams(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	dbID := insertTestDatabase(t, s, uid)
 
-	body := fmt.Sprintf(`{"title":"T","description":"","sql":"SELECT * FROM migration_log WHERE id = $level","params":[{"name":"bogus","type":"text"}],"databaseId":%d}`, dbID)
+	body := fmt.Sprintf(`{"title":"T","description":"","code":%s,"params":[{"name":"bogus","type":"text"}],"databaseId":%d}`,
+		dashCodeJSON("SELECT * FROM migration_log WHERE id = $level"), dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/dashboards", strings.NewReader(body))
 	s.createDashboard(rec, withTestUser(req, uid))
@@ -817,16 +830,17 @@ func TestUpdateDashboardDerivesParams(t *testing.T) {
 
 	var id int64
 	if err := s.db.QueryRow(context.Background(), `
-		INSERT INTO dashboards (title, description, sql, database_id, user_id)
-		VALUES ('T', '', 'SELECT $level', $1, $2)
-		RETURNING id`, dbID, uid).Scan(&id); err != nil {
+		INSERT INTO dashboards (title, description, code, database_id, user_id)
+		VALUES ('T', '', $1, $2, $3)
+		RETURNING id`, dashCode("SELECT $level"), dbID, uid).Scan(&id); err != nil {
 		t.Fatalf("insert dashboard: %v", err)
 	}
 	t.Cleanup(func() {
 		_, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id)
 	})
 
-	body := fmt.Sprintf(`{"title":"T","description":"","sql":"SELECT * FROM migration_log WHERE id = $level AND migration_name = $name","params":[{"name":"bogus"}],"databaseId":%d}`, dbID)
+	body := fmt.Sprintf(`{"title":"T","description":"","code":%s,"params":[{"name":"bogus"}],"databaseId":%d}`,
+		dashCodeJSON("SELECT * FROM migration_log WHERE id = $level AND migration_name = $name"), dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/dashboards/"+strconv.FormatInt(id, 10), strings.NewReader(body))
 	s.updateDashboard(rec, withTestUser(req, uid))
@@ -1003,7 +1017,7 @@ func TestCreateDashboardBadSQLFailsSave(t *testing.T) {
 	})
 
 	// Bad column — Parse fails; the message is surfaced verbatim as a 400.
-	body := fmt.Sprintf(`{"title":%q,"description":"","sql":"SELECT nonexistent FROM migration_log","databaseId":%d}`, title, dbID)
+	body := fmt.Sprintf(`{"title":%q,"description":"","code":%s,"databaseId":%d}`, title, dashCodeJSON("SELECT nonexistent FROM migration_log"), dbID)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/dashboards", strings.NewReader(body))
 	s.createDashboard(rec, withTestUser(req, uid))
