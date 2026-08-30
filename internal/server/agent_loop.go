@@ -222,11 +222,18 @@ func (s *Server) runAgentLoop(w http.ResponseWriter, r *http.Request, apiKey str
 // — so a replacement may target text an earlier one in the batch introduced,
 // and the target is left untouched until the caller verifies the combined
 // result. On the first failure it returns per-call result strings (the
-// specific error, then "not applied" for the rest) and ok=false; on success
+// specific error, and "not applied" for every other call in the batch — the
+// ones before it included, since nothing is applied) and ok=false; on success
 // results is nil.
 func applyReplacements(src string, calls []ChatToolCall) (string, []string, bool) {
 	fail := func(i int, msg string) (string, []string, bool) {
 		results := make([]string, len(calls))
+		// The batch is all-or-nothing, so EVERY call in it reports a failure —
+		// the ones before i matched their text but are rolled back with the
+		// rest. Leaving those blank would read to the model as success.
+		for j := 0; j < i; j++ {
+			results[j] = "error: not applied (a later replacement in this batch failed)"
+		}
 		results[i] = msg
 		for j := i + 1; j < len(results); j++ {
 			results[j] = "error: not applied (an earlier replacement failed)"
