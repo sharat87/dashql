@@ -18,8 +18,7 @@ import (
 )
 
 const (
-	deepInfraURL   = "https://api.deepinfra.com/v1/openai/chat/completions"
-	deepInfraModel = "deepseek-ai/DeepSeek-V4-Flash-0731"
+	deepInfraURL = "https://api.deepinfra.com/v1/openai/chat/completions"
 
 	// agentChatTimeout bounds a single upstream LLM call. Chat can take a
 	// while, but it must not hang the request forever.
@@ -746,8 +745,10 @@ func (s *Server) callDeepInfra(ctx context.Context, apiKey, prompt string, tools
 	msgs = append(msgs, system)
 	msgs = append(msgs, messages...)
 
+	// AGENT_MODEL is required at boot, so it is always set here; reading it
+	// per call (like the API key) means a restart is enough to switch models.
 	body := deepInfraRequest{
-		Model:      deepInfraModel,
+		Model:      os.Getenv("AGENT_MODEL"),
 		Messages:   msgs,
 		Tools:      tools,
 		ToolChoice: "auto",

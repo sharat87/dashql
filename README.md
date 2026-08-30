@@ -122,6 +122,7 @@ docker build -t dashql .
 docker run --rm -p 7050:7050 \
   -e DB_URL=postgres://... \
   -e DEEPINFRA_API_KEY=... \
+  -e AGENT_MODEL=deepseek-ai/DeepSeek-V4-Flash-0731 \
   -e RESEND_API_KEY=... \
   -e RESEND_FROM='DashQL <noreply@example.com>' \
   -e BASE_URL=http://localhost:7050 \

@@ -25,6 +25,12 @@ func main() {
 	if os.Getenv("DEEPINFRA_API_KEY") == "" {
 		log.Fatal("DEEPINFRA_API_KEY environment variable is required")
 	}
+	// Which model every agent talks to. There is no default: the chosen model
+	// is a deployment decision, and a silent fallback would mean a deploy that
+	// looks fine while running something nobody picked.
+	if os.Getenv("AGENT_MODEL") == "" {
+		log.Fatal("AGENT_MODEL environment variable is required (e.g. deepseek-ai/DeepSeek-V4-Flash-0731)")
+	}
 
 	// Signup and forgot-password send mail through Resend; same reasoning.
 	// The key can only be checked by calling Resend, so it is presence-only;
