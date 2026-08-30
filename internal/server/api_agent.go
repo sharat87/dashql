@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"regexp"
@@ -57,7 +56,8 @@ func apiSystemPrompt() string {
 	b.WriteString("- Write standard Postgres. RETURNING is pointless here: the endpoint answers with the number ")
 	b.WriteString("of rows affected, nothing else.\n")
 	b.WriteString("- You cannot pick the endpoint's database — only the user does. ")
-	b.WriteString("Never invent tables or columns that aren't in the schema.\n")
+	b.WriteString("Never invent tables or columns that aren't in the schema index; call get_table_schema for the ")
+	b.WriteString("tables you write to when you need column types, defaults or constraints.\n")
 	b.WriteString("- The URL path is the endpoint's public address. You may propose one with set_url_path while it is ")
 	b.WriteString("still empty — do that for a brand-new API, naming it for what it records (e.g. report-error). Once it ")
 	b.WriteString("has a value it is the user's alone: renaming moves a live URL, so never ask to change it and don't ")
@@ -115,6 +115,7 @@ func apiAgentTools() []chatTool {
 				`{"old":{"type":"string","description":"The exact substring of the current SQL to replace (must occur exactly once)."},` +
 				`"new":{"type":"string","description":"The replacement text."}},"required":["old","new"]}`),
 		}},
+		getTableSchemaTool(false),
 		{Type: "function", Function: chatToolFunc{
 			Name:        toolExecuteSQL,
 			Description: "Run a read-only SELECT against the API's database and return its rows. Use it to inspect the data the endpoint writes to: existing rows, a column's distinct values, a join key's format. Always LIMIT your results. It cannot write, so it can never be used to try the API's own statement. Never runs autonomously — the user approves each query first; if they deny it, adjust and do not retry the same query.",
@@ -175,19 +176,8 @@ func (t *apiTarget) ephemeral(ctx context.Context) string {
 
 	b.WriteString("\n\n# DATABASE SCHEMA\n")
 	if dbID := t.databaseID(); dbID > 0 {
-		b.WriteString("(target database " + fmt.Sprintf("%d", dbID) + " DDL)\n")
-		tables, err := t.s.fetchSchemaDDL(ctx, t.userID, dbID)
-		if err != nil {
-			b.WriteString("Schema lookup failed: " + err.Error() + "\n")
-		} else if len(tables) == 0 {
-			b.WriteString("(no user tables found)\n")
-		} else {
-			for _, tb := range tables {
-				b.WriteString(tb.DDL)
-				b.WriteString("\n\n")
-			}
-		}
-		b.WriteString("Base your SQL only on the tables above.")
+		b.WriteString("The selected database's schema index. " + schemaIndexGuide)
+		b.WriteString(t.s.schemaIndexText(ctx, t.userID, dbID))
 	} else {
 		b.WriteString("(no database selected — you don't have schema information. ")
 		b.WriteString("Ask the user to pick one; you can't write SQL without it.)")
@@ -274,6 +264,13 @@ func (t *apiTarget) execute(ctx context.Context, call ChatToolCall) (string, boo
 		}
 		t.a.Description = strings.TrimSpace(v)
 		return "ok", true
+
+	case toolGetTableSchema:
+		dbID := t.databaseID()
+		if dbID <= 0 {
+			return "error: no database selected", false
+		}
+		return t.s.getTableSchemaResult(ctx, t.userID, dbID, toolArgStrings(call, "tables")), false
 
 	case "set_sql":
 		sql, ok := str("sql")

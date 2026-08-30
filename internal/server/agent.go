@@ -204,7 +204,8 @@ func systemPrompt() string {
 	b.WriteString("- Every code change (set_code, replace_in_code) is syntax-checked, evaluated, and every table's SQL is verified ")
 	b.WriteString("against the database it names before it is applied. On failure the edit is NOT applied and the tool reports the error.\n")
 	b.WriteString("- Pick the database whose schema fits what the user asks for; if it is unclear which one they mean, ask. ")
-	b.WriteString("Never invent tables or columns that aren't in the schema.\n")
+	b.WriteString("Never invent tables or columns that aren't in the schema index. Call get_table_schema for the tables ")
+	b.WriteString("your SQL uses when you need their column types or constraints — one call naming all of them.\n")
 	b.WriteString("- You may run read-only SELECT queries against a database (execute_sql, with its title) to inspect the shape of the data — ")
 	b.WriteString("column vocabulary, date formats, sample rows, join-key formats. Keep them minimal and small-result, and always ")
 	b.WriteString("LIMIT them. Every execute_sql must be approved by the user before it runs. If you need several inspections, ")
@@ -216,13 +217,14 @@ func systemPrompt() string {
 }
 
 // ephemeralContext renders the volatile part of the context — every one of
-// the user's databases with its schema DDL, and the current dashboard state
-// (the persisted row the agent is editing). It is appended to the tail of the
-// transcript at request time on a copy and is never persisted to llm_messages,
-// so it reflects the live dashboard on every request (including mid-turn tool
-// continuations) without ever being replayed from stale history. All schemas
-// ride along, rather than one on demand, because the agent's first job is to
-// write SQL and the code names the database itself.
+// the user's databases with its schema index (see schema_context.go), and the
+// current dashboard state (the persisted row the agent is editing). It is
+// appended to the tail of the transcript at request time on a copy and is
+// never persisted to llm_messages, so it reflects the live dashboard on every
+// request (including mid-turn tool continuations) without ever being replayed
+// from stale history. Every database's index rides along, rather than one on
+// demand, because the agent's first job is to write SQL and the code names
+// the database itself; get_table_schema gives the detail.
 func (s *Server) ephemeralContext(ctx context.Context, userID int64, d *Dashboard) string {
 	var b strings.Builder
 
@@ -234,24 +236,12 @@ func (s *Server) ephemeralContext(ctx context.Context, userID int64, d *Dashboar
 	case len(dbs) == 0:
 		b.WriteString("(none configured — you can't write SQL until the user adds a database)\n")
 	default:
-		b.WriteString("The user's configured databases, each with its schema DDL. Name one with db`Title` exactly as headed.\n")
+		b.WriteString("The user's configured databases, each with its schema index. Name one with db`Title` exactly as headed. ")
+		b.WriteString(schemaIndexGuide)
 		for _, db := range dbs {
 			b.WriteString("\n## db`" + db.Title + "`\n")
-			tables, err := s.fetchSchemaDDL(ctx, userID, db.ID)
-			if err != nil {
-				b.WriteString("Schema lookup failed: " + err.Error() + "\n")
-				continue
-			}
-			if len(tables) == 0 {
-				b.WriteString("(no user tables found)\n")
-				continue
-			}
-			for _, t := range tables {
-				b.WriteString(t.DDL)
-				b.WriteString("\n\n")
-			}
+			b.WriteString(s.schemaIndexText(ctx, userID, db.ID))
 		}
-		b.WriteString("Base your SQL only on the tables above.")
 	}
 
 	b.WriteString("\n\n# CURRENT DASHBOARD\n")
@@ -293,19 +283,6 @@ func appendEphemeralContext(messages []ChatMessage, suffix string) []ChatMessage
 		out[last].Content = &joined
 	}
 	return out
-}
-
-// fetchSchemaDDL is the schema dump (dumpSchema) of database id: tables with
-// their constraints, indexes and triggers, then the trigger functions. The
-// fetch is user-scoped so the agent only ever sees the schema of a database
-// the owner controls.
-func (s *Server) fetchSchemaDDL(ctx context.Context, userID, id int64) ([]schemaTable, error) {
-	conn, err := s.connectDatabase(ctx, userID, id)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close(ctx)
-	return dumpSchema(ctx, conn)
 }
 
 // --- tools (server-defined, executed server-side) --------------------------
@@ -363,6 +340,7 @@ func agentTools() []chatTool {
 					`"new":{"type":"string","description":"The replacement text."}},"required":["old","new"]}`),
 			},
 		},
+		getTableSchemaTool(true),
 		{
 			Type: "function",
 			Function: chatToolFunc{
@@ -674,6 +652,14 @@ func (s *Server) executeTool(ctx context.Context, userID int64, dash *Dashboard,
 		dash.Code = newCode
 		dash.Params = newParams
 		return "ok", true
+
+	case toolGetTableSchema:
+		title, _ := str("database")
+		dbID, err := scriptDBProvider{s: s, userID: userID}.resolve(ctx, title)
+		if err != nil {
+			return "error: " + err.Error(), false
+		}
+		return s.getTableSchemaResult(ctx, userID, dbID, toolArgStrings(call, "tables")), false
 
 	case toolExecuteSQL:
 		// execute_sql is never run here — there is no autonomous execution path.

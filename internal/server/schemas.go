@@ -332,11 +332,11 @@ func (b *schemaTableBuilder) render() string {
 	return sb.String()
 }
 
-// renderSchema builds the ordered dump: every table's DDL (sorted by
-// qualified name), then every trigger function's definition.
-func renderSchema(tables map[string]*schemaTableBuilder, fns []schemaFunction) []schemaTable {
+// render builds the ordered dump: every table's DDL (sorted by qualified
+// name), then every trigger function's definition.
+func (d *schemaDump) render() []schemaTable {
 	out := []schemaTable{}
-	for _, tb := range tables {
+	for _, tb := range d.tables {
 		out = append(out, schemaTable{
 			Kind:   "table",
 			Schema: tb.Schema,
@@ -344,13 +344,7 @@ func renderSchema(tables map[string]*schemaTableBuilder, fns []schemaFunction) [
 			DDL:    tb.render(),
 		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Schema != out[j].Schema {
-			return out[i].Schema < out[j].Schema
-		}
-		return out[i].Name < out[j].Name
-	})
-	for _, fn := range fns {
+	for _, fn := range d.fns {
 		out = append(out, schemaTable{Kind: "function", Schema: fn.Schema, Name: fn.Name, DDL: fn.Def + ";"})
 	}
 	return out
@@ -360,21 +354,11 @@ func renderSchema(tables map[string]*schemaTableBuilder, fns []schemaFunction) [
 // constraints, indexes, triggers — and the trigger functions, rendered as DDL.
 // System schemas are excluded.
 func dumpSchema(ctx context.Context, conn *pgx.Conn) ([]schemaTable, error) {
-	tables, err := schemaQueryColumns(ctx, conn)
+	d, err := loadSchema(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
-	if err := schemaQueryConstraints(ctx, conn, tables); err != nil {
-		return nil, err
-	}
-	if err := schemaQueryIndexes(ctx, conn, tables); err != nil {
-		return nil, err
-	}
-	fns, err := schemaQueryTriggers(ctx, conn, tables)
-	if err != nil {
-		return nil, err
-	}
-	return renderSchema(tables, fns), nil
+	return d.render(), nil
 }
 
 // handleSchema handles POST /api/databases/schema. It connects to the

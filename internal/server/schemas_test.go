@@ -92,7 +92,7 @@ func TestRenderSchemaSorts(t *testing.T) {
 		"public.alpha": {Schema: "public", Name: "alpha", columns: []schemaColumn{{name: "id", dataType: "integer"}}},
 		"app.events":   {Schema: "app", Name: "events", columns: []schemaColumn{{name: "id", dataType: "integer"}}},
 	}
-	out := renderSchema(tables, nil)
+	out := newSchemaDump(tables, nil).render()
 	if len(out) != 3 {
 		t.Fatalf("expected 3 tables, got %d", len(out))
 	}
@@ -100,7 +100,7 @@ func TestRenderSchemaSorts(t *testing.T) {
 	want := []string{"app.events", "public.alpha", "public.zeta"}
 	for i := range names {
 		if names[i] != want[i] {
-			t.Errorf("renderSchema order[%d] = %s, want %s", i, names[i], want[i])
+			t.Errorf("render order[%d] = %s, want %s", i, names[i], want[i])
 		}
 	}
 }

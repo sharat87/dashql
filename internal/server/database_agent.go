@@ -39,9 +39,11 @@ func databaseSystemPrompt() string {
 	b.WriteString("drop triggers and their functions; and inspect data when a question needs it. Be concise.\n\n")
 
 	b.WriteString("RULES\n")
-	b.WriteString("- The live schema comes with every message: each table with its constraints, indexes and triggers, ")
-	b.WriteString("then the trigger functions. Answer schema questions from it directly — no tool call needed. It is ")
-	b.WriteString("refreshed after every statement you run, so after a change you see the result.\n")
+	b.WriteString("- The live schema index comes with every message: each table with its columns and foreign keys, ")
+	b.WriteString("and the trigger functions by name. It is refreshed after every statement you run, so after a ")
+	b.WriteString("change you see the result. For a table's full DDL — column types, defaults, constraints, indexes, ")
+	b.WriteString("triggers and their functions — call get_table_schema; it needs no approval. Do that before ")
+	b.WriteString("altering a table or answering a question about its types, constraints or triggers.\n")
 	b.WriteString("- Every statement you run goes through execute_sql, and the user approves each call before it runs. ")
 	b.WriteString("Put all the SQL for one change in a single call, and issue all the calls you need in a single ")
 	b.WriteString("message so they are approved as one list. Never say a change was made unless the tool reported it.\n")
@@ -69,6 +71,7 @@ func databaseSystemPrompt() string {
 
 func databaseAgentTools() []chatTool {
 	return []chatTool{
+		getTableSchemaTool(false),
 		{Type: "function", Function: chatToolFunc{
 			Name: toolExecuteSQL,
 			Description: "Run SQL against this database: DDL (ALTER TABLE, CREATE INDEX, CREATE TRIGGER, " +
@@ -111,33 +114,15 @@ func (t *databaseTarget) ephemeral(ctx context.Context) string {
 	fmt.Fprintf(&b, "%q — %s@%s:%d/%s\n", t.d.Title, t.d.User, t.d.Host, t.d.Port, t.d.Database)
 
 	b.WriteString("\n# CURRENT SCHEMA\n")
-	b.WriteString("Live, as of this message: every statement you ran earlier is already reflected.\n\n")
-	entries, err := t.s.fetchSchemaDDL(ctx, t.userID, t.d.ID)
-	if err != nil {
-		b.WriteString("Schema lookup failed: " + err.Error() + "\n")
-		return b.String()
-	}
-	tables, fns := 0, 0
-	for _, e := range entries {
-		if e.Kind == "function" {
-			if fns == 0 {
-				b.WriteString("## TRIGGER FUNCTIONS\n\n")
-			}
-			fns++
-		} else {
-			tables++
-		}
-		b.WriteString(e.DDL)
-		b.WriteString("\n\n")
-	}
-	if tables == 0 {
-		b.WriteString("(no user tables)\n")
-	}
+	b.WriteString("Live, as of this message: every statement you ran earlier is already reflected. " + schemaIndexGuide)
+	b.WriteString(t.s.schemaIndexText(ctx, t.userID, t.d.ID))
 	return b.String()
 }
 
 func (t *databaseTarget) execute(ctx context.Context, call ChatToolCall) (string, bool) {
 	switch call.Function.Name {
+	case toolGetTableSchema:
+		return t.s.getTableSchemaResult(ctx, t.userID, t.d.ID, toolArgStrings(call, "tables")), false
 	case toolExecuteSQL:
 		// Never run here — the loop pauses before reaching execute and the
 		// only resolution is an explicit user approval. Defensive backstop.

@@ -173,6 +173,14 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   browser's zone sent each turn as `clientTimezone`. Reads return
   `nextRuns` (next 3 fire times), which the UI shows in local time.
 - Only the last 20 runs per script are kept.
+- Every agent sees a database's schema the same way
+  (`internal/server/schema_context.go`): a compact index in its ephemeral
+  context each turn — one line per table with column names and `col→table`
+  foreign keys, names only above 300 tables — and one tool,
+  `get_table_schema(tables[])` (plus `database` title for the dashboard and
+  script agents), returning the full DDL of the named tables. Nothing dumps
+  every table's DDL into a prompt; the human Schema pane
+  (`POST /api/databases/schema`) is the only full dump.
 - The agent loop (`internal/server/agent_loop.go`) is generic over an
   `agentTarget`; dashboards, scripts, APIs and databases each implement it
   (prompt, tools, how a tool applies, what "verify" means). The consent-gated tool
@@ -190,9 +198,10 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   database's edit page only) edits no row at all: its one tool is the
   consent-gated `execute_sql`, which here runs ANY SQL — DDL included — but
   only the exact text the user approved, one transaction per call (several
-  statements allowed, all-or-nothing, 60s). The live schema dump rides along
-  every turn, so schema questions need no tool call and a change is visible
-  the turn after it runs. Transcripts live in `llm_messages.database_id`.
+  statements allowed, all-or-nothing, 60s). The live schema index rides
+  along every turn, so a change is visible the turn after it runs;
+  `get_table_schema` gives a table's full DDL. Transcripts live in
+  `llm_messages.database_id`.
 
 ## Environment
 

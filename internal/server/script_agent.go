@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,9 +19,6 @@ import (
 
 const (
 	toolRunScript = "run_script"
-	// toolDatabaseSchema dumps a configured database's DDL. It reads nothing
-	// but schema, changes nothing, and so needs no approval.
-	toolDatabaseSchema = "database_schema"
 	// scriptAgentLogMax bounds how much of a run's log goes back to the model.
 	scriptAgentLogMax = 4000
 )
@@ -84,9 +80,10 @@ func scriptSystemPrompt() string {
 	b.WriteString("Confirm a schedule to the user in THEIR zone, using the next run times the tool reports. ")
 	b.WriteString("Ask when the intended cadence is unclear.\n")
 	b.WriteString("- Log something useful with console.log so a run's outcome is readable from its log.\n")
-	b.WriteString("- Before writing any SQL against a database, call database_schema for it and write the SQL only ")
-	b.WriteString("against the tables and columns it shows. Never invent a table or a column. If the user names a ")
-	b.WriteString("database you can't see in # DATABASES, say so instead of guessing.\n\n")
+	b.WriteString("- Write SQL only against the tables and columns in a database's schema index under # DATABASES; ")
+	b.WriteString("call get_table_schema for the tables you use when you need column types or constraints. Never ")
+	b.WriteString("invent a table or a column. If the user names a database you can't see in # DATABASES, say so ")
+	b.WriteString("instead of guessing.\n\n")
 
 	b.WriteString("TOOL GUIDANCE\n")
 	b.WriteString("- Prefer replace_in_code for small edits: `old` must be an exact substring of the current code that ")
@@ -128,11 +125,7 @@ func scriptAgentTools() []chatTool {
 				`{"old":{"type":"string","description":"Exact substring of the current code to replace (must occur exactly once)."},` +
 				`"new":{"type":"string","description":"The replacement text."}},"required":["old","new"]}`),
 		}},
-		{Type: "function", Function: chatToolFunc{
-			Name:        toolDatabaseSchema,
-			Description: "Show the CREATE TABLE DDL of one of the user's configured databases, by title. Call this before writing SQL against a database.",
-			Parameters:  rawJSON(`{"type":"object","properties":{"database":{"type":"string","description":"The database's title, exactly as listed under # DATABASES."}},"required":["database"]}`),
-		}},
+		getTableSchemaTool(true),
 		{Type: "function", Function: chatToolFunc{
 			Name:        toolRunScript,
 			Description: "Run the script's current code now and return its log and outcome. Use it to verify code you wrote or changed. Never runs without the user's approval.",
@@ -188,15 +181,17 @@ func (t *scriptTarget) ephemeral(ctx context.Context) string {
 	b.WriteString("\n")
 
 	b.WriteString("\n# DATABASES\n")
-	b.WriteString("Configured databases this script may open with db`Title`. Use database_schema before writing SQL.\n")
-	titles, err := scriptDBProvider{s: t.s, userID: t.userID}.titles(ctx)
+	b.WriteString("Configured databases this script may open with db`Title`, each with its schema index. ")
+	b.WriteString(schemaIndexGuide)
+	dbs, err := t.s.databaseTitles(ctx, t.userID)
 	if err != nil {
 		b.WriteString("(lookup failed: " + err.Error() + ")\n")
-	} else if len(titles) == 0 {
+	} else if len(dbs) == 0 {
 		b.WriteString("(none configured)\n")
 	} else {
-		for _, title := range titles {
-			b.WriteString("- " + title + "\n")
+		for _, db := range dbs {
+			b.WriteString("\n## db`" + db.Title + "`\n")
+			b.WriteString(t.s.schemaIndexText(ctx, t.userID, db.ID))
 		}
 	}
 	if t.lastRun != nil {
@@ -322,12 +317,13 @@ func (t *scriptTarget) execute(ctx context.Context, call ChatToolCall) (string, 
 	case "replace_in_code":
 		results, changed := t.executeBatch(ctx, []ChatToolCall{call})
 		return results[0], changed
-	case toolDatabaseSchema:
-		title, ok := str("database")
-		if !ok || strings.TrimSpace(title) == "" {
-			return "error: missing database", false
+	case toolGetTableSchema:
+		title, _ := str("database")
+		dbID, err := scriptDBProvider{s: t.s, userID: t.userID}.resolve(ctx, title)
+		if err != nil {
+			return "error: " + err.Error(), false
 		}
-		return t.databaseSchema(ctx, strings.TrimSpace(title)), false
+		return t.s.getTableSchemaResult(ctx, t.userID, dbID, toolArgStrings(call, "tables")), false
 	case toolRunScript:
 		return "error: running requires user approval and cannot happen autonomously", false
 	default:
@@ -347,41 +343,6 @@ func (t *scriptTarget) executeBatch(ctx context.Context, calls []ChatToolCall) (
 	}
 	t.sc.Code = work
 	return sameResult(len(calls), "ok"), true
-}
-
-// databaseSchema renders the DDL of one of the owner's databases, looked up by
-// the same title a script would use. It never changes the script, so the agent
-// may call it freely.
-func (t *scriptTarget) databaseSchema(ctx context.Context, title string) string {
-	p := scriptDBProvider{s: t.s, userID: t.userID}
-	ids, err := p.idsByTitle(ctx, title)
-	if err != nil {
-		return "error: " + err.Error()
-	}
-	if len(ids) == 0 {
-		titles, err := p.titles(ctx)
-		if err != nil {
-			return "error: " + err.Error()
-		}
-		if len(titles) == 0 {
-			return "error: no databases are configured"
-		}
-		return "error: unknown database " + strconv.Quote(title) + " (configured: " + strings.Join(titles, ", ") + ")"
-	}
-	tables, err := t.s.fetchSchemaDDL(ctx, t.userID, ids[0])
-	if err != nil {
-		return "error: " + err.Error()
-	}
-	if len(tables) == 0 {
-		return "(no user tables in " + title + ")"
-	}
-	var b strings.Builder
-	b.WriteString("# " + title + "\n")
-	for _, tb := range tables {
-		b.WriteString(tb.DDL)
-		b.WriteString("\n\n")
-	}
-	return b.String()
 }
 
 // runApproved runs the saved code (interactive limits) as a recorded manual

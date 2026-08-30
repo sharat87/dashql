@@ -76,10 +76,16 @@ func TestDatabaseAgent(t *testing.T) {
 	}
 	tg := &databaseTarget{s: s, userID: uid, d: &row.Database}
 
-	// The snapshot carries the table before any change.
+	// The snapshot carries the schema index (not full DDL) before any change.
 	snap := tg.ephemeral(ctx)
-	if !strings.Contains(snap, "CREATE TABLE public.db_agent_test") || !strings.Contains(snap, "# DATABASE") {
-		t.Fatalf("ephemeral should carry the schema: %s", snap)
+	if !strings.Contains(snap, "# DATABASE") || !strings.Contains(snap, "# CURRENT SCHEMA") {
+		t.Fatalf("ephemeral should carry the schema index: %s", snap)
+	}
+	if !strings.Contains(snap, "db_agent_test(id, name, updated_at)") {
+		t.Fatalf("index should list the table's columns: %s", snap)
+	}
+	if strings.Contains(snap, "CREATE TABLE") {
+		t.Fatalf("ephemeral should carry the index, not full DDL: %s", snap)
 	}
 
 	// A multi-statement DDL call: column, index, trigger function and trigger
@@ -97,21 +103,33 @@ func TestDatabaseAgent(t *testing.T) {
 		}
 	}
 	snap = tg.ephemeral(ctx)
+	if !strings.Contains(snap, "db_agent_test(id, name, updated_at, note)") {
+		t.Fatalf("index after DDL should show the new column: %s", snap)
+	}
+	if !strings.Contains(snap, "trigger functions: db_agent_test_touch()") {
+		t.Fatalf("index after DDL should list the new trigger function: %s", snap)
+	}
+
+	// get_table_schema gives the full DDL for the tables named — indexes,
+	// triggers and their functions included.
+	ddl, changed := tg.execute(ctx, apiCall("ddl", toolGetTableSchema, map[string]any{"tables": []string{"db_agent_test"}}))
+	if changed {
+		t.Fatalf("get_table_schema should not report a change")
+	}
 	for _, want := range []string{
 		"note text",
 		"CREATE INDEX db_agent_test_note_idx ON public.db_agent_test USING btree (note);",
 		"CREATE TRIGGER db_agent_test_touch BEFORE UPDATE ON public.db_agent_test FOR EACH ROW EXECUTE FUNCTION db_agent_test_touch();",
-		"## TRIGGER FUNCTIONS",
 		"CREATE OR REPLACE FUNCTION public.db_agent_test_touch()",
 		"NEW.updated_at = now()",
 	} {
-		if !strings.Contains(snap, want) {
-			t.Fatalf("schema after DDL should contain %q:\n%s", want, snap)
+		if !strings.Contains(ddl, want) {
+			t.Fatalf("get_table_schema DDL should contain %q:\n%s", want, ddl)
 		}
 	}
 	// The primary key's index is a constraint, not a separate CREATE INDEX.
-	if strings.Contains(snap, "CREATE UNIQUE INDEX db_agent_test_pkey") {
-		t.Fatalf("constraint-backed index should not be listed twice:\n%s", snap)
+	if strings.Contains(ddl, "CREATE UNIQUE INDEX db_agent_test_pkey") {
+		t.Fatalf("constraint-backed index should not be listed twice:\n%s", ddl)
 	}
 
 	// A failure anywhere in the call rolls back everything before it.
