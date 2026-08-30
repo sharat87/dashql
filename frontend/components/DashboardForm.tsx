@@ -24,6 +24,7 @@ import { paramsFromDashboardCode } from "./lib/dashboardCode"
 import { titleSlug } from "./lib/slug"
 import { submitSqlForm } from "./lib/sqlShortcut"
 import { PreviewDashboard } from "./PreviewDashboard"
+import { SchemaPane } from "./SchemaPane"
 import { Tabs } from "./Tabs"
 
 // Dashboard detail route: /d/{id}/{title-slug} (id is the key; the
@@ -822,55 +823,12 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 								label: "Schema",
 								bodyClass: "container py-4",
 								children: (
-									<>
-										{!databaseId && (
-											<div class="text-body-secondary small">
-												Choose a database to see its schema here.
-											</div>
-										)}
-										{databaseId && schemaLoading && (
-											<div class="d-flex align-items-center gap-2 text-body-secondary small">
-												<div
-													class="spinner-border spinner-border-sm text-primary"
-													role="status"
-												/>
-												Loading schema…
-											</div>
-										)}
-										{databaseId && !schemaLoading && schemaError && (
-											<div class="text-danger small">{schemaError}</div>
-										)}
-										{databaseId &&
-											!schemaLoading &&
-											!schemaError &&
-											schema &&
-											schema.length === 0 && (
-												<div class="text-body-secondary small">
-													No tables found.
-												</div>
-											)}
-										{databaseId &&
-											!schemaLoading &&
-											!schemaError &&
-											schema &&
-											schema.length > 0 && (
-												<div class="vstack gap-4">
-													{schema.map((t) => (
-														<div key={`${t.schema}.${t.name}`}>
-															<div class="small fw-bold text-body-secondary mb-1">
-																{t.schema}.{t.name}
-															</div>
-															<pre
-																class="p-3 bg-body-secondary rounded mb-0 overflow-auto"
-																style={{ fontSize: ".8rem" }}
-															>
-																{t.ddl}
-															</pre>
-														</div>
-													))}
-												</div>
-											)}
-									</>
+									<SchemaPane
+										hasDatabase={databaseId !== ""}
+										loading={schemaLoading}
+										error={schemaError}
+										schema={schema}
+									/>
 								),
 							},
 						]}

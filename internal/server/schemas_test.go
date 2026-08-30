@@ -92,7 +92,7 @@ func TestRenderSchemaSorts(t *testing.T) {
 		"public.alpha": {Schema: "public", Name: "alpha", columns: []schemaColumn{{name: "id", dataType: "integer"}}},
 		"app.events":   {Schema: "app", Name: "events", columns: []schemaColumn{{name: "id", dataType: "integer"}}},
 	}
-	out := renderSchema(tables)
+	out := renderSchema(tables, nil)
 	if len(out) != 3 {
 		t.Fatalf("expected 3 tables, got %d", len(out))
 	}

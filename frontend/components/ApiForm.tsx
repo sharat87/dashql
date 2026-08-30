@@ -16,6 +16,7 @@ import { autoResize } from "./lib/autoResize"
 import { paramsFromSQL } from "./lib/params"
 import { submitSqlForm } from "./lib/sqlShortcut"
 import { pendingFromTranscript, useAgentChat } from "./lib/useAgentChat"
+import { SchemaPane } from "./SchemaPane"
 import { Tabs } from "./Tabs"
 
 function apiApprovalKey(id: number): string {
@@ -500,59 +501,6 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 					/>
 				</div>
 			</div>
-		</div>
-	)
-}
-
-// The schema of the selected database, for reference while writing the SQL.
-function SchemaPane({
-	hasDatabase,
-	loading,
-	error,
-	schema,
-}: {
-	hasDatabase: boolean
-	loading: boolean
-	error: string
-	schema: SchemaTable[] | null
-}) {
-	if (!hasDatabase) {
-		return (
-			<div class="text-body-secondary small">
-				Choose a database to see its schema here.
-			</div>
-		)
-	}
-	if (loading) {
-		return (
-			<div class="d-flex align-items-center gap-2 text-body-secondary small">
-				<div
-					class="spinner-border spinner-border-sm text-primary"
-					role="status"
-				/>
-				Loading schema…
-			</div>
-		)
-	}
-	if (error) return <div class="text-danger small">{error}</div>
-	if (!schema || schema.length === 0) {
-		return <div class="text-body-secondary small">No tables found.</div>
-	}
-	return (
-		<div class="vstack gap-4">
-			{schema.map((t) => (
-				<div key={`${t.schema}.${t.name}`}>
-					<div class="small fw-bold text-body-secondary mb-1">
-						{t.schema}.{t.name}
-					</div>
-					<pre
-						class="p-3 bg-body-secondary rounded mb-0 overflow-auto"
-						style={{ fontSize: ".8rem" }}
-					>
-						{t.ddl}
-					</pre>
-				</div>
-			))}
 		</div>
 	)
 }

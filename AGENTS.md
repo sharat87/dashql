@@ -105,6 +105,11 @@ owner has built software this way for 20+ years; follow it, don't fight it.
     `POST /api/apis/{id}/regenerate-key`,
     `POST /api/apis/agent/chat` (same protocol as `/api/agent/chat`),
     `GET|PUT /api/apis/{id}/chat`.
+  - Databases: `GET|POST /api/databases`, `GET|PUT|DELETE /api/databases/{id}`,
+    `POST /api/databases/schema` (DDL dump: tables with constraints, indexes
+    and triggers, then trigger functions — `kind` is `table` or `function`),
+    `POST /api/databases/agent/chat` `{messages, databaseId, approvals?}`
+    (same protocol; no form), `GET|PUT /api/databases/{id}/chat`.
 
 ## Scripts (scheduled JavaScript)
 
@@ -128,8 +133,8 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   `nextRuns` (next 3 fire times), which the UI shows in local time.
 - Only the last 20 runs per script are kept.
 - The agent loop (`internal/server/agent_loop.go`) is generic over an
-  `agentTarget`; dashboards, scripts and APIs each implement it (prompt,
-  tools, how a tool applies, what "verify" means). The consent-gated tool
+  `agentTarget`; dashboards, scripts, APIs and databases each implement it
+  (prompt, tools, how a tool applies, what "verify" means). The consent-gated tool
   (`execute_sql` / `run_script`) never runs without an approval on a resume
   request. Client side, `lib/useAgentChat.ts` owns the turn/approval state.
 - The API agent (`internal/server/api_agent.go`) is the dashboard agent
@@ -140,6 +145,13 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   agent that never creates its row: creating an API mints the one-time key
   the user must see, so in create mode it fills the form in and the user's
   own submit creates the endpoint.
+- The database agent (`internal/server/database_agent.go`, on a saved
+  database's edit page only) edits no row at all: its one tool is the
+  consent-gated `execute_sql`, which here runs ANY SQL — DDL included — but
+  only the exact text the user approved, one transaction per call (several
+  statements allowed, all-or-nothing, 60s). The live schema dump rides along
+  every turn, so schema questions need no tool call and a change is visible
+  the turn after it runs. Transcripts live in `llm_messages.database_id`.
 
 ## Environment
 

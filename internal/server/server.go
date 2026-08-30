@@ -151,6 +151,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/databases":
 		s.routeDatabases(w, r)
 
+	case r.URL.Path == "/api/databases/agent/chat":
+		// The database page's agent. Routed before /api/databases/{id} so
+		// "agent" isn't parsed as an id.
+		s.databaseAgentChat(w, r)
+
 	case r.URL.Path == "/api/databases/schema":
 		// Reconstructed CREATE TABLE statements for a database connection —
 		// by id (stored) or by an explicit spec (as the form is being filled).

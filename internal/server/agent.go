@@ -289,9 +289,8 @@ func appendEphemeralContext(messages []ChatMessage, suffix string) []ChatMessage
 	return out
 }
 
-// fetchSchemaDDL reuses the existing schema dump (connectDatabase +
-// schemaQueryColumns + schemaQueryConstraints + renderSchema) to produce the
-// ordered list of user-table CREATE TABLE statements for database id. The
+// fetchSchemaDDL is the schema dump (dumpSchema) of database id: tables with
+// their constraints, indexes and triggers, then the trigger functions. The
 // fetch is user-scoped so the agent only ever sees the schema of a database
 // the owner controls.
 func (s *Server) fetchSchemaDDL(ctx context.Context, userID, id int64) ([]schemaTable, error) {
@@ -300,15 +299,7 @@ func (s *Server) fetchSchemaDDL(ctx context.Context, userID, id int64) ([]schema
 		return nil, err
 	}
 	defer conn.Close(ctx)
-
-	tables, err := schemaQueryColumns(ctx, conn)
-	if err != nil {
-		return nil, err
-	}
-	if err := schemaQueryConstraints(ctx, conn, tables); err != nil {
-		return nil, err
-	}
-	return renderSchema(tables), nil
+	return dumpSchema(ctx, conn)
 }
 
 // --- tools (server-defined, executed server-side) --------------------------

@@ -1,13 +1,25 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type { Database } from "../types"
+import type { ChatMessage, Database, SchemaTable } from "../types"
+import { AgentChat } from "./AgentChat"
 import {
 	createDatabase,
+	databaseAgentChat,
 	type DatabaseSpec,
 	deleteDatabase,
 	getDatabase,
+	getDatabaseChat,
+	getSchema,
+	saveDatabaseChat,
 	updateDatabase,
 } from "./lib/api"
+import { pendingFromTranscript, useAgentChat } from "./lib/useAgentChat"
 import { Modal } from "./Modal"
+import { SchemaPane } from "./SchemaPane"
+import { Tabs } from "./Tabs"
+
+function databaseApprovalKey(id: number): string {
+	return `dashql:database-approval:${id}`
+}
 
 interface DatabaseFormProps {
 	mode: "create" | "edit"
@@ -67,6 +79,12 @@ function parseUrlSpec(raw: string): Omit<DatabaseSpec, "title"> {
 // The single visible name is `title`. On create the server also live-verifies
 // the connection before saving. The password is required on create; blank on
 // edit means "keep the stored one" (the server never returns it).
+//
+// Create stays the narrow form it always was — there is nothing yet for an
+// agent to look at or a schema to show. Edit mode adds the same right-hand
+// Agent/Schema split every other edit page has: the agent can inspect and
+// change the live schema (DDL, run only after approval); the Schema tab shows
+// it and refetches after every agent turn since the agent may have changed it.
 export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 	const [title, setTitle] = useState("")
 	const [host, setHost] = useState("localhost")
@@ -85,6 +103,35 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 	const [urlInput, setUrlInput] = useState("")
 	const [urlError, setUrlError] = useState("")
 
+	// Edit mode only: which right-hand tab is active, and the schema shown in
+	// it. schemaVersion is bumped after every agent turn (the agent has no
+	// form to hand back — `onForm` fires on an empty object — but it may have
+	// just changed the schema) so the Schema tab's effect refetches.
+	const [rightTab, setRightTab] = useState<"agent" | "schema">("agent")
+	const [schema, setSchema] = useState<SchemaTable[] | null>(null)
+	const [schemaLoading, setSchemaLoading] = useState(false)
+	const [schemaError, setSchemaError] = useState("")
+	const [schemaVersion, setSchemaVersion] = useState(0)
+
+	// The database agent edits the live schema directly (there is no form for
+	// it to fill in — every field here stays the user's own). Only wired up in
+	// edit mode; create has no row yet for it to act on.
+	const chat = useAgentChat<Record<string, never>>({
+		initialId: editId ? Number(editId) : 0,
+		run: (messages, databaseId, approvals) =>
+			databaseAgentChat({ messages, databaseId, approvals }).then((res) => ({
+				...res,
+				targetId: res.databaseId,
+			})),
+		save: saveDatabaseChat,
+		onForm: () => {
+			setSchemaVersion((v) => v + 1)
+		},
+		// Never fires: the agent only ever runs against an existing database.
+		onCreated: () => {},
+		approvalKey: databaseApprovalKey,
+	})
+
 	// Focus targets.
 	const titleRef = useRef<HTMLInputElement | null>(null)
 
@@ -93,12 +140,12 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 		if (!loading) titleRef.current?.focus()
 	}, [loading])
 
-	// Load the existing database when editing.
+	// Load the existing database — and its agent transcript — when editing.
 	useEffect(() => {
 		if (mode !== "edit" || !editId) return
 		let cancelled = false
-		getDatabase(editId)
-			.then((d: Database) => {
+		Promise.all([getDatabase(editId), getDatabaseChat(editId)])
+			.then(([d, msgs]: [Database, ChatMessage[]]) => {
 				if (cancelled) return
 				setTitle(d.title)
 				setHost(d.host)
@@ -106,6 +153,18 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 				setDatabase(d.database)
 				setUser(d.user)
 				setPassword("")
+				chat.load(
+					msgs,
+					pendingFromTranscript(msgs, "execute_sql", (args, toolCallId) => {
+						let sql = ""
+						try {
+							sql = (JSON.parse(args) as { sql?: string }).sql ?? ""
+						} catch {
+							sql = ""
+						}
+						return { toolCallId, sql }
+					}),
+				)
 				setLoading(false)
 			})
 			.catch((err: unknown) => {
@@ -117,6 +176,34 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 			cancelled = true
 		}
 	}, [mode, editId])
+
+	// Fetch the schema for the Schema tab in edit mode — on mount, and again
+	// whenever the agent may have changed it (schemaVersion bumps).
+	useEffect(() => {
+		if (mode !== "edit" || !editId) return
+		let cancelled = false
+		setSchemaLoading(true)
+		setSchemaError("")
+
+		getSchema({ databaseId: Number(editId) })
+			.then((tables) => {
+				if (cancelled) return
+				setSchema(tables)
+				setSchemaLoading(false)
+			})
+			.catch((err: unknown) => {
+				if (cancelled) return
+				setSchema(null)
+				setSchemaError(
+					err instanceof Error ? err.message : "Couldn't load schema",
+				)
+				setSchemaLoading(false)
+			})
+
+		return () => {
+			cancelled = true
+		}
+	}, [mode, editId, schemaVersion])
 
 	function openUrlModal() {
 		setUrlInput("")
@@ -198,8 +285,49 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 		)
 	}
 
-	return (
-		<div class="container py-4" style={{ maxWidth: "40rem" }}>
+	const urlModal = urlOpen && (
+		<Modal title="Fill from DB URL" onClose={closeUrlModal}>
+			<p class="small text-body-secondary mb-0">
+				Paste a Postgres connection URL and we'll fill in the fields. Query
+				parameters are ignored.
+			</p>
+			<input
+				type="text"
+				class={`form-control${urlError ? " is-invalid" : ""}`}
+				placeholder="postgresql://user:pass@host:5432/dbname"
+				value={urlInput}
+				onInput={(e) => setUrlInput((e.target as HTMLInputElement).value)}
+				onKeyDown={(e) => {
+					if (e.key === "Enter") {
+						e.preventDefault()
+						try {
+							applyUrl()
+						} catch (err) {
+							setUrlError(err instanceof Error ? err.message : "Invalid URL")
+						}
+					}
+				}}
+			/>
+			{urlError && <div class="text-danger small">{urlError}</div>}
+			<button
+				type="button"
+				class="btn btn-primary"
+				onClick={() => {
+					try {
+						applyUrl()
+					} catch (err) {
+						setUrlError(err instanceof Error ? err.message : "Invalid URL")
+					}
+				}}
+			>
+				<i class="bi bi-check-lg" />
+				Fill fields
+			</button>
+		</Modal>
+	)
+
+	const formSection = (
+		<>
 			<h1 class="h3 mb-4">
 				{mode === "create" ? "New database" : "Edit database"}
 			</h1>
@@ -347,50 +475,72 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 					)}
 				</div>
 			</form>
+		</>
+	)
 
-			{/* "Fill from DB URL" modal */}
-			{urlOpen && (
-				<Modal title="Fill from DB URL" onClose={closeUrlModal}>
-					<p class="small text-body-secondary mb-0">
-						Paste a Postgres connection URL and we'll fill in the fields. Query
-						parameters are ignored.
-					</p>
-					<input
-						type="text"
-						class={`form-control${urlError ? " is-invalid" : ""}`}
-						placeholder="postgresql://user:pass@host:5432/dbname"
-						value={urlInput}
-						onInput={(e) => setUrlInput((e.target as HTMLInputElement).value)}
-						onKeyDown={(e) => {
-							if (e.key === "Enter") {
-								e.preventDefault()
-								try {
-									applyUrl()
-								} catch (err) {
-									setUrlError(
-										err instanceof Error ? err.message : "Invalid URL",
-									)
-								}
-							}
-						}}
+	if (mode === "create") {
+		return (
+			<div class="container py-4" style={{ maxWidth: "40rem" }}>
+				{formSection}
+				{urlModal}
+			</div>
+		)
+	}
+
+	return (
+		<div class="h-100 overflow-auto">
+			<div class="query-form-split">
+				{/* Left: the database form. */}
+				<div class="query-form-pane">
+					<div class="container py-4">{formSection}</div>
+				</div>
+
+				<div class="query-form-divider" aria-hidden="true" />
+
+				{/* Right: the agent, and this database's schema. */}
+				<div class="query-form-pane d-flex flex-column">
+					<Tabs
+						label="Database tabs"
+						activeKey={rightTab}
+						onTabChange={(k) => setRightTab(k as "agent" | "schema")}
+						tabs={[
+							{
+								key: "agent",
+								label: "Agent",
+								bodyClass: "d-flex flex-column",
+								children: (
+									<AgentChat
+										messages={chat.messages}
+										sending={chat.sending}
+										error={chat.error}
+										onSend={chat.send}
+										pendingApproval={chat.pendingApproval}
+										onSubmitApprovals={chat.submitApprovals}
+										onDenyAll={chat.denyAll}
+										intro="Ask about this database's schema, or tell me what to change — add a column, create or drop an index, write or edit a trigger. I show you every statement and run it only after you approve."
+										placeholder="What should we look at or change?"
+									/>
+								),
+							},
+							{
+								key: "schema",
+								label: "Schema",
+								bodyClass: "container py-4",
+								children: (
+									<SchemaPane
+										hasDatabase={true}
+										loading={schemaLoading}
+										error={schemaError}
+										schema={schema}
+									/>
+								),
+							},
+						]}
 					/>
-					{urlError && <div class="text-danger small">{urlError}</div>}
-					<button
-						type="button"
-						class="btn btn-primary"
-						onClick={() => {
-							try {
-								applyUrl()
-							} catch (err) {
-								setUrlError(err instanceof Error ? err.message : "Invalid URL")
-							}
-						}}
-					>
-						<i class="bi bi-check-lg" />
-						Fill fields
-					</button>
-				</Modal>
-			)}
+				</div>
+			</div>
+
+			{urlModal}
 		</div>
 	)
 }

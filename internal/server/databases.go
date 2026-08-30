@@ -158,8 +158,12 @@ func (s *Server) routeDatabases(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// routeDatabaseDetail handles /api/databases/{id}.
+// routeDatabaseDetail handles /api/databases/{id} and /api/databases/{id}/chat.
 func (s *Server) routeDatabaseDetail(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/chat") {
+		s.routeDatabaseChat(w, r)
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		s.getDatabase(w, r)

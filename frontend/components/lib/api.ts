@@ -18,6 +18,7 @@ import type {
 	Param,
 	RunOptions,
 	RunResult,
+	SchemaTable,
 	Script,
 	ScriptRun,
 	User,
@@ -506,13 +507,6 @@ export async function deleteDatabase(id: number | string): Promise<void> {
 	await request<{ ok: true }>(`/api/databases/${id}`, { method: "DELETE" })
 }
 
-// ScheduleTable is one table's reconstructed CREATE TABLE statement.
-export interface SchemaTable {
-	schema: string
-	name: string
-	ddl: string
-}
-
 // getSchema returns formatted CREATE TABLE statements for a database
 // connection. It accepts either a saved databaseId (whose stored connection,
 // including its password, is used) or explicit connection fields, or both —
@@ -526,6 +520,53 @@ export async function getSchema(
 		body: payload,
 	})
 	return d.schema
+}
+
+// One turn of the database agent (same protocol as agentChat: the server owns
+// the tool loop and may pause for approval of an execute_sql, which here may
+// be DDL — ALTER TABLE, CREATE INDEX, CREATE/REPLACE a trigger function —
+// possibly several statements). The database has no form for the agent to
+// edit, so `form` is always an empty object; the agent's edits land straight
+// on the database's own schema via execute_sql.
+export interface DatabaseAgentChatResult {
+	messages: ChatMessage[]
+	form: Record<string, never>
+	databaseId: number
+	stopped: boolean
+	awaitingApproval?: boolean
+	pendingQueries?: AgentPendingQuery[]
+}
+
+export function databaseAgentChat(body: {
+	messages: ChatMessage[]
+	databaseId: number
+	approvals?: AgentApproval[]
+}): Promise<DatabaseAgentChatResult> {
+	return request<DatabaseAgentChatResult>("/api/databases/agent/chat", {
+		method: "POST",
+		body,
+	})
+}
+
+// getDatabaseChat loads a database's saved Agent chat transcript.
+export async function getDatabaseChat(
+	id: number | string,
+): Promise<ChatMessage[]> {
+	const d = await request<{ messages: ChatMessage[] }>(
+		`/api/databases/${id}/chat`,
+	)
+	return d.messages
+}
+
+// saveDatabaseChat persists a database's Agent chat transcript.
+export async function saveDatabaseChat(
+	id: number | string,
+	messages: ChatMessage[],
+): Promise<void> {
+	await request<{ ok: true }>(`/api/databases/${id}/chat`, {
+		method: "PUT",
+		body: { messages },
+	})
 }
 
 // --- scripts ---------------------------------------------------------------

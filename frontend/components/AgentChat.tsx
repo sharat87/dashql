@@ -302,9 +302,9 @@ function ApprovalList({
 									/>
 									<span class="small text-body-secondary">
 										{queries.length > 1
-											? `${q.sql !== undefined ? "Query" : "Run"} ${queries.indexOf(q) + 1}`
+											? `${q.sql !== undefined ? "SQL" : "Run"} ${queries.indexOf(q) + 1}`
 											: q.sql !== undefined
-												? "Query"
+												? "SQL"
 												: "Run"}
 									</span>
 								</label>
