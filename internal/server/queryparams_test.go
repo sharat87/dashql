@@ -229,20 +229,20 @@ func TestRunRequestValidate(t *testing.T) {
 func intPtr(v int) *int { return &v }
 
 func TestValidateDashboardSpec(t *testing.T) {
-	dbID := int64(1)
 	valid := &Dashboard{
-		Title:      "Errors",
-		Code:       `function main() { return sqlToTable("SELECT * FROM errors") }`,
-		DatabaseID: &dbID,
+		Title: "Errors",
+		Code:  "function main() { return sqlToTable(db`Local`, \"SELECT * FROM errors\") }",
 	}
 	if err := validateDashboardSpec(valid); err != nil {
 		t.Fatalf("valid dashboard rejected: %v", err)
 	}
 
+	// validateDashboardSpec no longer requires a database — the code names its
+	// own (or doesn't yet, for a brand-new dashboard); only title and code are
+	// checked here.
 	cases := map[string]*Dashboard{
-		"empty title": {Title: "", Code: "function main() {}", DatabaseID: &dbID},
-		"empty code":  {Title: "T", Code: "  ", DatabaseID: &dbID},
-		"no database": {Title: "T", Code: "function main() {}"},
+		"empty title": {Title: "", Code: "function main() {}"},
+		"empty code":  {Title: "T", Code: "  "},
 	}
 	for name, d := range cases {
 		if err := validateDashboardSpec(d); err == nil {
@@ -258,7 +258,7 @@ func TestValidateDashboardSpec(t *testing.T) {
 		"update t set x = 2",
 		"DELETE FROM t",
 	} {
-		if _, err := evalDashboardScript(`function main() { return sqlToTable("` + sql + `") }`); err == nil {
+		if _, err := evalDashboardScript("function main() { return sqlToTable(db`Local`, \"" + sql + "\") }"); err == nil {
 			t.Errorf("evalDashboardScript(%q) should reject a write, got nil", sql)
 		}
 	}

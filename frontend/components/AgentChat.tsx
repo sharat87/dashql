@@ -307,6 +307,11 @@ function ApprovalList({
 												? "SQL"
 												: "Run"}
 									</span>
+									{q.database && (
+										<span class="small text-body-tertiary">
+											on {q.database}
+										</span>
+									)}
 								</label>
 								{q.sql !== undefined ? (
 									<pre

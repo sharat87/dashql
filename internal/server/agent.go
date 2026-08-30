@@ -109,20 +109,20 @@ func validateTranscript(messages []ChatMessage) error {
 // agentForm is the dashboard-edit form state. The client sends the full form
 // with every request; the server runs the tool loop against a server-side copy
 // and returns the resulting form. It is stateless across requests — nothing is
-// held between them. databaseId is 0 when no database is selected. Params carry
-// no metadata — they are the SQL's $placeholder names, derived server-side from
-// the SQL (see paramsFromSQL), never authored by the client or the agent.
+// held between them. There is no database field: the code names its database
+// (sqlToTable(db`Title`, sql)). Params carry no metadata — they are the SQL's
+// $placeholder names, derived server-side from the SQL (see paramsFromSQL),
+// never authored by the client or the agent.
 type agentForm struct {
 	Title       string      `json:"title,omitempty"`
 	Description string      `json:"description,omitempty"`
 	Code        string      `json:"code,omitempty"`
 	Params      []BindParam `json:"params,omitempty"`
-	DatabaseID  int64       `json:"databaseId"`
 }
 
 // agentChatRequest is the POST /api/agent/chat payload. Form is a pointer so a
 // missing form key is distinguishable from an empty one (a missing form is
-// invalid; a form without databaseId is fine). dashboardId is the dashboard the
+// invalid; an empty form is fine). dashboardId is the dashboard the
 // agent is editing: 0 means the dashboard does not exist yet and is created on
 // the agent's first persisted edit (see agentChat).
 //
@@ -157,6 +157,8 @@ type agentApproval struct {
 type agentPendingQuery struct {
 	ToolCallID string `json:"toolCallId"`
 	SQL        string `json:"sql,omitempty"`
+	// Database is the title the SQL would run against (dashboard agent).
+	Database string `json:"database,omitempty"`
 	// Label describes a pending call that has no SQL to show (a script run).
 	Label string `json:"label,omitempty"`
 }
@@ -179,7 +181,9 @@ func systemPrompt() string {
 
 	b.WriteString("RUNTIME\n")
 	b.WriteString("- A dashboard defines function main() and returns one widget description. In v1 the only supported widget is a table.\n")
-	b.WriteString("- Use sqlToTable(sql) to build that widget. The SQL must be a read-only Postgres SELECT or WITH query.\n")
+	b.WriteString("- Use sqlToTable(db`Title`, sql) to build that widget: db`Title` names one of the user's configured databases ")
+	b.WriteString("BY TITLE — a template tag with a literal title, exactly as listed under # DATABASES (no ${} interpolation, ")
+	b.WriteString("no db(\"Title\")). The SQL must be a read-only Postgres SELECT or WITH query.\n")
 	b.WriteString("- Bind parameters in the SQL use $name placeholders where name matches [A-Za-z_][A-Za-z0-9_]* ")
 	b.WriteString("(e.g. $level) — NOT $1 positional arguments. Params are a pure function of the SQL returned from sqlToTable: ")
 	b.WriteString("the set of params is exactly the set of $placeholders, re-derived on every code change.\n")
@@ -195,10 +199,10 @@ func systemPrompt() string {
 	b.WriteString("and the dashboard has no title yet, also set an appropriate descriptive title (set_title) rather than ")
 	b.WriteString("leaving it empty.\n")
 	b.WriteString("- Every code change (set_code, replace_in_code) is syntax-checked, evaluated, and its returned table SQL is verified ")
-	b.WriteString("against the selected database before it is applied. On failure the edit is NOT applied and the tool reports the error.\n")
-	b.WriteString("- You cannot change the database — only the user picks it. Never invent tables or columns ")
-	b.WriteString("that aren't in the schema.\n")
-	b.WriteString("- You may run read-only SELECT queries against the database (execute_sql) to inspect the shape of the data — ")
+	b.WriteString("against the database it names before it is applied. On failure the edit is NOT applied and the tool reports the error.\n")
+	b.WriteString("- Pick the database whose schema fits what the user asks for; if it is unclear which one they mean, ask. ")
+	b.WriteString("Never invent tables or columns that aren't in the schema.\n")
+	b.WriteString("- You may run read-only SELECT queries against a database (execute_sql, with its title) to inspect the shape of the data — ")
 	b.WriteString("column vocabulary, date formats, sample rows, join-key formats. Keep them minimal and small-result, and always ")
 	b.WriteString("LIMIT them. Every execute_sql must be approved by the user before it runs. If you need several inspections, ")
 	b.WriteString("issue all the execute_sql calls you need in a single assistant message — they are presented to the user as one ")
@@ -208,44 +212,43 @@ func systemPrompt() string {
 	return b.String()
 }
 
-// ephemeralContext renders the volatile part of the context — the current form
-// state and, when a database is selected, the target schema's DDL. It is
-// appended to the tail of the transcript at request time on a copy and is never
-// persisted to llm_messages, so it reflects the live form on every request
-// (including mid-turn tool continuations) without ever being replayed from
-// stale history.
-// ephemeralContext renders the volatile part of the context — the current
-// dashboard state (the persisted row the agent is editing) and, when a database
-// is selected, the target schema's DDL. It is appended to the tail of the
+// ephemeralContext renders the volatile part of the context — every one of
+// the user's databases with its schema DDL, and the current dashboard state
+// (the persisted row the agent is editing). It is appended to the tail of the
 // transcript at request time on a copy and is never persisted to llm_messages,
 // so it reflects the live dashboard on every request (including mid-turn tool
-// continuations) without ever being replayed from stale history.
+// continuations) without ever being replayed from stale history. All schemas
+// ride along, rather than one on demand, because the agent's first job is to
+// write SQL and the code names the database itself.
 func (s *Server) ephemeralContext(ctx context.Context, userID int64, d *Dashboard) string {
 	var b strings.Builder
 
-	dbID := int64(0)
-	if d.DatabaseID != nil {
-		dbID = *d.DatabaseID
-	}
-
-	b.WriteString("\n\n# DATABASE SCHEMA\n")
-	if dbID > 0 {
-		b.WriteString("(target database " + fmt.Sprintf("%d", dbID) + " DDL)\n")
-		tables, err := s.fetchSchemaDDL(ctx, userID, dbID)
-		if err != nil {
-			b.WriteString("Schema lookup failed: " + err.Error() + "\n")
-		} else if len(tables) == 0 {
-			b.WriteString("(no user tables found)\n")
-		} else {
+	b.WriteString("\n\n# DATABASES\n")
+	dbs, err := s.databaseTitles(ctx, userID)
+	switch {
+	case err != nil:
+		b.WriteString("(lookup failed: " + err.Error() + ")\n")
+	case len(dbs) == 0:
+		b.WriteString("(none configured — you can't write SQL until the user adds a database)\n")
+	default:
+		b.WriteString("The user's configured databases, each with its schema DDL. Name one with db`Title` exactly as headed.\n")
+		for _, db := range dbs {
+			b.WriteString("\n## db`" + db.Title + "`\n")
+			tables, err := s.fetchSchemaDDL(ctx, userID, db.ID)
+			if err != nil {
+				b.WriteString("Schema lookup failed: " + err.Error() + "\n")
+				continue
+			}
+			if len(tables) == 0 {
+				b.WriteString("(no user tables found)\n")
+				continue
+			}
 			for _, t := range tables {
 				b.WriteString(t.DDL)
 				b.WriteString("\n\n")
 			}
 		}
 		b.WriteString("Base your SQL only on the tables above.")
-	} else {
-		b.WriteString("(no database selected — you don't have schema information. ")
-		b.WriteString("Ask the user about this if needed; you can't write SQL without it.)")
 	}
 
 	b.WriteString("\n\n# CURRENT DASHBOARD\n")
@@ -361,9 +364,10 @@ func agentTools() []chatTool {
 			Type: "function",
 			Function: chatToolFunc{
 				Name:        toolExecuteSQL,
-				Description: "Run any read-only SELECT query against the selected database and return its rows. Use for minimal, small-result, simple queries to inspect data shapes: distinct values of a column, a few sample rows, join-key formats, date/time formats. Always LIMIT your results and fetch only what you need. This tool is never run autonomously — the user must approve each query before it executes; if they deny it (they may give a reason), adjust your approach and do not retry the same query.",
+				Description: "Run any read-only SELECT query against one of the user's databases, by title, and return its rows. Use for minimal, small-result, simple queries to inspect data shapes: distinct values of a column, a few sample rows, join-key formats, date/time formats. Always LIMIT your results and fetch only what you need. This tool is never run autonomously — the user must approve each query before it executes; if they deny it (they may give a reason), adjust your approach and do not retry the same query.",
 				Parameters: rawJSON(`{"type":"object","properties":` +
-					`{"sql":{"type":"string","description":"A read-only SELECT query. Prefer small results with LIMIT."}},"required":["sql"]}`),
+					`{"database":{"type":"string","description":"The title of the database to query, exactly as listed under # DATABASES."},` +
+					`"sql":{"type":"string","description":"A read-only SELECT query. Prefer small results with LIMIT."}},"required":["database","sql"]}`),
 			},
 		},
 	}
@@ -383,15 +387,15 @@ func userQueryError(err error) string {
 }
 
 // verifyDashboardCode syntax-checks and evaluates a would-be dashboard source,
-// then verifies the returned table SQL against the configured database. It
+// then verifies the returned table SQL against the database the code named. It
 // returns the inferred params (names from the returned SQL, types from the
 // target schema) and a user-facing error string, "" on success.
-func (s *Server) verifyDashboardCode(ctx context.Context, userID, databaseID int64, code string) ([]BindParam, string) {
+func (s *Server) verifyDashboardCode(ctx context.Context, userID int64, code string) ([]BindParam, string) {
 	res, err := evalDashboardScript(code)
 	if err != nil {
 		return nil, err.Error()
 	}
-	ps, err := s.inferParamsForDB(ctx, userID, databaseID, res.Widget.SQL)
+	ps, err := s.inferParamsForWidget(ctx, userID, res.Widget)
 	if err != nil {
 		return paramsFromSQL(res.Widget.SQL), userQueryError(err)
 	}
@@ -401,20 +405,16 @@ func (s *Server) verifyDashboardCode(ctx context.Context, userID, databaseID int
 // dashboardToAgentForm converts a Dashboard back to the client-facing form
 // shape carried in the /api/agent/chat response.
 func dashboardToAgentForm(d *Dashboard) agentForm {
-	f := agentForm{
+	return agentForm{
 		Title:       d.Title,
 		Description: d.Description,
 		Code:        d.Code,
 		Params:      d.Params,
 	}
-	if d.DatabaseID != nil {
-		f.DatabaseID = *d.DatabaseID
-	}
-	return f
 }
 
-// executeAgentQuery runs a user-approved read-only SELECT against the selected
-// database and renders a compact summary for the transcript: up to
+// executeAgentQuery runs a user-approved read-only SELECT against one of the
+// user's databases and renders a compact summary for the transcript: up to
 // executeSQLMaxRows rows, each cell truncated to executeSQLMaxCell runes. It
 // runs in a read-only transaction (AccessMode ReadOnly) so an approved query is
 // still forbidden from writing to or locking rows on the target database — a
@@ -576,7 +576,7 @@ func countReplacements(old, src string) (count int, idx int) {
 // are applied. Verifying each replacement in isolation would reject exactly
 // those coupled batches, which is why this applies every replacement to a
 // working copy first and then verifies the combined code once against the
-// selected database.
+// database it names.
 //
 // The batch is all-or-nothing: dash is only mutated (and so only persisted by
 // the caller) when every replacement matches exactly once and the combined code
@@ -584,14 +584,6 @@ func countReplacements(old, src string) (count int, idx int) {
 // success, or the specific error (a bad match, or the combined verification
 // failure) on failure. The callers guarantee every element is a replace_in_code.
 func (s *Server) executeReplaceBatch(ctx context.Context, userID int64, dash *Dashboard, calls []ChatToolCall) ([]string, bool) {
-	dbID := int64(0)
-	if dash.DatabaseID != nil {
-		dbID = *dash.DatabaseID
-	}
-	if dbID <= 0 {
-		return sameResult(len(calls), "error: no database selected, can't verify dashboard code"), false
-	}
-
 	// Phase 1: apply every replacement to a working copy (see
 	// applyReplacements) — the dashboard is untouched until the whole batch
 	// verifies.
@@ -600,10 +592,10 @@ func (s *Server) executeReplaceBatch(ctx context.Context, userID int64, dash *Da
 		return failures, false
 	}
 
-	// Phase 2: verify the combined code once against the database. On failure
-	// nothing is committed; every call in the batch sees the same error so the
-	// model knows the batch as a whole didn't land.
-	newParams, msg := s.verifyDashboardCode(ctx, userID, dbID, workCode)
+	// Phase 2: verify the combined code once against the database it names.
+	// On failure nothing is committed; every call in the batch sees the same
+	// error so the model knows the batch as a whole didn't land.
+	newParams, msg := s.verifyDashboardCode(ctx, userID, workCode)
 	if msg != "" {
 		return sameResult(len(calls), "error: verification failed: "+msg), false
 	}
@@ -618,7 +610,7 @@ func (s *Server) executeReplaceBatch(ctx context.Context, userID int64, dash *Da
 // becomes the tool-role message content, plus whether a field actually changed
 // (and therefore must be persisted). It mutates dash in place. Code-changing
 // tools (set_code, replace_in_code) verify the new dashboard code against the
-// configured database before applying: on failure the edit is NOT applied and
+// database it names before applying: on failure the edit is NOT applied and
 // the verification error is returned so the model can correct and retry.
 func (s *Server) executeTool(ctx context.Context, userID int64, dash *Dashboard, call ChatToolCall) (string, bool) {
 	var args map[string]any
@@ -628,11 +620,6 @@ func (s *Server) executeTool(ctx context.Context, userID int64, dash *Dashboard,
 	str := func(k string) (string, bool) {
 		v, ok := args[k].(string)
 		return v, ok
-	}
-
-	dbID := int64(0)
-	if dash.DatabaseID != nil {
-		dbID = *dash.DatabaseID
 	}
 
 	switch call.Function.Name {
@@ -655,10 +642,7 @@ func (s *Server) executeTool(ctx context.Context, userID int64, dash *Dashboard,
 		if !ok {
 			return "error: missing code", false
 		}
-		if dbID <= 0 {
-			return "error: no database selected, can't verify dashboard code", false
-		}
-		newParams, msg := s.verifyDashboardCode(ctx, userID, dbID, newCode)
+		newParams, msg := s.verifyDashboardCode(ctx, userID, newCode)
 		if msg != "" {
 			return "error: verification failed: " + msg, false
 		}
@@ -680,10 +664,7 @@ func (s *Server) executeTool(ctx context.Context, userID int64, dash *Dashboard,
 			return "error: old appears more than once", false
 		}
 		newCode := dash.Code[:idx] + new + dash.Code[idx+len(old):]
-		if dbID <= 0 {
-			return "error: no database selected, can't verify dashboard code", false
-		}
-		newParams, msg := s.verifyDashboardCode(ctx, userID, dbID, newCode)
+		newParams, msg := s.verifyDashboardCode(ctx, userID, newCode)
 		if msg != "" {
 			return "error: verification failed: " + msg, false
 		}
@@ -790,7 +771,7 @@ func (s *Server) callDeepInfra(ctx context.Context, apiKey, prompt string, tools
 // server-side working copy of the form: each iteration appends the ephemeral
 // context snapshot (live form + schema) to the last message, calls DeepInfra,
 // and executes any tool call server-side against the working copy. SQL-editing
-// tools verify the new SQL against the selected database before applying (see
+// tools verify the new SQL against the database the code names before applying (see
 // executeTool). The turn ends when the model stops calling tools or the cap is
 // hit, and the complete transcript plus the resulting form are returned so the
 // client can commit them wholesale. Validation failures are 400 before any
@@ -838,9 +819,7 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 	// persisted row (the database is the authoritative source — the client
 	// form is a just-view of it, so the agent sees the last saved state). In
 	// create mode there is no row yet, so the agent builds a brand-new one and
-	// creates it on its first persisted edit. A database is a hard prerequisite
-	// either way (the agent needs schema + verification), so require it up
-	// front for creation rather than discovering it mid-turn.
+	// creates it on its first persisted edit.
 	var dash *Dashboard
 	if req.DashboardID > 0 {
 		d, err := s.fetchDashboard(r.Context(), uid, req.DashboardID)
@@ -854,24 +833,11 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 		}
 		dash = d
 	} else {
-		if form.DatabaseID <= 0 {
-			http.Error(w, `{"error":"select a database first — the agent needs one to build and verify the dashboard"}`, http.StatusBadRequest)
-			return
-		}
-		// The first persisted edit inserts this id as the dashboard's
-		// database, so it must be one of the user's own — as with every
-		// other cross-user id, a foreign one is simply "not found".
-		if _, err := s.fetchDatabase(r.Context(), uid, form.DatabaseID); err != nil {
-			handleQueryErr(w, err)
-			return
-		}
-		dbID := form.DatabaseID
 		dash = &Dashboard{
 			Title:       form.Title,
 			Description: form.Description,
 			Code:        form.Code,
 			Params:      form.Params,
-			DatabaseID:  &dbID,
 		}
 	}
 
@@ -901,12 +867,13 @@ func (t *dashboardTarget) execute(ctx context.Context, call ChatToolCall) (strin
 	return t.s.executeTool(ctx, t.userID, t.dash, call)
 }
 func (t *dashboardTarget) runApproved(ctx context.Context, call ChatToolCall) string {
-	dbID := int64(0)
-	if t.dash.DatabaseID != nil {
-		dbID = *t.dash.DatabaseID
+	title := toolArgString(call, "database")
+	if strings.TrimSpace(title) == "" {
+		return "error: execute_sql needs the database's title"
 	}
-	if dbID <= 0 {
-		return "error: no database selected; cannot run the query"
+	dbID, err := scriptDBProvider{s: t.s, userID: t.userID}.resolve(ctx, title)
+	if err != nil {
+		return "error: " + err.Error()
 	}
 	return t.s.executeAgentQuery(ctx, t.userID, dbID, toolArgString(call, "sql"))
 }
@@ -920,7 +887,7 @@ func (t *dashboardTarget) idKey() string { return "dashboardId" }
 func (t *dashboardTarget) id() int64     { return t.dash.ID }
 func (t *dashboardTarget) form() any     { return dashboardToAgentForm(t.dash) }
 func (t *dashboardTarget) describePending(call ChatToolCall) agentPendingQuery {
-	return agentPendingQuery{ToolCallID: call.ID, SQL: toolArgString(call, "sql")}
+	return agentPendingQuery{ToolCallID: call.ID, SQL: toolArgString(call, "sql"), Database: toolArgString(call, "database")}
 }
 
 // resolveApprovals is the dashboard-flavoured resolveApprovalsFor (see

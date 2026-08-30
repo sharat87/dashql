@@ -185,11 +185,10 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
 		SELECT d.id, d.title, d.host, d.port, d.database, d."user", d.password,
 		       d.created_at, d.updated_at,
-		       count(DISTINCT dash.id)::int AS dashboard_count,
+		       (SELECT count(*) FROM dashboard_databases dd WHERE dd.database_id = d.id)::int AS dashboard_count,
 		       count(DISTINCT api.id)::int AS api_count,
 		       (SELECT count(*) FROM script_databases sd WHERE sd.database_id = d.id)::int AS script_count
 		FROM databases d
-		LEFT JOIN dashboards dash ON dash.database_id = d.id AND dash.user_id = d.user_id
 		LEFT JOIN apis api ON api.database_id = d.id AND api.user_id = d.user_id
 		WHERE d.user_id = $1
 		GROUP BY d.id
@@ -346,7 +345,7 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if spec.Title != existing.Title {
-		if err := renameDatabaseInScripts(r.Context(), tx, uid, id, existing.Title, spec.Title); err != nil {
+		if err := renameDatabaseInCode(r.Context(), tx, uid, id, existing.Title, spec.Title); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -374,7 +373,8 @@ func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 	uid := currentUser(r).ID
 	var refCount int
 	err := s.db.QueryRow(r.Context(), `
-		SELECT (SELECT count(*) FROM dashboards WHERE database_id = $1 AND user_id = $2)
+		SELECT (SELECT count(*) FROM dashboard_databases dd JOIN dashboards da ON da.id = dd.dashboard_id
+		        WHERE dd.database_id = $1 AND da.user_id = $2)
 		     + (SELECT count(*) FROM apis WHERE database_id = $1 AND user_id = $2)
 		     + (SELECT count(*) FROM script_databases sd JOIN scripts sc ON sc.id = sd.script_id
 		        WHERE sd.database_id = $1 AND sc.user_id = $2)
@@ -412,6 +412,31 @@ func normPort(p int) int {
 		return 5432
 	}
 	return p
+}
+
+// databaseTitle is one of a user's databases by id and title, for listings
+// that name databases the way code does.
+type databaseTitle struct {
+	ID    int64
+	Title string
+}
+
+// databaseTitles lists the user's databases by title order.
+func (s *Server) databaseTitles(ctx context.Context, userID int64) ([]databaseTitle, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, title FROM databases WHERE user_id = $1 ORDER BY title`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []databaseTitle
+	for rows.Next() {
+		var d databaseTitle
+		if err := rows.Scan(&d.ID, &d.Title); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 // connectDatabase opens a live connection to database id and returns it. The

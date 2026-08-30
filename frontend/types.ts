@@ -41,15 +41,18 @@ export interface Database {
 
 // A dashboard is authored in JavaScript and currently returns one table widget
 // backed by SQL. It has no name (and no API key) — its URL slug is derived
-// from `title`. `code` and `params` are present only in single-fetch
-// (GET /api/dashboards/:id) responses; list items omit them.
+// from `title`. It also carries no database id: the code names its database
+// with a literal db`Title` template tag, exactly like scripts. `code` and
+// `params` are present only in single-fetch (GET /api/dashboards/:id)
+// responses; list items omit them. `databases` is the list of database titles
+// the code resolves to (may be empty).
 export interface Dashboard {
 	id: number
 	title: string
 	description: string
-	databaseId?: number
 	code?: string
 	params?: Param[]
+	databases: string[]
 	createdAt: string
 	updatedAt: string
 }
@@ -180,6 +183,10 @@ export interface AgentPendingQuery {
 	// with nothing to show (a script run_script).
 	sql?: string
 	label?: string
+	// The database title the agent wants to query, when it named one (e.g. a
+	// dashboard agent's execute_sql against a db`Title` it references). Shown
+	// as a small muted "on Title" label next to the SQL.
+	database?: string
 }
 
 // AgentApproval is a user's verdict on one pending execute_sql (mirrors

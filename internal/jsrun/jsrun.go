@@ -456,17 +456,17 @@ func (s *dbSession) closeAll() {
 	s.handles = nil
 }
 
-// dbTagUsage is the error a wrong call shape gets. The literal-title rule is
-// not stylistic: the server scans script source for db`Title` to record which
+// DBTagUsage is the error a wrong call shape gets. The literal-title rule is
+// not stylistic: the server scans script and dashboard source for db`Title` to record which
 // databases a script uses, and an interpolated title would be invisible to it.
-const dbTagUsage = "db must be used as db`Title` with a literal title (no ${} interpolation), " +
-	"so scripts that use a database can be found"
+const DBTagUsage = "db must be used as db`Title` with a literal title (no ${} interpolation), " +
+	"so the code that uses a database can be found"
 
-// dbTagTitle enforces the tag shape: exactly one string piece, no
+// DBTagTitle enforces the tag shape: exactly one string piece, no
 // interpolations. A template tag is called with (stringsArray, ...values),
 // where the array carries a `raw` property — that is what distinguishes
 // db`Local` from db("Local").
-func dbTagTitle(call goja.FunctionCall) (string, bool) {
+func DBTagTitle(call goja.FunctionCall) (string, bool) {
 	if len(call.Arguments) != 1 {
 		return "", false
 	}
@@ -500,9 +500,9 @@ func dbHandleObject(ctx context.Context, vm *goja.Runtime, dbs *dbSession, call 
 	if dbs.provider == nil {
 		panic(newError(vm, "database access is not available here"))
 	}
-	title, ok := dbTagTitle(call)
+	title, ok := DBTagTitle(call)
 	if !ok {
-		panic(newError(vm, dbTagUsage))
+		panic(newError(vm, DBTagUsage))
 	}
 	obj := vm.NewObject()
 	obj.Set("title", title)

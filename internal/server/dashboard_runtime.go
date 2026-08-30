@@ -11,9 +11,12 @@ import (
 )
 
 // dashboardWidget is the minimal server-side UI spec a dashboard script may
-// return in v1: exactly one table backed by SQL.
+// return in v1: exactly one table backed by SQL, run against the database the
+// code named by title (sqlToTable(db`Title`, sql)). The JS never queries
+// anything itself — it describes the widget and the server runs it.
 type dashboardWidget struct {
 	Type string `json:"type"`
+	DB   string `json:"db"`
 	SQL  string `json:"sql"`
 }
 
@@ -70,6 +73,9 @@ __dashql_main()
 	if w.Type != "table" {
 		return dashboardScriptResult{}, fmt.Errorf("dashboard main() must return a table widget")
 	}
+	if strings.TrimSpace(w.DB) == "" {
+		return dashboardScriptResult{}, fmt.Errorf("table database is required")
+	}
 	if strings.TrimSpace(w.SQL) == "" {
 		return dashboardScriptResult{}, fmt.Errorf("table sql is required")
 	}
@@ -79,19 +85,40 @@ __dashql_main()
 	return dashboardScriptResult{Widget: w}, nil
 }
 
+// dashboardPrelude defines the widget constructors. sqlToTable takes the
+// database first, as the handle db`Title` returns — a plain marker object; the
+// title is what the widget carries out.
 func dashboardPrelude() string {
 	return `
-function sqlToTable(sql) {
-  if (typeof sql !== "string" || sql.trim() === "") {
-    throw new Error("sqlToTable(sql): sql must be a non-empty string")
+function sqlToTable(db, sql) {
+  if (db === null || typeof db !== "object" || typeof db.database !== "string") {
+    throw new Error("sqlToTable(db\x60Title\x60, sql): the first argument must be a database, as in db\x60Title\x60")
   }
-  return { type: "table", sql: sql }
+  if (typeof sql !== "string" || sql.trim() === "") {
+    throw new Error("sqlToTable(db\x60Title\x60, sql): sql must be a non-empty string")
+  }
+  return { type: "table", db: db.database, sql: sql }
 }
 `
 }
 
+// installDashboardGlobals installs the dashboard sandbox: a no-op console and
+// the db`Title` tag. Unlike a script's db, a dashboard's opens nothing — it
+// returns {database: "Title"} for sqlToTable to carry, and the server resolves
+// the title when it runs the widget. The tag shape (one literal piece, no
+// interpolation) is the same rule as scripts, for the same reason: the source
+// is scanned for db`Title` to record which databases a dashboard uses.
 func installDashboardGlobals(vm *goja.Runtime) {
 	vm.Set("console", vm.NewObject())
+	vm.Set("db", func(call goja.FunctionCall) goja.Value {
+		title, ok := jsrun.DBTagTitle(call)
+		if !ok {
+			panic(vm.NewTypeError(jsrun.DBTagUsage))
+		}
+		obj := vm.NewObject()
+		obj.Set("database", title)
+		return obj
+	})
 }
 
 func dashboardJSError(err error) error {

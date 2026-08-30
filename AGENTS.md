@@ -105,11 +105,36 @@ owner has built software this way for 20+ years; follow it, don't fight it.
     `POST /api/apis/{id}/regenerate-key`,
     `POST /api/apis/agent/chat` (same protocol as `/api/agent/chat`),
     `GET|PUT /api/apis/{id}/chat`.
+  - Dashboards: `GET|POST /api/dashboards`, `GET|PUT|DELETE /api/dashboards/{id}`,
+    `POST /api/dashboards/{id}/run` (paged, read-only), `POST /api/dashboards/preview`
+    `{code, params, values, sort?, limit?, offset?}` (unsaved code, same
+    result shape), `POST /api/agent/chat` (the dashboard agent),
+    `GET|PUT /api/dashboards/{id}/chat`. A dashboard's JSON carries no
+    database id — `databases` lists the titles its code names.
   - Databases: `GET|POST /api/databases`, `GET|PUT|DELETE /api/databases/{id}`,
     `POST /api/databases/schema` (DDL dump: tables with constraints, indexes
     and triggers, then trigger functions — `kind` is `table` or `function`),
     `POST /api/databases/agent/chat` `{messages, databaseId, approvals?}`
     (same protocol; no form), `GET|PUT /api/databases/{id}/chat`.
+
+## Dashboards (JavaScript that describes a table)
+
+- A dashboard's `code` defines `function main()` returning one widget from
+  ``sqlToTable(db`Title`, sql)``. The JS never queries anything: the sandbox
+  (`internal/server/dashboard_runtime.go`) has only a stub `console` and a
+  `db` tag that returns a `{database: "Title"}` marker, and the widget is
+  `{type, db, sql}`. Go resolves the title among the owner's databases
+  (`scriptDBProvider.resolve`), then runs the SQL read-only with `$name`
+  params, server-side sort/paging and the 100-row cap. There is no
+  `database_id` column (dropped in migration 027); `dashboard_databases`
+  mirrors `script_databases` — synced from the code on every save, and it
+  drives the databases page's count, the delete guard, and the rename
+  rewrite (`renameDatabaseInCode` covers scripts and dashboards).
+- Saving verifies: the code must evaluate, its ``db`Title` `` must resolve
+  (400 otherwise, user-scoped so another user's title is just unknown), and
+  the SQL must Parse against that database. The dashboard agent applies the
+  same verification to every edit, sees every database's schema under
+  `# DATABASES` each turn, and its `execute_sql` takes the database title.
 
 ## Scripts (scheduled JavaScript)
 
@@ -121,10 +146,10 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   ``db`Title` `` — read-write, by title only, never credentials; `query` gives
   rows as plain objects, `exec` a row count, and both are bounded (30s per
   statement, 10000 rows per query). The title must be a literal: the server
-  scans the source for the tag to keep `script_databases` in sync, which
-  drives the databases page's script count, the delete guard, and the rewrite
-  of the tag when a database is renamed. jsrun stays driver-free — the
-  provider lives in `internal/server/script_db.go`.
+  scans the source for the tag (`codeDatabaseRefs`) to keep `script_databases`
+  in sync, which drives the databases page's script count, the delete guard,
+  and the rewrite of the tag when a database is renamed. jsrun stays
+  driver-free — the provider lives in `internal/server/script_db.go`.
 - The scheduler (`internal/server/scheduler.go`) is a 20s poll over
   `scripts.next_run_at`, claimed with `FOR UPDATE SKIP LOCKED`. Cron is
   5-field (robfig/cron parser), ALWAYS UTC — no per-script zone. Users

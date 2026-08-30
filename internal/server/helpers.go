@@ -55,11 +55,17 @@ func writeRunErr(w http.ResponseWriter, err error) {
 
 // writeInferErr surfaces an error from save-time param inference — the Parse
 // against the target database that doubles as the query's verification. A
-// Postgres error (syntax, bad column/table) or a failure to connect to the
-// configured target database is the caller's SQL or database to fix, so it is
-// surfaced verbatim as a 400, never masked as a generic internal error.
+// Postgres error (syntax, bad column/table), a db`Title` naming none of the
+// user's databases, or a failure to connect to the target database is the
+// caller's SQL or database to fix, so it is surfaced verbatim as a 400, never
+// masked as a generic internal error.
 // Anything else falls through to the conservative writeErr.
 func writeInferErr(w http.ResponseWriter, err error) {
+	var te *databaseTitleError
+	if errors.As(err, &te) {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		http.Error(w, jsonError(errors.New(pgErr.Message)), http.StatusBadRequest)

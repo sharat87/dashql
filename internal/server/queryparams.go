@@ -78,8 +78,8 @@ func validateApiSpec(a *Api) error {
 
 // validateDashboardSpec validates the request shape for create/update of a
 // dashboard before touching the DB. It returns a validation error when the
-// authored JS source is empty; the returned table SQL is validated later by the
-// dashboard runtime and still runs inside the same read-only transaction.
+// authored JS source is empty; the returned table widget (its database title
+// and SQL) is validated later by the dashboard runtime and the save.
 func validateDashboardSpec(d *Dashboard) error {
 	d.Title = strings.TrimSpace(d.Title)
 	if d.Title == "" {
@@ -87,9 +87,6 @@ func validateDashboardSpec(d *Dashboard) error {
 	}
 	if strings.TrimSpace(d.Code) == "" {
 		return fmt.Errorf("code is required")
-	}
-	if d.DatabaseID == nil || *d.DatabaseID <= 0 {
-		return fmt.Errorf("a database is required")
 	}
 	return nil
 }

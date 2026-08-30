@@ -5,34 +5,29 @@ import (
 	"net/http"
 )
 
-// previewRequest is the body of POST /api/databases/preview — the edit page's
+// previewRequest is the body of POST /api/dashboards/preview — the edit page's
 // live preview of the CURRENT, unsaved dashboard JS before it's saved. It
-// carries the connection (database id), the code being edited, the derived
+// carries the code being edited (which names its own database), the derived
 // param specs, and the same run options as a saved-dashboard run so the
 // preview renders exactly like the saved view (params, sort, paging).
 type previewRequest struct {
-	DatabaseID int64          `json:"databaseId"`
-	Code       string         `json:"code"`
-	Params     []BindParam    `json:"params"`
-	Values     map[string]any `json:"values"`
-	Sort       *sortSpec      `json:"sort"`
-	Limit      *int           `json:"limit"`
-	Offset     *int           `json:"offset"`
+	Code   string         `json:"code"`
+	Params []BindParam    `json:"params"`
+	Values map[string]any `json:"values"`
+	Sort   *sortSpec      `json:"sort"`
+	Limit  *int           `json:"limit"`
+	Offset *int           `json:"offset"`
 }
 
-// handleDashboardPreview handles POST /api/databases/preview — runs the
-// currently-edited (unsaved) dashboard JS against the user's database,
+// handleDashboardPreview handles POST /api/dashboards/preview — runs the
+// currently-edited (unsaved) dashboard JS against the database it names,
 // read-only, and returns the same RunResult shape runDashboard does. It is
-// wired before /api/databases/{id} so "preview" is never parsed as a database
-// id.
+// wired before /api/dashboards/{id} so "preview" is never parsed as a
+// dashboard id.
 func (s *Server) handleDashboardPreview(w http.ResponseWriter, r *http.Request) {
 	var req previewRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
-		return
-	}
-	if req.DatabaseID <= 0 {
-		http.Error(w, `{"error":"choose a database to preview against"}`, http.StatusBadRequest)
 		return
 	}
 	if req.Code == "" {
@@ -62,7 +57,7 @@ func (s *Server) handleDashboardPreview(w http.ResponseWriter, r *http.Request) 
 	binds := bindParams(params, run.Params)
 
 	uid := currentUser(r).ID
-	conn, err := s.connectDatabase(r.Context(), uid, req.DatabaseID)
+	conn, err := s.connectWidgetDatabase(r.Context(), uid, res.Widget)
 	if err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return

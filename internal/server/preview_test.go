@@ -10,12 +10,12 @@ import (
 )
 
 // TestDashboardPreviewRunsCurrentSQL verifies the edit page's live preview
-// endpoint (POST /api/databases/preview) runs the supplied unsaved SQL against
-// the given database and returns the same RunResult shape as a saved run,
-// honoring the declared params (bind + filter). DB-backed.
+// endpoint (POST /api/dashboards/preview) runs the supplied unsaved SQL
+// against the database its code names and returns the same RunResult shape as
+// a saved run, honoring the declared params (bind + filter). DB-backed.
 func TestDashboardPreviewRunsCurrentSQL(t *testing.T) {
 	s, uid := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s, uid)
+	insertTestDatabase(t, s, uid)
 	ctx := context.Background()
 
 	drop := "DROP TABLE IF EXISTS preview_test_tmp"
@@ -29,13 +29,12 @@ func TestDashboardPreviewRunsCurrentSQL(t *testing.T) {
 	}
 
 	body, _ := json.Marshal(map[string]any{
-		"databaseId": dbID,
-		"code":       "function main() { return sqlToTable(\"SELECT level, n FROM preview_test_tmp WHERE level = $level ORDER BY n\") }",
-		"params":     []map[string]string{{"name": "level", "type": "text"}},
-		"values":     map[string]string{"level": "ERROR"},
+		"code":   "function main() { return sqlToTable(db`" + testDBTitle + "`, \"SELECT level, n FROM preview_test_tmp WHERE level = $level ORDER BY n\") }",
+		"params": []map[string]string{{"name": "level", "type": "text"}},
+		"values": map[string]string{"level": "ERROR"},
 	})
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/databases/preview", strings.NewReader(string(body)))
+	req := httptest.NewRequest(http.MethodPost, "/api/dashboards/preview", strings.NewReader(string(body)))
 	req = withTestUser(req, uid)
 	s.handleDashboardPreview(rec, req)
 	if rec.Code != http.StatusOK {

@@ -134,6 +134,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/agent/chat":
 		s.agentChat(w, r)
 
+	case r.URL.Path == "/api/dashboards/preview":
+		// Live preview of the edit page's current (unsaved) dashboard code.
+		// Routed before /api/dashboards/{id} so "preview" isn't parsed as an id.
+		s.handleDashboardPreview(w, r)
+
 	case strings.HasPrefix(r.URL.Path, "/api/dashboards/"):
 		s.routeDashboardDetail(w, r)
 
@@ -161,11 +166,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// by id (stored) or by an explicit spec (as the form is being filled).
 		// Routed before /api/databases/{id} so "schema" isn't parsed as an id.
 		s.handleSchema(w, r)
-
-	case r.URL.Path == "/api/databases/preview":
-		// Live preview of the edit page's current (unsaved) dashboard SQL.
-		// Routed before /api/databases/{id} so "preview" isn't parsed as an id.
-		s.handleDashboardPreview(w, r)
 
 	case strings.HasPrefix(r.URL.Path, "/api/databases/"):
 		s.routeDatabaseDetail(w, r)

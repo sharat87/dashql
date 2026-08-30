@@ -41,30 +41,46 @@ type scriptDBProvider struct {
 // the script's owner, so a title only ever reaches a database that user
 // configured.
 func (p scriptDBProvider) Open(ctx context.Context, name string) (jsrun.DBHandle, error) {
-	name = strings.TrimSpace(name)
-	ids, err := p.idsByTitle(ctx, name)
+	id, err := p.resolve(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	switch len(ids) {
-	case 1:
-	case 0:
-		titles, err := p.titles(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if len(titles) == 0 {
-			return nil, fmt.Errorf("unknown database %q (you have no databases configured)", name)
-		}
-		return nil, fmt.Errorf("unknown database %q (configured: %s)", name, strings.Join(titles, ", "))
-	default:
-		return nil, fmt.Errorf("ambiguous database %q: %d of your databases have that title", name, len(ids))
-	}
-	conn, err := p.s.connectDatabase(ctx, p.userID, ids[0])
+	conn, err := p.s.connectDatabase(ctx, p.userID, id)
 	if err != nil {
 		return nil, err
 	}
 	return &scriptDB{conn: conn}, nil
+}
+
+// databaseTitleError is a title that names none (or several) of the user's
+// databases. It is the user's code to fix, so handlers surface it as a 400.
+type databaseTitleError struct{ msg string }
+
+func (e *databaseTitleError) Error() string { return e.msg }
+
+// resolve turns a db`Title` into the one database id it names, or a
+// databaseTitleError saying why it can't.
+func (p scriptDBProvider) resolve(ctx context.Context, name string) (int64, error) {
+	name = strings.TrimSpace(name)
+	ids, err := p.idsByTitle(ctx, name)
+	if err != nil {
+		return 0, err
+	}
+	switch len(ids) {
+	case 1:
+		return ids[0], nil
+	case 0:
+		titles, err := p.titles(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if len(titles) == 0 {
+			return 0, &databaseTitleError{fmt.Sprintf("unknown database %q (you have no databases configured)", name)}
+		}
+		return 0, &databaseTitleError{fmt.Sprintf("unknown database %q (configured: %s)", name, strings.Join(titles, ", "))}
+	default:
+		return 0, &databaseTitleError{fmt.Sprintf("ambiguous database %q: %d of your databases have that title", name, len(ids))}
+	}
 }
 
 func (p scriptDBProvider) idsByTitle(ctx context.Context, title string) ([]int64, error) {
@@ -286,19 +302,19 @@ func uuidString(b [16]byte) string {
 	return sb.String()
 }
 
-// --- which databases a script uses ------------------------------------------
+// --- which databases a script or dashboard uses ------------------------------
 
-// scriptDBRefRe matches a db`Title` tag in script source. The tag form exists
-// precisely so this regexp is enough: a title is always a literal, so the
-// databases a script uses are readable from its code without running it.
-var scriptDBRefRe = regexp.MustCompile("\\bdb`([^`$]+)`")
+// dbRefRe matches a db`Title` tag in script or dashboard source. The tag form
+// exists precisely so this regexp is enough: a title is always a literal, so
+// the databases the code uses are readable from it without running it.
+var dbRefRe = regexp.MustCompile("\\bdb`([^`$]+)`")
 
-// scriptDatabaseRefs returns the database titles a script's code references,
+// codeDatabaseRefs returns the database titles a piece of code references,
 // trimmed, deduped, in the order they first appear.
-func scriptDatabaseRefs(code string) []string {
+func codeDatabaseRefs(code string) []string {
 	var out []string
 	seen := map[string]bool{}
-	for _, m := range scriptDBRefRe.FindAllStringSubmatch(code, -1) {
+	for _, m := range dbRefRe.FindAllStringSubmatch(code, -1) {
 		title := strings.TrimSpace(m[1])
 		if title == "" || seen[title] {
 			continue
@@ -316,11 +332,36 @@ type pgExec interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
+// dbLink names a table that links code rows to the databases they name:
+// script_databases for scripts, dashboard_databases for dashboards. Both have
+// the same two columns, so the sync and rename below are written once.
+type dbLink struct {
+	codeTable string // scripts / dashboards — has id, user_id, code
+	linkTable string // script_databases / dashboard_databases
+	ownerCol  string // the link's column naming the code row
+}
+
+var (
+	scriptDBLink    = dbLink{codeTable: "scripts", linkTable: "script_databases", ownerCol: "script_id"}
+	dashboardDBLink = dbLink{codeTable: "dashboards", linkTable: "dashboard_databases", ownerCol: "dashboard_id"}
+)
+
 // syncScriptDatabases rewrites the script_databases rows for a script from its
 // code. Titles that don't resolve to one of the user's databases are skipped:
 // they're a runtime error when the script runs, not a reason to refuse a save.
 func syncScriptDatabases(ctx context.Context, q pgExec, userID, scriptID int64, code string) error {
-	titles := scriptDatabaseRefs(code)
+	return syncCodeDatabases(ctx, q, scriptDBLink, userID, scriptID, code)
+}
+
+// syncDashboardDatabases is syncScriptDatabases for a dashboard. A dashboard's
+// save already verified that the widget's database resolves; any other title
+// the code mentions is skipped just as for scripts.
+func syncDashboardDatabases(ctx context.Context, q pgExec, userID, dashboardID int64, code string) error {
+	return syncCodeDatabases(ctx, q, dashboardDBLink, userID, dashboardID, code)
+}
+
+func syncCodeDatabases(ctx context.Context, q pgExec, link dbLink, userID, ownerID int64, code string) error {
+	titles := codeDatabaseRefs(code)
 	var ids []int64
 	if len(titles) > 0 {
 		rows, err := q.Query(ctx,
@@ -343,13 +384,13 @@ func syncScriptDatabases(ctx context.Context, q pgExec, userID, scriptID int64, 
 			return err
 		}
 	}
-	if _, err := q.Exec(ctx, `DELETE FROM script_databases WHERE script_id = $1`, scriptID); err != nil {
+	if _, err := q.Exec(ctx, `DELETE FROM `+link.linkTable+` WHERE `+link.ownerCol+` = $1`, ownerID); err != nil {
 		return err
 	}
 	for _, id := range ids {
 		if _, err := q.Exec(ctx,
-			`INSERT INTO script_databases (script_id, database_id) VALUES ($1, $2)
-			 ON CONFLICT DO NOTHING`, scriptID, id); err != nil {
+			`INSERT INTO `+link.linkTable+` (`+link.ownerCol+`, database_id) VALUES ($1, $2)
+			 ON CONFLICT DO NOTHING`, ownerID, id); err != nil {
 			return err
 		}
 	}
@@ -363,13 +404,23 @@ func (s *Server) scriptOptions(userID int64, lim jsrun.Limits) jsrun.Options {
 	return jsrun.Options{Limits: lim, DB: scriptDBProvider{s: s, userID: userID}}
 }
 
-// renameDatabaseInScripts rewrites the db`Old` tag to db`New` in every script
-// of this user that uses this database. It runs inside the same transaction as
-// the title change, so a rename is atomic across the config and the code.
-func renameDatabaseInScripts(ctx context.Context, q pgExec, userID, databaseID int64, oldTitle, newTitle string) error {
+// renameDatabaseInCode rewrites the db`Old` tag to db`New` in every script
+// and dashboard of this user that uses this database. It runs inside the same
+// transaction as the title change, so a rename is atomic across the config and
+// the code.
+func renameDatabaseInCode(ctx context.Context, q pgExec, userID, databaseID int64, oldTitle, newTitle string) error {
+	for _, link := range []dbLink{scriptDBLink, dashboardDBLink} {
+		if err := renameDatabaseInLinked(ctx, q, link, userID, databaseID, oldTitle, newTitle); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func renameDatabaseInLinked(ctx context.Context, q pgExec, link dbLink, userID, databaseID int64, oldTitle, newTitle string) error {
 	rows, err := q.Query(ctx, `
-		SELECT sc.id, sc.code FROM scripts sc
-		JOIN script_databases sd ON sd.script_id = sc.id
+		SELECT sc.id, sc.code FROM `+link.codeTable+` sc
+		JOIN `+link.linkTable+` sd ON sd.`+link.ownerCol+` = sc.id
 		WHERE sd.database_id = $1 AND sc.user_id = $2
 	`, databaseID, userID)
 	if err != nil {
@@ -398,7 +449,7 @@ func renameDatabaseInScripts(ctx context.Context, q pgExec, userID, databaseID i
 		if updated == sc.code {
 			continue
 		}
-		if _, err := q.Exec(ctx, `UPDATE scripts SET code = $1 WHERE id = $2`, updated, sc.id); err != nil {
+		if _, err := q.Exec(ctx, `UPDATE `+link.codeTable+` SET code = $1 WHERE id = $2`, updated, sc.id); err != nil {
 			return err
 		}
 	}

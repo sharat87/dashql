@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks"
-import type { Dashboard, Database } from "../types"
-import { listDashboards, listDatabases } from "./lib/api"
+import type { Dashboard } from "../types"
+import { listDashboards } from "./lib/api"
 import { titleSlug } from "./lib/slug"
 import { formatDateTime, relativeTime } from "./lib/time"
 
@@ -8,21 +8,20 @@ import { formatDateTime, relativeTime } from "./lib/time"
 // Scripts and APIs pages. Rows link to the dashboard itself; creation and
 // editing happen on the form pages.
 //
-// Databases are fetched alongside so a row can name the connection it runs
-// against — the list endpoint returns only the id.
+// A dashboard names its database(s) in its code (db`Title`), and the list
+// endpoint already resolves those to titles, so no separate databases fetch
+// is needed here.
 export function DashboardsPage() {
 	const [dashboards, setDashboards] = useState<Dashboard[]>([])
-	const [databases, setDatabases] = useState<Database[]>([])
 	const [loaded, setLoaded] = useState(false)
 	const [error, setError] = useState("")
 
 	useEffect(() => {
 		let cancelled = false
-		Promise.all([listDashboards(), listDatabases()])
-			.then(([ds, dbs]) => {
+		listDashboards()
+			.then((ds) => {
 				if (cancelled) return
 				setDashboards(ds)
-				setDatabases(dbs)
 				setLoaded(true)
 			})
 			.catch((err: unknown) => {
@@ -36,9 +35,6 @@ export function DashboardsPage() {
 			cancelled = true
 		}
 	}, [])
-
-	const dbTitle = (id?: number) =>
-		databases.find((db) => db.id === id)?.title ?? ""
 
 	return (
 		<div class="container px-4 py-4 vstack gap-3">
@@ -92,7 +88,9 @@ export function DashboardsPage() {
 										) : null}
 									</td>
 									<td class="small text-body-secondary text-break">
-										{dbTitle(d.databaseId) || (
+										{d.databases.length > 0 ? (
+											d.databases.join(", ")
+										) : (
 											<span class="text-body-tertiary">—</span>
 										)}
 									</td>

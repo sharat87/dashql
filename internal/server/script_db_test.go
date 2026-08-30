@@ -38,7 +38,7 @@ func TestScriptDatabaseRefs(t *testing.T) {
 		{"no databases here", nil},
 	}
 	for _, c := range cases {
-		got := scriptDatabaseRefs(c.code)
+		got := codeDatabaseRefs(c.code)
 		if len(got) != len(c.want) {
 			t.Fatalf("%q → %v, want %v", c.code, got, c.want)
 		}

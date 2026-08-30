@@ -153,14 +153,15 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 	return data as T
 }
 
-// The spec payload shared by create and update. Dashboards carry no name —
-// they are authored as JS and their URL slug derives from `title`. The server
-// evaluates the code and infers the param set from the table SQL it returns,
-// so the client sends no `params`.
+// The spec payload shared by create and update. Dashboards carry no name and
+// no database id — they are authored as JS and their URL slug derives from
+// `title`, and the code names its database with a literal db`Title` template
+// tag. The server resolves that tag itself (400s with a clear message when it
+// doesn't) and infers the param set from the table SQL the code returns, so
+// the client sends no `params`.
 export interface DashboardSpec {
 	title: string
 	description: string
-	databaseId: number
 	code: string
 }
 
@@ -216,13 +217,13 @@ export function runDashboard(
 	})
 }
 
-// PreviewOptions is the body shipped to POST /api/databases/preview — a live
-// run of the edit page's CURRENT, unsaved SQL against a database. It carries
-// the connection, the SQL being edited, the param specs (name + type, for the
-// input widgets and binding), and the same run options as a saved run so the
-// preview renders exactly like the saved view.
+// PreviewOptions is the body shipped to POST /api/dashboards/preview — a live
+// run of the edit page's CURRENT, unsaved dashboard code. The code names its
+// own database with db`Title`, so there is no databaseId here. It carries the
+// code being edited, the param specs (name + type, for the input widgets and
+// binding), and the same run options as a saved run so the preview renders
+// exactly like the saved view.
 export interface PreviewOptions {
-	databaseId: number
 	code: string
 	params: Param[]
 	values: Record<string, unknown>
@@ -231,10 +232,10 @@ export interface PreviewOptions {
 	offset?: number
 }
 
-// previewDashboard runs the current (unsaved) dashboard code against the given
-// database and returns the same RunResult shape as runDashboard.
+// previewDashboard runs the current (unsaved) dashboard code and returns the
+// same RunResult shape as runDashboard.
 export function previewDashboard(opts: PreviewOptions): Promise<RunResult> {
-	return request<RunResult>("/api/databases/preview", {
+	return request<RunResult>("/api/dashboards/preview", {
 		method: "POST",
 		body: opts,
 	})
@@ -244,25 +245,26 @@ export function previewDashboard(opts: PreviewOptions): Promise<RunResult> {
 
 // The Agent tab's view of the current form, sent to the backend alongside a
 // chat transcript so the LLM always has the latest field values in context.
+// There is no databaseId — the code names its own database(s) with db`Title`,
+// and the agent may run on a brand-new, empty form (no "pick a database
+// first" gate).
 export interface AgentChatForm {
 	title: string
 	description: string
 	code: string
 	params: Param[]
-	databaseId: number | ""
 }
 
 // AgentChat runs one turn of the Agent conversation. The server owns the whole
 // tool loop: it executes every tool call against the dashboard row it is
-// editing (the database is authoritative — verify SQL edits before applying,
-// persist after each tool) and returns the complete updated transcript plus
-// the resulting form. When creating a dashboard the server has no row yet, so
-// it creates one on the agent's first persisted edit and reports the new
-// dashboardId so the client can swap the URL.
+// editing (verify SQL edits before applying, persist after each tool) and
+// returns the complete updated transcript plus the resulting form. When
+// creating a dashboard the server has no row yet, so it creates one on the
+// agent's first persisted edit and reports the new dashboardId so the client
+// can swap the URL.
 //
 // dashboardId is the dashboard being edited: 0 means the agent is building a
-// brand-new one. When databaseId is "" we send 0 — an empty database is not
-// valid here, and 0 is the backend's sentinel for "no database".
+// brand-new one.
 // AgentChatResult carries the outcome of one agentChat request. When the server
 // pauses for user consent on one or more execute_sql (the agent wants to read
 // data but approval is required first), awaitingApproval is true and
@@ -300,7 +302,6 @@ export async function agentChat(body: {
 				description: body.form.description,
 				code: body.form.code,
 				params: body.form.params,
-				databaseId: body.form.databaseId === "" ? 0 : body.form.databaseId,
 			},
 			dashboardId: body.dashboardId,
 			approvals: body.approvals,

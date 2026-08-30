@@ -38,6 +38,19 @@ function editRoute(id: number, title: string): string {
 	return `/d/${id}/${titleSlug(title)}/edit`
 }
 
+// codePlaceholder is the code textarea's hint for a new dashboard, naming
+// dbTitle with the same db`Title` template tag scripts use.
+function codePlaceholder(dbTitle: string): string {
+	return `function main() {
+  return sqlToTable(db\`${dbTitle}\`, \`SELECT level, count(*) FROM logs GROUP BY level\`)
+}`
+}
+
+// dbTagRe matches the first db`Title` reference in dashboard code: a literal
+// title only (no `${}` interpolation), exactly what the server itself scans
+// for in scripts.
+const dbTagRe = /\bdb`([^`$]+)`/
+
 // pendingQueriesFromTranscript reconstructs the set of execute_sql awaiting a
 // user verdict from a saved chat transcript. A paused turn is persisted with
 // the assistant's execute_sql tool calls sitting unanswered at the tail (no
@@ -109,13 +122,14 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	const [description, setDescription] = useState("")
 	const [code, setCode] = useState("")
 	const [params, setParams] = useState<Param[]>([])
-	const [databaseId, setDatabaseId] = useState<number | "">("")
+	// The schema pane's database picker. This is a viewing aid only — it is
+	// never saved — so the author can browse the schema of any configured
+	// database while writing code. It auto-follows the code's first db`Title`
+	// reference (see the effect below); nothing to do with which database the
+	// dashboard actually runs against, which the code alone decides.
+	const [schemaDatabaseId, setSchemaDatabaseId] = useState<number | "">("")
 	const [databases, setDatabases] = useState<Database[]>([])
 	const [databasesLoaded, setDatabasesLoaded] = useState(false)
-	// Whether the user has interacted with the database select. The red invalid
-	// highlight is only shown after they've touched it (or tried to submit), so
-	// the freshly-opened form doesn't start out scaring the user with a red box.
-	const [databaseTouched, setDatabaseTouched] = useState(false)
 
 	const [loading, setLoading] = useState(mode === "edit")
 	const [saving, setSaving] = useState(false)
@@ -127,7 +141,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	const [verifyOutcome, setVerifyOutcome] = useState<string | null>(null)
 	const [error, setError] = useState("")
 
-	// Schema of the database currently selected in the Database dropdown.
+	// Schema of the database currently selected in the "Schema of" dropdown.
 	const [schema, setSchema] = useState<SchemaTable[] | null>(null)
 	const [schemaLoading, setSchemaLoading] = useState(false)
 	const [schemaError, setSchemaError] = useState("")
@@ -187,7 +201,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		if (!loading && el) autoResize(el)
 	}, [loading, code, leftTab])
 
-	// Load the available databases into the selector.
+	// Load the available databases into the schema pane's selector.
 	useEffect(() => {
 		let cancelled = false
 		listDatabases()
@@ -208,6 +222,24 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		}
 	}, [])
 
+	// The schema pane's database selection auto-follows the code: whenever the
+	// code's first db`Title` reference names a loaded database, select it. If
+	// the code references nothing (or nothing that resolves), keep whatever is
+	// already selected, defaulting to the first configured database once the
+	// list loads.
+	useEffect(() => {
+		if (!databasesLoaded) return
+		const m = code.match(dbTagRe)
+		const found = m ? databases.find((d) => d.title === m[1]) : undefined
+		if (found) {
+			setSchemaDatabaseId(found.id)
+			return
+		}
+		setSchemaDatabaseId((prev) =>
+			prev === "" && databases.length > 0 ? databases[0].id : prev,
+		)
+	}, [code, databases, databasesLoaded])
+
 	// Load the existing dashboard (and its Agent chat transcript) when editing.
 	// Both must resolve before the loading gate is lifted; a failed chat load
 	// surfaces through the same error state as any other load failure. In
@@ -222,7 +254,6 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 				setDescription(d.description)
 				setCode(d.code ?? "")
 				setParams(d.params ?? [])
-				setDatabaseId(d.databaseId ?? "")
 				setChatMessages(msgs)
 				// A paused turn survives a page refresh as unanswered
 				// execute_sql calls in the stored transcript. Reconstruct the
@@ -260,11 +291,12 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		}
 	}, [mode, editId])
 
-	// Fetch the schema for the database selected in the dropdown, and show it
-	// in the right-hand pane so the dashboard author can reference the tables /
-	// columns while writing dashboard code. Only fires when a concrete database is chosen.
+	// Fetch the schema for the database selected in the "Schema of" dropdown,
+	// and show it in the right-hand pane so the dashboard author can reference
+	// the tables / columns while writing dashboard code. Only fires when a
+	// concrete database is chosen.
 	useEffect(() => {
-		if (!databaseId) {
+		if (!schemaDatabaseId) {
 			setSchema(null)
 			setSchemaError("")
 			setSchemaLoading(false)
@@ -275,7 +307,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		setSchemaLoading(true)
 		setSchemaError("")
 
-		getSchema({ databaseId })
+		getSchema({ databaseId: schemaDatabaseId })
 			.then((tables) => {
 				if (cancelled) return
 				setSchema(tables)
@@ -293,7 +325,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		return () => {
 			cancelled = true
 		}
-	}, [databaseId])
+	}, [schemaDatabaseId])
 
 	// runAgentTurn drives the Agent chat, sending one transcript to the server
 	// (which owns the whole tool loop) and committing the returned form and
@@ -312,7 +344,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		try {
 			const res = await agentChat({
 				messages,
-				form: { title, description, code, params, databaseId },
+				form: { title, description, code, params },
 				dashboardId: agentDashboardId,
 				approvals,
 			})
@@ -327,8 +359,6 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 			setDescription(res.form.description ?? "")
 			setCode(res.form.code ?? "")
 			setParams(res.form.params ?? [])
-			// The backend uses 0 for "no database"; keep the client's "" sentinel.
-			setDatabaseId(res.form.databaseId ? res.form.databaseId : "")
 
 			// In create mode the agent just created the dashboard: remember its
 			// id and swap the URL to the new edit route without pushing to
@@ -448,21 +478,15 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		setError("")
 		setVerifyOutcome(null)
 
-		if (databaseId === "") {
-			setDatabaseTouched(true)
-			setError("Choose a database to run this dashboard against")
-			return
-		}
-
-		// Saving IS the verify now: the server evaluates the dashboard code and
-		// verifies the returned table SQL against the target database, and a
-		// syntax/column/table error fails the save with the Postgres message.
-		// Route that to the Fix-it banner so the author can hand it to the agent;
-		// other failures land there too.
+		// Saving IS the verify now: the server evaluates the dashboard code,
+		// resolves the db`Title` it references, and verifies the returned table
+		// SQL against that database — a syntax/column/table error, or an
+		// unresolved database name, fails the save with the server's message.
+		// Route that to the Fix-it banner so the author can hand it to the
+		// agent; other failures land there too.
 		const spec = {
 			title,
 			description,
-			databaseId,
 			code,
 		}
 		setSaving(true)
@@ -556,13 +580,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 								key: "preview",
 								label: "Preview",
 								bodyClass: "d-flex flex-column",
-								children: (
-									<PreviewDashboard
-										databaseId={databaseId}
-										code={code}
-										params={params}
-									/>
-								),
+								children: <PreviewDashboard code={code} params={params} />,
 							},
 							{
 								key: "details",
@@ -628,38 +646,6 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 											</div>
 
 											<div>
-												<label class="form-label" for="dashboard-database">
-													Database
-												</label>
-												<select
-													id="dashboard-database"
-													class={`form-select${databaseTouched && databaseId === "" ? " is-invalid" : ""}`}
-													value={databaseId}
-													required
-													onChange={(e) => {
-														setDatabaseId(
-															Number((e.target as HTMLSelectElement).value),
-														)
-														setDatabaseTouched(true)
-													}}
-												>
-													<option value="" disabled>
-														{databases.length === 0 && !databasesLoaded
-															? "Loading databases…"
-															: "Choose a database…"}
-													</option>
-													{databases.map((d) => (
-														<option key={d.id} value={d.id}>
-															{d.title}
-														</option>
-													))}
-												</select>
-												<div class="form-text">
-													The Postgres connection this dashboard runs against.
-												</div>
-											</div>
-
-											<div>
 												<label class="form-label" for="dashboard-code">
 													Code
 												</label>
@@ -671,9 +657,9 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 													value={code}
 													required
 													spellcheck={false}
-													placeholder={
-														"function main() {\n  return sqlToTable(`SELECT level, count(*) FROM logs GROUP BY level`)\n}"
-													}
+													placeholder={codePlaceholder(
+														databases[0]?.title ?? "Local",
+													)}
 													onInput={(e) => {
 														const el = e.target as HTMLTextAreaElement
 														const nextCode = el.value
@@ -685,7 +671,10 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 												/>
 												<div class="form-text">
 													Define <code>main()</code> and return{" "}
-													<code>sqlToTable(...)</code>.
+													<code>sqlToTable(...)</code>. The code names its own
+													database with <code>db`Title`</code> — a template tag
+													with a literal title (no <code>{"${...}"}</code>),
+													exactly like scripts.
 												</div>
 											</div>
 
@@ -821,14 +810,48 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 							{
 								key: "schema",
 								label: "Schema",
-								bodyClass: "container py-4",
+								bodyClass: "container py-4 vstack gap-3",
 								children: (
-									<SchemaPane
-										hasDatabase={databaseId !== ""}
-										loading={schemaLoading}
-										error={schemaError}
-										schema={schema}
-									/>
+									<>
+										<div>
+											<label class="form-label" for="dashboard-schema-database">
+												Schema of
+											</label>
+											<select
+												id="dashboard-schema-database"
+												class="form-select"
+												value={schemaDatabaseId}
+												onChange={(e) =>
+													setSchemaDatabaseId(
+														Number((e.target as HTMLSelectElement).value),
+													)
+												}
+											>
+												<option value="" disabled>
+													{databases.length === 0 && !databasesLoaded
+														? "Loading databases…"
+														: "Choose a database…"}
+												</option>
+												{databases.map((d) => (
+													<option key={d.id} value={d.id}>
+														{d.title}
+													</option>
+												))}
+											</select>
+											<div class="form-text">
+												A viewing aid only, not saved — browse any configured
+												database's schema while writing code. Follows the first{" "}
+												<code>db`Title`</code> reference in the code
+												automatically.
+											</div>
+										</div>
+										<SchemaPane
+											hasDatabase={schemaDatabaseId !== ""}
+											loading={schemaLoading}
+											error={schemaError}
+											schema={schema}
+										/>
+									</>
 								),
 							},
 						]}

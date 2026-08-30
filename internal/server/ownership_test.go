@@ -136,18 +136,22 @@ func TestOwnershipIsolatesUsers(t *testing.T) {
 		t.Fatalf("alice's database was deleted by bob; rows=%d", n)
 	}
 
-	// Bob cannot create a dashboard pointing at Alice's database: save-time
-	// inference connects via the scoped fetchDatabase, which 404s for bob, so
-	// the save fails (never 200).
-	body := fmt.Sprintf(`{"title":"spy","description":"","code":%s,"databaseId":%d}`, dashCodeJSON("SELECT 1"), aliceDB)
+	// Bob cannot create a dashboard naming Alice's database by title: title
+	// resolution is user-scoped (scriptDBProvider.resolve), so from bob's
+	// account "Alice DB" names none of his own databases — an unknown-database
+	// 400, never 200, and never a peek at another user's database.
+	body := fmt.Sprintf(`{"title":"spy","description":"","code":%s}`, dashCodeJSON("Alice DB", "SELECT 1"))
 	rec = httptest.NewRecorder()
 	s.createDashboard(rec, req(http.MethodPost, "/api/dashboards", body, bob))
 	if rec.Code == http.StatusOK {
 		t.Fatalf("bob created a dashboard against alice's database (should be impossible)")
 	}
+	if !strings.Contains(rec.Body.String(), "unknown database") {
+		t.Fatalf("bob's attempt should fail as an unknown database, got %d %s", rec.Code, rec.Body.String())
+	}
 
-	// Alice creates a dashboard against her own database.
-	body = fmt.Sprintf(`{"title":"Alice dash","description":"","code":%s,"databaseId":%d}`, dashCodeJSON("SELECT 1"), aliceDB)
+	// Alice creates a dashboard naming her own database by title.
+	body = fmt.Sprintf(`{"title":"Alice dash","description":"","code":%s}`, dashCodeJSON("Alice DB", "SELECT 1"))
 	rec = httptest.NewRecorder()
 	s.createDashboard(rec, req(http.MethodPost, "/api/dashboards", body, alice))
 	if rec.Code != http.StatusOK {

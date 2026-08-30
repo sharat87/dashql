@@ -109,21 +109,32 @@ func insertTestDatabase(t *testing.T, s *Server, userID int64) int64 {
 	return id
 }
 
-// insertTestDashboard inserts a throwaway dashboard owned by userID (no
-// transcript — its llm_messages rows cascade away with it). The row is deleted
-// on test cleanup. The dashboards table has no ON DELETE CASCADE to its
-// database, so this must run before the database's cleanup — registering it
-// here (after insertTestDatabase) does exactly that, since t.Cleanup runs LIFO.
+// insertTestDashboard inserts a throwaway dashboard owned by userID, its code
+// naming dbID's database by title (looked up from the row), and links it in
+// dashboard_databases the way saveDashboardRow would. No transcript — its
+// llm_messages rows cascade away with it. The row is deleted on test cleanup.
+// The dashboards table has no ON DELETE CASCADE to its database, so this must
+// run before the database's cleanup — registering it here (after
+// insertTestDatabase) does exactly that, since t.Cleanup runs LIFO.
 func insertTestDashboard(t *testing.T, s *Server, userID, dbID int64) int64 {
 	t.Helper()
+	var title string
+	if err := s.db.QueryRow(context.Background(),
+		`SELECT title FROM databases WHERE id = $1`, dbID).Scan(&title); err != nil {
+		t.Fatalf("lookup database title: %v", err)
+	}
 	var id int64
 	err := s.db.QueryRow(context.Background(), `
-		INSERT INTO dashboards (title, description, code, database_id, user_id)
-		VALUES ('Agent test', '', $1, $2, $3)
+		INSERT INTO dashboards (title, description, code, user_id)
+		VALUES ('Agent test', '', $1, $2)
 		RETURNING id
-	`, dashCode("SELECT 1"), dbID, userID).Scan(&id)
+	`, dashCode(title, "SELECT 1"), userID).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert dashboard: %v", err)
+	}
+	if _, err := s.db.Exec(context.Background(),
+		`INSERT INTO dashboard_databases (dashboard_id, database_id) VALUES ($1, $2)`, id, dbID); err != nil {
+		t.Fatalf("insert dashboard_databases: %v", err)
 	}
 	t.Cleanup(func() {
 		_, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id)
@@ -131,15 +142,20 @@ func insertTestDashboard(t *testing.T, s *Server, userID, dbID int64) int64 {
 	return id
 }
 
+// testDBTitle is the title insertTestDatabase gives its row — the title a
+// dashboard's db`Title` tag must name to reach it.
+const testDBTitle = "Agent test DB"
+
 // dashCode is the smallest dashboard program around one SQL statement — the
-// shape migration 025 backfilled and the agent's set_code writes.
-func dashCode(sql string) string {
-	return `function main() { return sqlToTable("` + sql + `") }`
+// current sqlToTable(db`Title`, sql) shape.
+func dashCode(title, sql string) string {
+	return "function main() { return sqlToTable(db`" + title + "`, \"" + sql + "\") }"
 }
 
-// dashCodeJSON is dashCode(sql) as a JSON string literal, for request bodies.
-func dashCodeJSON(sql string) string {
-	b, _ := json.Marshal(dashCode(sql))
+// dashCodeJSON is dashCode(title, sql) as a JSON string literal, for request
+// bodies.
+func dashCodeJSON(title, sql string) string {
+	b, _ := json.Marshal(dashCode(title, sql))
 	return string(b)
 }
 
@@ -238,38 +254,42 @@ func newToolCall(name, argsJSON string) ChatToolCall {
 	}
 }
 
-// dbPtr is a small helper for pointing a Dashboard at a database id.
-func dbPtr(id int64) *int64 { return &id }
+// TestExecuteToolUnknownDatabaseFailsVerification verifies the successor to
+// the old "no database selected" guard: now that a dashboard's database lives
+// in its code (db`Title`), set_code and replace_in_code refuse to apply and
+// report a clear "unknown database" error when the new code names a title
+// that doesn't resolve to one of the user's databases, and the dashboard's
+// code is left untouched. DB-backed, since resolving a title means querying
+// the user's databases; skips without DB_URL.
+func TestExecuteToolUnknownDatabaseFailsVerification(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	insertTestDatabase(t, s, uid)
 
-// TestExecuteToolNoDatabaseRefusesSQLEdits verifies the decision-1b behavior:
-// with no database selected, set_code and replace_in_code refuse to apply and
-// report a clear error, and the dashboard's SQL is left untouched. No DB is
-// needed because the check happens before any verification.
-func TestExecuteToolNoDatabaseRefusesSQLEdits(t *testing.T) {
-	s := &Server{} // no db — the no-database path never touches it
+	original := dashCode(testDBTitle, "SELECT 1")
 
-	dash := &Dashboard{Code: `function main() { return sqlToTable("SELECT 1") }`}
-
-	res, changed := s.executeTool(context.Background(), 0, dash, newToolCall("set_code", `{"code":"function main() { return sqlToTable(\"SELECT * FROM nope\") }"}`))
-	if !strings.Contains(res, "no database selected") {
-		t.Fatalf("set_code no-DB: got %q", res)
+	dash := &Dashboard{Code: original}
+	badCode, _ := json.Marshal(dashCode("NoSuchDB", "SELECT * FROM nope"))
+	res, changed := s.executeTool(context.Background(), uid, dash, newToolCall("set_code", `{"code":`+string(badCode)+`}`))
+	if !strings.Contains(res, "unknown database") {
+		t.Fatalf("set_code unknown-db: got %q", res)
 	}
 	if changed {
-		t.Fatal("set_code no-DB should report un-changed")
+		t.Fatal("set_code unknown-db should report un-changed")
 	}
-	if dash.Code != `function main() { return sqlToTable("SELECT 1") }` {
+	if dash.Code != original {
 		t.Fatalf("set_code should not have applied, Code = %q", dash.Code)
 	}
 
-	dash = &Dashboard{Code: `function main() { return sqlToTable("SELECT 1") }`}
-	res, changed = s.executeTool(context.Background(), 0, dash, newToolCall("replace_in_code", `{"old":"SELECT 1","new":"SELECT 42"}`))
-	if !strings.Contains(res, "no database selected") {
-		t.Fatalf("replace_in_code no-DB: got %q", res)
+	dash = &Dashboard{Code: original}
+	res, changed = s.executeTool(context.Background(), uid, dash, newToolCall("replace_in_code",
+		`{"old":"`+testDBTitle+`","new":"NoSuchDB"}`))
+	if !strings.Contains(res, "unknown database") {
+		t.Fatalf("replace_in_code unknown-db: got %q", res)
 	}
 	if changed {
-		t.Fatal("replace_in_code no-DB should report un-changed")
+		t.Fatal("replace_in_code unknown-db should report un-changed")
 	}
-	if dash.Code != `function main() { return sqlToTable("SELECT 1") }` {
+	if dash.Code != original {
 		t.Fatalf("replace_in_code should not have applied, Code = %q", dash.Code)
 	}
 }
@@ -310,7 +330,7 @@ func TestExecuteToolNonSQL(t *testing.T) {
 // malformed args, unknown tools, and replace_in_code's exact-once guarantee.
 func TestExecuteToolErrors(t *testing.T) {
 	s := &Server{}
-	dash := &Dashboard{Code: `function main() { return sqlToTable("SELECT a, a FROM t") }`, DatabaseID: dbPtr(1)}
+	dash := &Dashboard{Code: `function main() { return sqlToTable("SELECT a, a FROM t") }`}
 
 	res, changed := s.executeTool(context.Background(), 0, dash, newToolCall("set_code", `not json`))
 	if !strings.Contains(res, "invalid arguments") || changed {
@@ -362,15 +382,14 @@ func TestCountReplacements(t *testing.T) {
 // without DB_URL.
 func TestExecuteReplaceBatchCouple(t *testing.T) {
 	s, uid := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s, uid)
+	insertTestDatabase(t, s, uid)
 
 	// Deliberately the dashboard-210 shape: switching a column that appears in
 	// BOTH the SELECT and the GROUP BY. Each half on its own is invalid SQL
 	// (select a column while grouping by a different one), so verifying them
 	// individually rejects the batch nobody could have intended to split.
 	dash := &Dashboard{
-		Code:       dashCode("SELECT migration_name FROM migration_log GROUP BY migration_name"),
-		DatabaseID: dbPtr(dbID),
+		Code: dashCode(testDBTitle, "SELECT migration_name FROM migration_log GROUP BY migration_name"),
 	}
 	batch := []ChatToolCall{
 		newToolCall("replace_in_code", `{"old":"SELECT migration_name","new":"SELECT created_at"}`),
@@ -389,7 +408,7 @@ func TestExecuteReplaceBatchCouple(t *testing.T) {
 			t.Fatalf("result %d = %q, want ok", i, r)
 		}
 	}
-	want := dashCode("SELECT created_at FROM migration_log GROUP BY created_at")
+	want := dashCode(testDBTitle, "SELECT created_at FROM migration_log GROUP BY created_at")
 	if dash.Code != want {
 		t.Fatalf("dash.Code = %q, want %q", dash.Code, want)
 	}
@@ -404,11 +423,10 @@ func TestExecuteReplaceBatchCouple(t *testing.T) {
 // the dashboard is left untouched. DB-backed; skips without DB_URL.
 func TestExecuteReplaceBatchBadMatchFailsWholeBatch(t *testing.T) {
 	s, uid := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s, uid)
+	insertTestDatabase(t, s, uid)
 
 	dash := &Dashboard{
-		Code:       dashCode("SELECT migration_name FROM migration_log GROUP BY migration_name"),
-		DatabaseID: dbPtr(dbID),
+		Code: dashCode(testDBTitle, "SELECT migration_name FROM migration_log GROUP BY migration_name"),
 	}
 	// First replace targets text that doesn't exist (typo), second is a
 	// perfectly good edit. The batch must not apply either.
@@ -427,7 +445,7 @@ func TestExecuteReplaceBatchBadMatchFailsWholeBatch(t *testing.T) {
 	if !strings.Contains(results[1], "not applied") {
 		t.Fatalf("result 1 = %q, want a not-applied marker", results[1])
 	}
-	if dash.Code != dashCode("SELECT migration_name FROM migration_log GROUP BY migration_name") {
+	if dash.Code != dashCode(testDBTitle, "SELECT migration_name FROM migration_log GROUP BY migration_name") {
 		t.Fatalf("dash.Code should be untouched, got %q", dash.Code)
 	}
 }
@@ -438,11 +456,10 @@ func TestExecuteReplaceBatchBadMatchFailsWholeBatch(t *testing.T) {
 // without DB_URL.
 func TestExecuteReplaceBatchVerifyFailureFailsWholeBatch(t *testing.T) {
 	s, uid := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s, uid)
+	insertTestDatabase(t, s, uid)
 
 	dash := &Dashboard{
-		Code:       dashCode("SELECT migration_name FROM migration_log GROUP BY migration_name"),
-		DatabaseID: dbPtr(dbID),
+		Code: dashCode(testDBTitle, "SELECT migration_name FROM migration_log GROUP BY migration_name"),
 	}
 	// Each edit is individually fine, but the combined SQL references a column
 	// that doesn't exist, so the joint verification fails — and the whole batch
@@ -461,7 +478,7 @@ func TestExecuteReplaceBatchVerifyFailureFailsWholeBatch(t *testing.T) {
 			t.Fatalf("result %d = %q, want a verification-failed error", i, r)
 		}
 	}
-	if dash.Code != dashCode("SELECT migration_name FROM migration_log GROUP BY migration_name") {
+	if dash.Code != dashCode(testDBTitle, "SELECT migration_name FROM migration_log GROUP BY migration_name") {
 		t.Fatalf("dash.Code should be untouched, got %q", dash.Code)
 	}
 }
@@ -473,19 +490,17 @@ func TestDashboardFormRoundTrip(t *testing.T) {
 	f := agentForm{
 		Title:       "T",
 		Description: "D",
-		Code:        `function main() { return sqlToTable("SELECT $level") }`,
+		Code:        `function main() { return sqlToTable(db` + "`X`" + `, "SELECT $level") }`,
 		Params:      []BindParam{{Name: "level"}},
-		DatabaseID:  9,
 	}
 	d := &Dashboard{
 		Title:       f.Title,
 		Description: f.Description,
 		Code:        f.Code,
 		Params:      f.Params,
-		DatabaseID:  dbPtr(9),
 	}
 	back := dashboardToAgentForm(d)
-	if back.Title != f.Title || back.Description != f.Description || back.Code != f.Code || back.DatabaseID != 9 {
+	if back.Title != f.Title || back.Description != f.Description || back.Code != f.Code {
 		t.Fatalf("round-trip mismatch: got %#v", back)
 	}
 	if len(back.Params) != 1 || back.Params[0].Name != "level" {
@@ -493,36 +508,16 @@ func TestDashboardFormRoundTrip(t *testing.T) {
 	}
 }
 
-// TestAgentChatCreateRequiresDatabase verifies agent-based creation rejects a
-// request with no selected database before any upstream (network) call. Uses a
-// bare Server — the check fires before the loop touches the DB or network.
-func TestAgentChatCreateRequiresDatabase(t *testing.T) {
-	s := &Server{}
-	t.Setenv("DEEPINFRA_API_KEY", "test-key") // so we reach the DB-requirement check
-	rec := httptest.NewRecorder()
-	payload := `{"messages":[{"role":"user","content":"build a dashboard"}],"form":{"title":"","databaseId":0},"dashboardId":0}`
-	req := httptest.NewRequest(http.MethodPost, "/api/agent/chat", strings.NewReader(payload))
-	req = withTestUser(req, 1) // any user; the no-database check fires before any DB touch
-	s.agentChat(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("code = %d, want 400; body=%s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "select a database") {
-		t.Fatalf("body should ask for a database, got %s", rec.Body.String())
-	}
-}
-
 // TestAgentDashboardRowPersistence verifies the agent's row helpers create and
 // update a dashboard row, with the working object keeping its id. DB-backed.
 func TestAgentDashboardRowPersistence(t *testing.T) {
 	s, uid := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s, uid)
+	insertTestDatabase(t, s, uid)
 	d := &Dashboard{
 		Title:       "Agent built",
 		Description: "",
-		Code:        `function main() { return sqlToTable("SELECT $level") }`,
+		Code:        dashCode(testDBTitle, "SELECT $level"),
 		Params:      []BindParam{{Name: "level"}},
-		DatabaseID:  dbPtr(dbID),
 	}
 	if err := s.createDashboardRow(context.Background(), uid, d); err != nil {
 		t.Fatalf("create: %v", err)
@@ -555,11 +550,11 @@ func TestAgentChatValidation(t *testing.T) {
 		name    string
 		payload string
 	}{
-		{"empty messages", `{"messages":[],"form":{"title":"t","databaseId":0}}`},
-		{"bad role", `{"messages":[{"role":"wizard","content":"hi"}],"form":{"title":"t","databaseId":0}}`},
-		{"user no content", `{"messages":[{"role":"user"}],"form":{"title":"t","databaseId":0}}`},
-		{"assistant empty", `{"messages":[{"role":"assistant"}],"form":{"title":"t","databaseId":0}}`},
-		{"tool missing id", `{"messages":[{"role":"tool","content":"x"}],"form":{"title":"t","databaseId":0}}`},
+		{"empty messages", `{"messages":[],"form":{"title":"t"}}`},
+		{"bad role", `{"messages":[{"role":"wizard","content":"hi"}],"form":{"title":"t"}}`},
+		{"user no content", `{"messages":[{"role":"user"}],"form":{"title":"t"}}`},
+		{"assistant empty", `{"messages":[{"role":"assistant"}],"form":{"title":"t"}}`},
+		{"tool missing id", `{"messages":[{"role":"tool","content":"x"}],"form":{"title":"t"}}`},
 		{"missing form", `{"messages":[{"role":"user","content":"hi"}]}`},
 		{"malformed json", `{not json`},
 	}
@@ -587,7 +582,8 @@ func TestAgentChatValidation(t *testing.T) {
 func TestAgentChatFormWithoutDatabaseIsValid(t *testing.T) {
 	// DEEPINFRA_API_KEY is unset in tests, so a well-formed request that passes
 	// validation must reach the key check (500) — proving it was not tripped up
-	// by the missing/zero databaseId (which is valid), and no network call was
+	// by the form naming no database (a dashboard's database lives in its code,
+	// and an empty/new-dashboard form is fine), and no network call was
 	// attempted.
 	s, _ := newTestAgentServer(t)
 	t.Setenv("DEEPINFRA_API_KEY", "")
@@ -711,7 +707,7 @@ func TestChatNotClobberedByUpdate(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	body := fmt.Sprintf(`{"title":"New title","description":"","code":%s,"params":[],"databaseId":%d}`, dashCodeJSON("SELECT 42"), dbID)
+	body := fmt.Sprintf(`{"title":"New title","description":"","code":%s,"params":[]}`, dashCodeJSON(testDBTitle, "SELECT 42"))
 	req := httptest.NewRequest(http.MethodPut, "/api/dashboards/"+strconv.FormatInt(id, 10), strings.NewReader(body))
 	s.updateDashboard(rec, withTestUser(req, uid))
 	if rec.Code != http.StatusOK {
@@ -796,10 +792,10 @@ func testSlug(t *testing.T) string {
 // is compared to `id` (int4), so its inferred type is "number".
 func TestCreateDashboardInfersParams(t *testing.T) {
 	s, uid := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s, uid)
+	insertTestDatabase(t, s, uid)
 
-	body := fmt.Sprintf(`{"title":"T","description":"","code":%s,"params":[{"name":"bogus","type":"text"}],"databaseId":%d}`,
-		dashCodeJSON("SELECT * FROM migration_log WHERE id = $level"), dbID)
+	body := fmt.Sprintf(`{"title":"T","description":"","code":%s,"params":[{"name":"bogus","type":"text"}]}`,
+		dashCodeJSON(testDBTitle, "SELECT * FROM migration_log WHERE id = $level"))
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/dashboards", strings.NewReader(body))
 	s.createDashboard(rec, withTestUser(req, uid))
@@ -826,21 +822,21 @@ func TestCreateDashboardInfersParams(t *testing.T) {
 // (→ id, int4) is "number"; $name (→ migration_name, text) is "text".
 func TestUpdateDashboardDerivesParams(t *testing.T) {
 	s, uid := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s, uid)
+	insertTestDatabase(t, s, uid)
 
 	var id int64
 	if err := s.db.QueryRow(context.Background(), `
-		INSERT INTO dashboards (title, description, code, database_id, user_id)
-		VALUES ('T', '', $1, $2, $3)
-		RETURNING id`, dashCode("SELECT $level"), dbID, uid).Scan(&id); err != nil {
+		INSERT INTO dashboards (title, description, code, user_id)
+		VALUES ('T', '', $1, $2)
+		RETURNING id`, dashCode(testDBTitle, "SELECT $level"), uid).Scan(&id); err != nil {
 		t.Fatalf("insert dashboard: %v", err)
 	}
 	t.Cleanup(func() {
 		_, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id)
 	})
 
-	body := fmt.Sprintf(`{"title":"T","description":"","code":%s,"params":[{"name":"bogus"}],"databaseId":%d}`,
-		dashCodeJSON("SELECT * FROM migration_log WHERE id = $level AND migration_name = $name"), dbID)
+	body := fmt.Sprintf(`{"title":"T","description":"","code":%s,"params":[{"name":"bogus"}]}`,
+		dashCodeJSON(testDBTitle, "SELECT * FROM migration_log WHERE id = $level AND migration_name = $name"))
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/dashboards/"+strconv.FormatInt(id, 10), strings.NewReader(body))
 	s.updateDashboard(rec, withTestUser(req, uid))
@@ -1007,7 +1003,7 @@ func TestInferParamsDedupes(t *testing.T) {
 // pre-save verify endpoint is gone — saving is the verify now.
 func TestCreateDashboardBadSQLFailsSave(t *testing.T) {
 	s, uid := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s, uid)
+	insertTestDatabase(t, s, uid)
 
 	// Defensive cleanup: if a regression lets the save through, don't leak the
 	// row. Registered before the request so it runs even on a fatal.
@@ -1017,7 +1013,7 @@ func TestCreateDashboardBadSQLFailsSave(t *testing.T) {
 	})
 
 	// Bad column — Parse fails; the message is surfaced verbatim as a 400.
-	body := fmt.Sprintf(`{"title":%q,"description":"","code":%s,"databaseId":%d}`, title, dashCodeJSON("SELECT nonexistent FROM migration_log"), dbID)
+	body := fmt.Sprintf(`{"title":%q,"description":"","code":%s}`, title, dashCodeJSON(testDBTitle, "SELECT nonexistent FROM migration_log"))
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/dashboards", strings.NewReader(body))
 	s.createDashboard(rec, withTestUser(req, uid))
