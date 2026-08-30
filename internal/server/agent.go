@@ -180,13 +180,16 @@ func systemPrompt() string {
 	b.WriteString("its form fields via tool calls. Be concise.\n\n")
 
 	b.WriteString("RUNTIME\n")
-	b.WriteString("- A dashboard defines function main() and returns one widget description. In v1 the only supported widget is a table.\n")
-	b.WriteString("- Use sqlToTable(db`Title`, sql) to build that widget: db`Title` names one of the user's configured databases ")
+	b.WriteString("- A dashboard defines function main() and returns its widgets: one widget, or an array of them, rendered top to bottom.\n")
+	b.WriteString("- sqlToTable(db`Title`, sql) is a table: db`Title` names one of the user's configured databases ")
 	b.WriteString("BY TITLE — a template tag with a literal title, exactly as listed under # DATABASES (no ${} interpolation, ")
-	b.WriteString("no db(\"Title\")). The SQL must be a read-only Postgres SELECT or WITH query.\n")
+	b.WriteString("no db(\"Title\")). The SQL must be a read-only Postgres SELECT or WITH query. Different tables may use different databases.\n")
+	b.WriteString("- markdown(text) is a block of markdown: use it for headings (#, ##, ###), short explanations and notes between tables. ")
+	b.WriteString("A single-table dashboard needs no markdown — the page already shows the title and description.\n")
 	b.WriteString("- Bind parameters in the SQL use $name placeholders where name matches [A-Za-z_][A-Za-z0-9_]* ")
-	b.WriteString("(e.g. $level) — NOT $1 positional arguments. Params are a pure function of the SQL returned from sqlToTable: ")
-	b.WriteString("the set of params is exactly the set of $placeholders, re-derived on every code change.\n")
+	b.WriteString("(e.g. $level) — NOT $1 positional arguments. Params are a pure function of the tables' SQL: ")
+	b.WriteString("the set of params is the union of every table's $placeholders, re-derived on every code change, with one input per name ")
+	b.WriteString("shared by every table that uses it (so a name must mean the same type in every table).\n")
 	b.WriteString("- Write standard Postgres inside sqlToTable.\n")
 	b.WriteString("- Money/currency columns should be rounded to 2 decimal places in the SELECT (e.g. wrap them in ")
 	b.WriteString("ROUND(...::numeric, 2)) unless the user asks otherwise.\n\n")
@@ -198,7 +201,7 @@ func systemPrompt() string {
 	b.WriteString("- Use set_code for full rewrites or a brand-new dashboard. When you set a brand-new or fully-rewritten dashboard ")
 	b.WriteString("and the dashboard has no title yet, also set an appropriate descriptive title (set_title) rather than ")
 	b.WriteString("leaving it empty.\n")
-	b.WriteString("- Every code change (set_code, replace_in_code) is syntax-checked, evaluated, and its returned table SQL is verified ")
+	b.WriteString("- Every code change (set_code, replace_in_code) is syntax-checked, evaluated, and every table's SQL is verified ")
 	b.WriteString("against the database it names before it is applied. On failure the edit is NOT applied and the tool reports the error.\n")
 	b.WriteString("- Pick the database whose schema fits what the user asks for; if it is unclear which one they mean, ask. ")
 	b.WriteString("Never invent tables or columns that aren't in the schema.\n")
@@ -395,9 +398,9 @@ func (s *Server) verifyDashboardCode(ctx context.Context, userID int64, code str
 	if err != nil {
 		return nil, err.Error()
 	}
-	ps, err := s.inferParamsForWidget(ctx, userID, res.Widget)
+	ps, err := s.inferParamsForWidgets(ctx, userID, res)
 	if err != nil {
-		return paramsFromSQL(res.Widget.SQL), userQueryError(err)
+		return paramsForTables(res.tableSQLs(), nil), userQueryError(err)
 	}
 	return ps, ""
 }

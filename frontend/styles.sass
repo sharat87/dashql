@@ -1134,6 +1134,18 @@ details > summary
 	th
 		font-weight: 600
 
+// Markdown as a dashboard widget: document headings with three distinct
+// levels, unlike the chat bubble's one-size headings above.
+.markdown-doc
+	h1
+		font-size: 1.5rem
+	h2
+		font-size: 1.25rem
+	h3
+		font-size: 1.1rem
+	h1, h2, h3
+		margin-top: .75rem
+
 // Read-only SQL view (agent's execute_sql approval card). The highlighter emits
 // a handful of token classes; they're colored with adaptive CSS variables so
 // they hold in both light and dark themes — never hardcoded light values. The

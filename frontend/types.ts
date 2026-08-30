@@ -39,19 +39,31 @@ export interface Database {
 	updatedAt: string
 }
 
-// A dashboard is authored in JavaScript and currently returns one table widget
-// backed by SQL. It has no name (and no API key) — its URL slug is derived
-// from `title`. It also carries no database id: the code names its database
-// with a literal db`Title` template tag, exactly like scripts. `code` and
-// `params` are present only in single-fetch (GET /api/dashboards/:id)
-// responses; list items omit them. `databases` is the list of database titles
-// the code resolves to (may be empty).
+// A widget is one item of a dashboard's rendered output, in order. A "table"
+// widget is backed by a SQL query against a named database (`sqlToTable(db`Title`,
+// sql)`); a "markdown" widget is static prose (`markdown(text)`), sanitised and
+// rendered with the Markdown component. `main()` may return one widget or an
+// array of them.
+export type Widget =
+	| { type: "table"; db: string; sql: string }
+	| { type: "markdown"; text: string }
+
+// A dashboard is authored in JavaScript and returns one widget or an array of
+// widgets from `main()`, rendered top to bottom. It has no name (and no API
+// key) — its URL slug is derived from `title`. It also carries no database
+// id: the code names its database(s) with a literal db`Title` template tag,
+// exactly like scripts. `code`, `params` and `widgets` are present only in
+// single-fetch (GET /api/dashboards/:id) responses; list items omit them.
+// `params` is the union of every table widget's $params (one Param per name,
+// shared by all tables). `databases` is the list of database titles the code
+// resolves to (may be empty).
 export interface Dashboard {
 	id: number
 	title: string
 	description: string
 	code?: string
 	params?: Param[]
+	widgets?: Widget[]
 	databases: string[]
 	createdAt: string
 	updatedAt: string
@@ -130,9 +142,12 @@ export interface SortSpec {
 	dir: "asc" | "desc"
 }
 
-// RunOptions is the body shipped to POST /api/dashboards/{id}/run.
+// RunOptions is the body shipped to POST /api/dashboards/{id}/run. `widget` is
+// the index into `dashboard.widgets` of the table to run (default 0); it is a
+// 400 to pass the index of a markdown widget or one out of range.
 export interface RunOptions {
 	params: Record<string, unknown>
+	widget?: number
 	sort?: SortSpec
 	limit?: number
 	offset?: number

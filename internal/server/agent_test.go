@@ -294,6 +294,52 @@ func TestExecuteToolUnknownDatabaseFailsVerification(t *testing.T) {
 	}
 }
 
+// TestExecuteToolSetCodeMultiWidget verifies set_code accepts a dashboard
+// whose code returns an array of widgets (a markdown block plus two tables)
+// — every table is verified against the database it names, so the edit
+// applies and dash.Code/Params update — and that a subsequent set_code
+// supplying an invalid widget (an unknown type here) fails verification with
+// a message prefixed "widget N", leaving the last-good code untouched.
+// DB-backed; skips without DB_URL.
+func TestExecuteToolSetCodeMultiWidget(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	insertTestDatabase(t, s, uid)
+
+	dash := &Dashboard{Code: dashCode(testDBTitle, "SELECT 1")}
+
+	goodCode := "function main() {\n" +
+		"  return [\n" +
+		"    markdown(\"# Overview\"),\n" +
+		"    sqlToTable(db`" + testDBTitle + "`, \"SELECT 1 AS a\"),\n" +
+		"    sqlToTable(db`" + testDBTitle + "`, \"SELECT 2 AS b\")\n" +
+		"  ]\n" +
+		"}"
+	goodJSON, _ := json.Marshal(goodCode)
+	res, changed := s.executeTool(context.Background(), uid, dash, newToolCall("set_code", `{"code":`+string(goodJSON)+`}`))
+	if res != "ok" || !changed {
+		t.Fatalf("set_code multi-widget: %q changed=%v", res, changed)
+	}
+	if dash.Code != goodCode {
+		t.Fatalf("dash.Code = %q, want the new multi-widget code", dash.Code)
+	}
+	if len(dash.Params) != 0 {
+		t.Fatalf("params = %#v, want none (neither table declares a $param)", dash.Params)
+	}
+
+	badCode := `function main() { return {type: "chart"} }`
+	badJSON, _ := json.Marshal(badCode)
+	res, changed = s.executeTool(context.Background(), uid, dash, newToolCall("set_code", `{"code":`+string(badJSON)+`}`))
+	if changed {
+		t.Fatal("set_code with an unknown widget type should not apply")
+	}
+	if !strings.HasPrefix(res, "error: verification failed: widget") {
+		t.Fatalf("res = %q, want it to start with \"error: verification failed: widget\"", res)
+	}
+	if dash.Code != goodCode {
+		t.Fatalf("dash.Code should still be the last good code, got %q", dash.Code)
+	}
+}
+
 // TestExecuteToolNonSQL verifies the tools that don't touch a database apply to
 // the dashboard and return "ok": title and description. (There is no set_param
 // tool — params are a pure function of the SQL.)

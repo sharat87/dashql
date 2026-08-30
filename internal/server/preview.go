@@ -11,6 +11,7 @@ import (
 // param specs, and the same run options as a saved-dashboard run so the
 // preview renders exactly like the saved view (params, sort, paging).
 type previewRequest struct {
+	Widget int            `json:"widget"`
 	Code   string         `json:"code"`
 	Params []BindParam    `json:"params"`
 	Values map[string]any `json:"values"`
@@ -39,9 +40,15 @@ func (s *Server) handleDashboardPreview(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	params := joinParamTypes(res.Widget.SQL, req.Params)
+	widget, err := res.tableWidget(req.Widget)
+	if err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	params := joinParamTypes(widget.SQL, req.Params)
 
 	run := &runRequest{
+		Widget: req.Widget,
 		Params: req.Values,
 		Sort:   req.Sort,
 		Limit:  req.Limit,
@@ -57,17 +64,51 @@ func (s *Server) handleDashboardPreview(w http.ResponseWriter, r *http.Request) 
 	binds := bindParams(params, run.Params)
 
 	uid := currentUser(r).ID
-	conn, err := s.connectWidgetDatabase(r.Context(), uid, res.Widget)
+	conn, err := s.connectWidgetDatabase(r.Context(), uid, widget)
 	if err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
 	defer conn.Close(r.Context())
 
-	resp, err := runPagedQuery(r.Context(), conn, res.Widget.SQL, params, binds, run)
+	resp, err := runPagedQuery(r.Context(), conn, widget.SQL, params, binds, run)
 	if err != nil {
 		writeRunErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// layoutRequest is the body of POST /api/dashboards/layout: the edit page's
+// current (unsaved) code, and the param specs it already holds so the
+// response can keep their types.
+type layoutRequest struct {
+	Code   string      `json:"code"`
+	Params []BindParam `json:"params"`
+}
+
+// handleDashboardLayout handles POST /api/dashboards/layout — evaluates the
+// unsaved code and returns the widgets it describes plus the params those
+// widgets' SQL declares (typed from the request's params where known). It
+// touches no database: this is what the edit page needs to lay the preview
+// out and show the param inputs as the author types, before anything runs.
+func (s *Server) handleDashboardLayout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		return
+	}
+	var req layoutRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	res, err := evalDashboardScript(req.Code)
+	if err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"widgets": res.Widgets,
+		"params":  paramsForTables(res.tableSQLs(), req.Params),
+	})
 }

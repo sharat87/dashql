@@ -1,18 +1,29 @@
 import { useEffect, useState } from "preact/hooks"
-import type { Param, RunResult, SortSpec } from "../types"
-import { PAGE_SIZE, ParamInput, ParamLabel, Results } from "./DashboardDetail"
-import { previewDashboard } from "./lib/api"
+import type { Param, SortSpec, Widget } from "../types"
+import type { RunEpoch } from "./DashboardDetail"
+import {
+	ParamInput,
+	ParamLabel,
+	paramsBody,
+	TableWidget,
+} from "./DashboardDetail"
+import { layoutDashboard, previewDashboard } from "./lib/api"
+import { Markdown } from "./Markdown"
 
 // PreviewDashboard renders the live dashboard view of the CURRENT, unsaved JS
-// in the edit form — the same results table the saved dashboard will show, but
-// run against the code as it stands in the form right now (the code itself
-// names its database with db`Title`). It lives in the edit page's "Preview"
-// tab (the left pane) so the author can see the result they want without
-// saving first.
+// in the edit form — the same widgets the saved dashboard will show, but laid
+// out and run against the code as it stands in the form right now (the code
+// itself names its database(s) with db`Title`). It lives in the edit page's
+// "Preview" tab (the left pane) so the author can see the result they want
+// without saving first.
 
 interface PreviewDashboardProps {
 	code: string
 	params: Param[]
+	// Called with the param specs POST /api/dashboards/layout derives from the
+	// current code — the form's `params` state comes from here now, not from
+	// a client-side regex over the code textarea.
+	onParams: (params: Param[]) => void
 }
 
 function defaultValues(params: Param[]): Record<string, string> {
@@ -21,20 +32,33 @@ function defaultValues(params: Param[]): Record<string, string> {
 	)
 }
 
-export function PreviewDashboard({ code, params }: PreviewDashboardProps) {
+export function PreviewDashboard({
+	code,
+	params,
+	onParams,
+}: PreviewDashboardProps) {
+	const [widgets, setWidgets] = useState<Widget[]>([])
+	const [layoutError, setLayoutError] = useState("")
+	const [layoutLoading, setLayoutLoading] = useState(false)
 	const [values, setValues] = useState<Record<string, string>>(() =>
 		defaultValues(params),
 	)
-	const [result, setResult] = useState<RunResult | null>(null)
-	const [running, setRunning] = useState(false)
-	const [error, setError] = useState("")
-	const [sort, setSort] = useState<SortSpec | null>(null)
-	const [offset, setOffset] = useState(0)
+	// The run epoch every TableWidget reacts to — bumped after a fresh layout
+	// (reset: true, since the query may have changed entirely), by Refresh
+	// (reset: false, keep each table's sort/page) and by Apply (reset: true).
+	const [epoch, setEpoch] = useState<RunEpoch>({ n: 0, reset: false })
+	// How many table widgets currently have a preview run in flight.
+	const [runningCount, setRunningCount] = useState(0)
+	const running = runningCount > 0
 
-	// Keep the param value store in sync with the set of declared params as the
-	// SQL changes: backfill newly-declared params to their default and leave
-	// the values the author has already set untouched. (Params that disappear
-	// from the SQL are simply ignored by the bind on the next run.)
+	function setTableRunning(r: boolean) {
+		setRunningCount((n) => n + (r ? 1 : -1))
+	}
+
+	// Keep the param value store in sync with the set of declared params as
+	// the code changes: backfill newly-declared params to their default and
+	// leave the values the author has already set untouched. (Params that
+	// disappear are simply ignored by the bind on the next run.)
 	useEffect(() => {
 		setValues((prev) => {
 			let next = prev
@@ -47,77 +71,61 @@ export function PreviewDashboard({ code, params }: PreviewDashboardProps) {
 		})
 	}, [params])
 
-	// Runs the current dashboard code against the database. `next` optionally overrides
-	// sort/offset (used by sort-header clicks and paging, and to reset paging
-	// when the query changes). Reading the passed-in values rather than state
-	// avoids racing on a stale read when a header click flips sort + resets
-	// offset in the same render.
-	async function run(next?: { sort?: SortSpec | null; offset?: number }) {
-		if (code.trim() === "") return
-		const runSort = next && "sort" in next ? (next.sort ?? null) : sort
-		const runOffset = next && "offset" in next ? next.offset : offset
-		setRunning(true)
-		setError("")
-		// Build the bind map from the inferred param types: bool sends a
-		// boolean, number sends Number(v) when non-empty, anything else the text
-		// value. Empty optional values are omitted so the param is unbound
-		// (NULL) — the `WHERE ($p IS NULL OR col = $p)` idiom.
-		const valuesBody: Record<string, unknown> = {}
-		for (const p of params) {
-			if (p.type === "bool") {
-				valuesBody[p.name] = values[p.name] === "true"
-				continue
-			}
-			const v = values[p.name] ?? ""
-			if (p.type === "number") {
-				if (v !== "") valuesBody[p.name] = Number(v)
-				continue
-			}
-			if (v !== "") valuesBody[p.name] = v
-		}
-		try {
-			const r = await previewDashboard({
-				code,
-				params,
-				values: valuesBody,
-				sort: runSort ?? undefined,
-				limit: PAGE_SIZE,
-				offset: runOffset,
-			})
-			setResult(r)
-		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to preview")
-		} finally {
-			setRunning(false)
-		}
-	}
-
-	// Auto-run the preview whenever the code changes, debounced so the tail of
-	// typing settles before a run fires. A change to the code resets paging
-	// and sort back to the first page.
+	// Re-derive the layout (widgets + param specs) whenever the code changes,
+	// debounced so the tail of typing settles before a request fires. This is
+	// what feeds `onParams` — the form's params now come from the server's
+	// derivation, not a client-side regex over the textarea. A successful
+	// layout also bumps the run epoch (reset to the first page: the query may
+	// have changed) so every table widget runs against the new code.
 	useEffect(() => {
-		if (code.trim() === "") return
-		setSort(null)
-		setOffset(0)
-		const t = setTimeout(() => void run({ sort: null, offset: 0 }), 400)
-		return () => clearTimeout(t)
+		if (code.trim() === "") {
+			setWidgets([])
+			setLayoutError("")
+			return
+		}
+		let cancelled = false
+		const t = setTimeout(() => {
+			setLayoutLoading(true)
+			layoutDashboard({ code, params })
+				.then((res) => {
+					if (cancelled) return
+					setWidgets(res.widgets)
+					setLayoutError("")
+					onParams(res.params)
+					setEpoch((e) => ({ n: e.n + 1, reset: true }))
+				})
+				.catch((err: unknown) => {
+					if (cancelled) return
+					setLayoutError(
+						err instanceof Error ? err.message : "Failed to preview",
+					)
+					setWidgets([])
+				})
+				.finally(() => {
+					if (!cancelled) setLayoutLoading(false)
+				})
+		}, 400)
+		return () => {
+			cancelled = true
+			clearTimeout(t)
+		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [code])
 
-	// Clicking a column header cycles sort on that column: none → asc → desc →
-	// none, resetting to the first page on any change.
-	function toggleSort(col: number) {
-		let next: SortSpec | null
-		if (sort && sort.col === col) {
-			if (sort.dir === "asc") next = { col, dir: "desc" }
-			else if (sort.dir === "desc") next = null
-			else next = { col, dir: "asc" }
-		} else {
-			next = { col, dir: "asc" }
-		}
-		setSort(next)
-		setOffset(0)
-		void run({ sort: next, offset: 0 })
+	// Builds the runner a TableWidget calls for its own preview runs: the
+	// widget's index plus the current code/params/values (read fresh each
+	// call via the closure, not baked in at render time).
+	function runTable(index: number) {
+		return (opts: { sort?: SortSpec; limit: number; offset: number }) =>
+			previewDashboard({
+				code,
+				params,
+				widget: index,
+				values: paramsBody(params, values),
+				sort: opts.sort,
+				limit: opts.limit,
+				offset: opts.offset,
+			})
 	}
 
 	if (code.trim() === "") {
@@ -141,7 +149,7 @@ export function PreviewDashboard({ code, params }: PreviewDashboardProps) {
 					type="button"
 					class="btn btn-outline-secondary small"
 					disabled={running}
-					onClick={() => void run()}
+					onClick={() => setEpoch((e) => ({ n: e.n + 1, reset: false }))}
 				>
 					<i class="bi bi-arrow-clockwise" />
 					{running ? "Running…" : "Refresh"}
@@ -153,8 +161,7 @@ export function PreviewDashboard({ code, params }: PreviewDashboardProps) {
 					class="px-3"
 					onSubmit={(e) => {
 						e.preventDefault()
-						setOffset(0)
-						void run({ offset: 0 })
+						setEpoch((prev) => ({ n: prev.n + 1, reset: true }))
 					}}
 					style={{ maxWidth: "360px" }}
 				>
@@ -191,20 +198,28 @@ export function PreviewDashboard({ code, params }: PreviewDashboardProps) {
 				</form>
 			)}
 
-			<div class="flex-fill overflow-hidden pt-3" style={{ minHeight: 0 }}>
-				{error ? (
-					<div class="alert alert-danger py-2 m-3">{error}</div>
+			<div class="flex-fill overflow-auto min-h-0 pt-3">
+				{layoutError ? (
+					<div class="alert alert-danger py-2 mx-3 mb-0">{layoutError}</div>
+				) : widgets.length === 0 ? (
+					<p class="text-body-secondary px-3 mb-0">
+						{layoutLoading ? "Loading…" : "No widgets yet."}
+					</p>
 				) : (
-					<Results
-						result={result}
-						sort={sort}
-						running={running}
-						onToggleSort={toggleSort}
-						onPage={(off) => {
-							setOffset(off)
-							void run({ offset: off })
-						}}
-					/>
+					widgets.map((w, i) =>
+						w.type === "markdown" ? (
+							<div key={i} class="px-3 pb-3" style={{ maxWidth: "720px" }}>
+								<Markdown text={w.text} class="markdown-doc" />
+							</div>
+						) : (
+							<TableWidget
+								key={i}
+								epoch={epoch}
+								run={runTable(i)}
+								onRunningChange={setTableRunning}
+							/>
+						),
+					)
 				)}
 			</div>
 		</div>

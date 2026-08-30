@@ -83,7 +83,20 @@ function renderMarkdown(source: string): string {
 	return html
 }
 
-export function Markdown({ text }: { text: string }) {
+// `class` adds to the base `markdown` class (e.g. `markdown-doc` for a
+// dashboard widget, whose headings are document-sized).
+export function Markdown({
+	text,
+	class: cls,
+}: {
+	text: string
+	class?: string
+}) {
 	const html = renderMarkdown(text)
-	return <div class="markdown" dangerouslySetInnerHTML={{ __html: html }} />
+	return (
+		<div
+			class={cls ? `markdown ${cls}` : "markdown"}
+			dangerouslySetInnerHTML={{ __html: html }}
+		/>
+	)
 }

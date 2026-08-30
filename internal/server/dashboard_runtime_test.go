@@ -13,14 +13,19 @@ func TestEvalDashboardScriptTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("evalDashboardScript: %v", err)
 	}
-	if res.Widget.Type != "table" {
-		t.Fatalf("widget type = %q, want table", res.Widget.Type)
+	// main() returning a single (bare, non-array) widget still wraps as a
+	// one-element Widgets slice.
+	if len(res.Widgets) != 1 {
+		t.Fatalf("len(widgets) = %d, want 1", len(res.Widgets))
 	}
-	if res.Widget.DB != "X" {
-		t.Fatalf("widget db = %q, want X", res.Widget.DB)
+	if res.Widgets[0].Type != "table" {
+		t.Fatalf("widget type = %q, want table", res.Widgets[0].Type)
 	}
-	if res.Widget.SQL != "select 1 as n" {
-		t.Fatalf("widget sql = %q", res.Widget.SQL)
+	if res.Widgets[0].DB != "X" {
+		t.Fatalf("widget db = %q, want X", res.Widgets[0].DB)
+	}
+	if res.Widgets[0].SQL != "select 1 as n" {
+		t.Fatalf("widget sql = %q", res.Widgets[0].SQL)
 	}
 }
 
@@ -126,11 +131,131 @@ func TestBackfillRoundTrip(t *testing.T) {
 			t.Errorf("title=%q sql=%q\nbackfilled code failed to evaluate: %v\ncode:\n%s", c.title, c.sql, err, code)
 			continue
 		}
-		if res.Widget.DB != c.title {
-			t.Errorf("title=%q sql=%q\nround-trip db mismatch, got %q\ncode:\n%s", c.title, c.sql, res.Widget.DB, code)
+		if res.Widgets[0].DB != c.title {
+			t.Errorf("title=%q sql=%q\nround-trip db mismatch, got %q\ncode:\n%s", c.title, c.sql, res.Widgets[0].DB, code)
 		}
-		if res.Widget.SQL != c.sql {
-			t.Errorf("title=%q sql=%q\nround-trip sql mismatch, got %q\ncode:\n%s", c.title, c.sql, res.Widget.SQL, code)
+		if res.Widgets[0].SQL != c.sql {
+			t.Errorf("title=%q sql=%q\nround-trip sql mismatch, got %q\ncode:\n%s", c.title, c.sql, res.Widgets[0].SQL, code)
 		}
+	}
+}
+
+// TestEvalDashboardScriptArrayOfWidgets verifies main() may return an array
+// mixing a markdown block and table widgets: every widget comes back in
+// order with its own shape (markdown carries Text, table carries DB+SQL), and
+// tableSQLs() collects only the tables' SQL, in order.
+func TestEvalDashboardScriptArrayOfWidgets(t *testing.T) {
+	code := "function main() {\n" +
+		"  return [\n" +
+		"    markdown(\"# Title\"),\n" +
+		"    sqlToTable(db`A`, \"select 1\"),\n" +
+		"    sqlToTable(db`B`, \"select 2\")\n" +
+		"  ]\n" +
+		"}"
+	res, err := evalDashboardScript(code)
+	if err != nil {
+		t.Fatalf("evalDashboardScript: %v", err)
+	}
+	if len(res.Widgets) != 3 {
+		t.Fatalf("len(widgets) = %d, want 3: %#v", len(res.Widgets), res.Widgets)
+	}
+	if res.Widgets[0].Type != "markdown" || res.Widgets[0].Text != "# Title" {
+		t.Fatalf("widget 0 = %#v, want markdown \"# Title\"", res.Widgets[0])
+	}
+	if res.Widgets[1].Type != "table" || res.Widgets[1].DB != "A" || res.Widgets[1].SQL != "select 1" {
+		t.Fatalf("widget 1 = %#v", res.Widgets[1])
+	}
+	if res.Widgets[2].Type != "table" || res.Widgets[2].DB != "B" || res.Widgets[2].SQL != "select 2" {
+		t.Fatalf("widget 2 = %#v", res.Widgets[2])
+	}
+	sqls := res.tableSQLs()
+	if len(sqls) != 2 || sqls[0] != "select 1" || sqls[1] != "select 2" {
+		t.Fatalf("tableSQLs = %#v, want [select 1 select 2]", sqls)
+	}
+}
+
+// TestEvalDashboardScriptEmptyArrayErrors verifies main() returning [] is
+// rejected: a dashboard must render at least one widget.
+func TestEvalDashboardScriptEmptyArrayErrors(t *testing.T) {
+	_, err := evalDashboardScript("function main() { return [] }")
+	if err == nil {
+		t.Fatal("expected an error for an empty widget array")
+	}
+	if !strings.Contains(err.Error(), "must return at least one widget") {
+		t.Fatalf("got %v, want the at-least-one-widget error", err)
+	}
+}
+
+// TestEvalDashboardScriptMarkdownRejectsBadInput verifies markdown(text)
+// throws for both an empty string and a non-string argument — the same
+// input guard sqlToTable applies to its own arguments.
+func TestEvalDashboardScriptMarkdownRejectsBadInput(t *testing.T) {
+	if _, err := evalDashboardScript(`function main() { return markdown("") }`); err == nil {
+		t.Fatal("expected an error for markdown(\"\")")
+	} else if !strings.Contains(err.Error(), "non-empty string") {
+		t.Fatalf("markdown(\"\"): got %v, want a non-empty-string error", err)
+	}
+	if _, err := evalDashboardScript(`function main() { return markdown(42) }`); err == nil {
+		t.Fatal("expected an error for markdown(42)")
+	} else if !strings.Contains(err.Error(), "non-empty string") {
+		t.Fatalf("markdown(42): got %v, want a non-empty-string error", err)
+	}
+}
+
+// TestEvalDashboardScriptHandBuiltUnknownType verifies a widget assembled by
+// hand (bypassing the sqlToTable/markdown constructors) with an unrecognized
+// type is rejected by validateDashboardWidget with the unknown-widget-type
+// message, prefixed by its index.
+func TestEvalDashboardScriptHandBuiltUnknownType(t *testing.T) {
+	_, err := evalDashboardScript(`function main() { return {type: "chart"} }`)
+	if err == nil {
+		t.Fatal("expected an error for an unknown widget type")
+	}
+	want := `widget 0: unknown widget type "chart" (use sqlToTable or markdown)`
+	if err.Error() != want {
+		t.Fatalf("got %q, want %q", err.Error(), want)
+	}
+}
+
+// TestEvalDashboardScriptHandBuiltTableMissingSQL verifies a hand-built table
+// widget with a db but no sql is rejected — sqlToTable's own guard never ran,
+// so validateDashboardWidget is the thing that catches it.
+func TestEvalDashboardScriptHandBuiltTableMissingSQL(t *testing.T) {
+	_, err := evalDashboardScript(`function main() { return {type: "table", db: "A"} }`)
+	if err == nil {
+		t.Fatal("expected an error for a table widget without sql")
+	}
+	want := "widget 0: table sql is required"
+	if err.Error() != want {
+		t.Fatalf("got %q, want %q", err.Error(), want)
+	}
+}
+
+// TestTableWidgetIndexing verifies tableWidget(i): it returns the table at i,
+// errors "is a markdown, not a table" for a non-table index, and errors "does
+// not exist" for an out-of-range index.
+func TestTableWidgetIndexing(t *testing.T) {
+	code := "function main() {\n" +
+		"  return [markdown(\"x\"), sqlToTable(db`A`, \"select 1\")]\n" +
+		"}"
+	res, err := evalDashboardScript(code)
+	if err != nil {
+		t.Fatalf("evalDashboardScript: %v", err)
+	}
+
+	if _, err := res.tableWidget(0); err == nil || !strings.Contains(err.Error(), "is a markdown, not a table") {
+		t.Fatalf("tableWidget(0) = %v, want a markdown-not-table error", err)
+	}
+
+	w, err := res.tableWidget(1)
+	if err != nil {
+		t.Fatalf("tableWidget(1): %v", err)
+	}
+	if w.Type != "table" || w.DB != "A" || w.SQL != "select 1" {
+		t.Fatalf("tableWidget(1) = %#v", w)
+	}
+
+	if _, err := res.tableWidget(5); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("tableWidget(5) = %v, want a does-not-exist error", err)
 	}
 }

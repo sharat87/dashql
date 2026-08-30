@@ -20,7 +20,6 @@ import {
 	updateDashboard,
 } from "./lib/api"
 import { autoResize } from "./lib/autoResize"
-import { paramsFromDashboardCode } from "./lib/dashboardCode"
 import { titleSlug } from "./lib/slug"
 import { submitSqlForm } from "./lib/sqlShortcut"
 import { PreviewDashboard } from "./PreviewDashboard"
@@ -531,8 +530,8 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 
 	// "fix it" in the verification error: hand the dashboard code and the failure over to
 	// the agent tab so it can repair the query. Switches to the Agent tab and
-	// sends a prompt containing the specific verify error; the agent has the
-	// selected database's schema, so it can act on it.
+	// sends a prompt containing the specific verify error; the agent has
+	// every database's schema, so it can act on it.
 	async function handleFixIt() {
 		if (!verifyOutcome) return
 		setActiveTab("agent")
@@ -580,7 +579,13 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 								key: "preview",
 								label: "Preview",
 								bodyClass: "d-flex flex-column",
-								children: <PreviewDashboard code={code} params={params} />,
+								children: (
+									<PreviewDashboard
+										code={code}
+										params={params}
+										onParams={setParams}
+									/>
+								),
 							},
 							{
 								key: "details",
@@ -664,17 +669,15 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 														const el = e.target as HTMLTextAreaElement
 														const nextCode = el.value
 														setCode(nextCode)
-														setParams(paramsFromDashboardCode(nextCode))
 														autoResize(el)
 													}}
 													onKeyDown={(e) => submitSqlForm(e)}
 												/>
 												<div class="form-text">
-													Define <code>main()</code> and return{" "}
-													<code>sqlToTable(...)</code>. The code names its own
-													database with <code>db`Title`</code> — a template tag
-													with a literal title (no <code>{"${...}"}</code>),
-													exactly like scripts.
+													Define <code>main()</code> and return one widget or an
+													array of them —{" "}
+													<code>sqlToTable(db`Title`, sql)</code> for a table,{" "}
+													<code>markdown(text)</code> for prose between them.
 												</div>
 											</div>
 
@@ -781,7 +784,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 
 				<div class="query-form-divider" aria-hidden="true" />
 
-				{/* Right pane: the selected database's schema, plus the Agent
+				{/* Right pane: the schema of the database picked to browse, plus the Agent
 					chat, as two tabs. */}
 				<div class="query-form-pane d-flex flex-column">
 					<Tabs
@@ -802,7 +805,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 										pendingApproval={pendingApproval}
 										onSubmitApprovals={submitApprovals}
 										onDenyAll={denyAll}
-										intro="Ask me to write or tweak the dashboard code. I can see the schema of the selected database, and I can inspect data with queries you approve."
+										intro="Ask me to write or tweak the dashboard code. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
 										placeholder="Ask me to write or tweak the dashboard code…"
 									/>
 								),

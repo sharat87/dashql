@@ -1,15 +1,16 @@
-import { useEffect, useState } from "preact/hooks"
+import { useEffect, useRef, useState } from "preact/hooks"
 import type { Dashboard, Param, RunResult, SortSpec } from "../types"
 import { getDashboard, runDashboard } from "./lib/api"
 import { titleSlug } from "./lib/slug"
+import { Markdown } from "./Markdown"
 
 interface DashboardDetailProps {
 	id: string
 }
 
 // Renders a single dashboard as a live view: a header + parameter form on
-// top, and a scrolling results pane beneath — the controls never scroll out
-// from under the fingers (AGENTS.md).
+// top, and a scrolling pane of widgets beneath — the controls never scroll
+// out from under the fingers (AGENTS.md).
 export function DashboardDetail({ id }: DashboardDetailProps) {
 	const [dashboard, setDashboard] = useState<Dashboard | null>(null)
 	const [loading, setLoading] = useState(true)
@@ -70,93 +71,91 @@ export function DashboardDetail({ id }: DashboardDetailProps) {
 // PAGE_SIZE is the rows requested per run — the server's maxDashboardRows.
 export const PAGE_SIZE = 100
 
+// paramsBody builds the run/preview bind-values object from the declared
+// param specs and the form's string values: a bool sends a boolean, a number
+// sends Number(v) when non-empty, anything else sends the text value. Empty
+// optional values are omitted so the param is unbound (NULL) — the
+// `WHERE ($p IS NULL OR col = $p)` idiom. (The server stringifies and
+// Postgres coerces at bind, so the type only picks the widget; it never gates
+// correctness.) The one place this is built — shared by the view page and the
+// edit page's preview.
+export function paramsBody(
+	params: Param[],
+	values: Record<string, string>,
+): Record<string, unknown> {
+	const body: Record<string, unknown> = {}
+	for (const p of params) {
+		if (p.type === "bool") {
+			body[p.name] = values[p.name] === "true"
+			continue
+		}
+		const v = values[p.name] ?? ""
+		if (p.type === "number") {
+			if (v !== "") body[p.name] = Number(v)
+			continue
+		}
+		if (v !== "") body[p.name] = v
+	}
+	return body
+}
+
+// RunEpoch is how a page tells every TableWidget on it to re-run together,
+// without reaching into any of their local sort/page state. Bumping `n`
+// (identity is irrelevant, only change) fires each table's effect; `reset`
+// says whether it should also reset that table's own sort/page to the first
+// page (Apply — the shared params changed, so every table's data did) or
+// keep them as they are (Refresh — same params, same page).
+export interface RunEpoch {
+	n: number
+	reset: boolean
+}
+
 // The live dashboard: a fixed header + parameter form on top and a scrolling
-// results pane beneath. All run state lives here.
+// pane of widgets beneath. Shared param state lives here; each TableWidget
+// owns its own run/sort/page state and reacts to the shared `epoch`.
 function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 	const params = dashboard.params ?? []
+	const widgets = dashboard.widgets ?? []
 	const [values, setValues] = useState<Record<string, string>>(() =>
 		Object.fromEntries(
 			params.map((p) => [p.name, p.type === "bool" ? "false" : ""]),
 		),
 	)
-	const [result, setResult] = useState<RunResult | null>(null)
-	const [running, setRunning] = useState(false)
-	const [error, setError] = useState("")
-	const [sort, setSort] = useState<SortSpec | null>(null)
-	const [offset, setOffset] = useState(0)
+	// The run epoch every TableWidget reacts to. Starts at reset:false — on
+	// mount each TableWidget's effect fires regardless of `reset`'s value, so
+	// this only matters for later bumps (Refresh vs Apply).
+	const [epoch, setEpoch] = useState<RunEpoch>({ n: 0, reset: false })
+	// How many table widgets currently have a run in flight — drives the
+	// header's Refresh button and the Apply button's disabled/label state,
+	// same as the single shared `running` flag before there were multiple
+	// tables to track.
+	const [runningCount, setRunningCount] = useState(0)
+	const running = runningCount > 0
 
-	async function run(next?: { sort?: SortSpec | null; offset?: number }) {
-		// Use the values passed in (rather than state) so we don't race on a
-		// stale read when a header click both flips sort and resets offset in
-		// the same render.
-		const runSort = next && "sort" in next ? (next.sort ?? null) : sort
-		const runOffset = next && "offset" in next ? next.offset : offset
-		setRunning(true)
-		setError("")
-		// Build the run body from the inferred param types: a bool sends a
-		// boolean, a number sends Number(v) when non-empty, anything else sends
-		// the text value. Empty optional values are omitted so the param is
-		// unbound (NULL) — the `WHERE ($p IS NULL OR col = $p)` idiom. (The
-		// server stringifies and Postgres coerces at bind, so the type only
-		// picks the widget; it never gates correctness.)
-		const paramsBody: Record<string, unknown> = {}
-		for (const p of params) {
-			if (p.type === "bool") {
-				paramsBody[p.name] = values[p.name] === "true"
-				continue
-			}
-			const v = values[p.name] ?? ""
-			if (p.type === "number") {
-				if (v !== "") paramsBody[p.name] = Number(v)
-				continue
-			}
-			if (v !== "") paramsBody[p.name] = v
-		}
-		try {
-			const r = await runDashboard(dashboard.id, {
-				params: paramsBody,
-				sort: runSort ?? undefined,
-				limit: PAGE_SIZE,
-				offset: runOffset,
-			})
-			setResult(r)
-		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to run dashboard")
-		} finally {
-			setRunning(false)
-		}
+	function setTableRunning(running: boolean) {
+		setRunningCount((n) => n + (running ? 1 : -1))
 	}
 
-	// Autorun on open: a dashboard runs as soon as it loads, with its declared
-	// defaults. Refresh re-runs with the current parameter values.
-	useEffect(() => {
-		void run()
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [dashboard.id])
-
-	// Clicking a column header cycles the sort on that column: none → asc →
-	// desc → none. Any sort change resets the page to the first row.
-	function toggleSort(col: number) {
-		let next: SortSpec | null
-		if (sort && sort.col === col) {
-			if (sort.dir === "asc") next = { col, dir: "desc" }
-			else if (sort.dir === "desc") next = null
-			else next = { col, dir: "asc" }
-		} else {
-			next = { col, dir: "asc" }
-		}
-		setSort(next)
-		// Reset to the first page whenever the sort changes.
-		setOffset(0)
-		void run({ sort: next, offset: 0 })
+	// Builds the runner a TableWidget calls for its own runs: the table's
+	// index plus the shared param values (read fresh each call via the
+	// closure, not baked in at render time).
+	function runTable(index: number) {
+		return (opts: { sort?: SortSpec; limit: number; offset: number }) =>
+			runDashboard(dashboard.id, {
+				widget: index,
+				params: paramsBody(params, values),
+				sort: opts.sort,
+				limit: opts.limit,
+				offset: opts.offset,
+			})
 	}
 
 	return (
 		<div class="h-100 vstack">
-			{/* Header + controls stay visible; only the results scroll beneath. */}
+			{/* Header + controls stay visible; only the widgets scroll beneath. */}
 			<Header
 				dashboard={dashboard}
-				onRefresh={() => void run()}
+				onRefresh={() => setEpoch((e) => ({ n: e.n + 1, reset: false }))}
 				running={running}
 			/>
 
@@ -165,8 +164,7 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 					class="px-3"
 					onSubmit={(e) => {
 						e.preventDefault()
-						setOffset(0)
-						void run({ offset: 0 })
+						setEpoch((prev) => ({ n: prev.n + 1, reset: true }))
 					}}
 					style={{ maxWidth: "360px" }}
 				>
@@ -203,20 +201,26 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 				</form>
 			)}
 
-			<div class="flex-fill overflow-hidden pt-3" style={{ minHeight: 0 }}>
-				{error ? (
-					<div class="alert alert-danger py-2 m-3">{error}</div>
+			<div class="flex-fill overflow-auto min-h-0 pt-3">
+				{widgets.length === 0 ? (
+					<p class="text-body-secondary px-3 mb-0">
+						This dashboard has no widgets.
+					</p>
 				) : (
-					<Results
-						result={result}
-						sort={sort}
-						running={running}
-						onToggleSort={toggleSort}
-						onPage={(off) => {
-							setOffset(off)
-							void run({ offset: off })
-						}}
-					/>
+					widgets.map((w, i) =>
+						w.type === "markdown" ? (
+							<div key={i} class="px-3 pb-3" style={{ maxWidth: "720px" }}>
+								<Markdown text={w.text} class="markdown-doc" />
+							</div>
+						) : (
+							<TableWidget
+								key={i}
+								epoch={epoch}
+								run={runTable(i)}
+								onRunningChange={setTableRunning}
+							/>
+						),
+					)
 				)}
 			</div>
 		</div>
@@ -328,7 +332,124 @@ export function ParamInput({
 	)
 }
 
-export function Results({
+interface TableWidgetProps {
+	// Bumped by the page to trigger a run in every table together (Refresh /
+	// Apply); see RunEpoch.
+	epoch: RunEpoch
+	// Runs this one table with the given sort/page, returning its RunResult.
+	// Built fresh by the parent every render (it closes over the current
+	// shared param values), so it is read through a ref rather than made an
+	// effect dependency — see the comment on `runRef` below.
+	run: (opts: {
+		sort?: SortSpec
+		limit: number
+		offset: number
+	}) => Promise<RunResult>
+	// Reports this table's running state to the parent, which aggregates
+	// across every table for the Refresh/Apply buttons.
+	onRunningChange?: (running: boolean) => void
+}
+
+// TableWidget owns one table widget's run/sort/page state and renders it
+// in-flow in the page's single scrolling pane: it never scrolls on its own,
+// and its column headers stay `position-sticky top-0`, sticking relative to
+// that shared pane. Exported so the edit page's preview can render the same
+// table with a preview-flavored `run`.
+export function TableWidget({ epoch, run, onRunningChange }: TableWidgetProps) {
+	const [result, setResult] = useState<RunResult | null>(null)
+	const [running, setRunning] = useState(false)
+	const [error, setError] = useState("")
+	const [sort, setSort] = useState<SortSpec | null>(null)
+	const [offset, setOffset] = useState(0)
+
+	// The epoch bump is the only thing that should trigger a run from an
+	// effect. `run` itself is rebuilt by the parent on every render (it
+	// closes over the shared param values), so keeping the latest one in a
+	// ref — rather than an effect dependency — means a param keystroke
+	// doesn't refire every table's run; only an epoch bump (Refresh/Apply)
+	// does.
+	const runRef = useRef(run)
+	runRef.current = run
+
+	async function doRun(next?: { sort?: SortSpec | null; offset?: number }) {
+		// Use the values passed in (rather than state) so we don't race on a
+		// stale read when a header click both flips sort and resets offset in
+		// the same render.
+		const runSort = next && "sort" in next ? (next.sort ?? null) : sort
+		const runOffset =
+			(next && "offset" in next ? next.offset : offset) ?? offset
+		setRunning(true)
+		onRunningChange?.(true)
+		setError("")
+		try {
+			const r = await runRef.current({
+				sort: runSort ?? undefined,
+				limit: PAGE_SIZE,
+				offset: runOffset,
+			})
+			setResult(r)
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Failed to run dashboard")
+		} finally {
+			setRunning(false)
+			onRunningChange?.(false)
+		}
+	}
+
+	// Auto-run on open (the initial epoch fires this effect on mount too),
+	// and again on every later bump: Apply (`reset: true`) also resets this
+	// table's sort/page to the first page; Refresh (`reset: false`) reruns it
+	// exactly as it stands.
+	useEffect(() => {
+		if (epoch.reset) {
+			setSort(null)
+			setOffset(0)
+			void doRun({ sort: null, offset: 0 })
+		} else {
+			void doRun()
+		}
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [epoch.n])
+
+	// Clicking a column header cycles the sort on that column: none → asc →
+	// desc → none. Any sort change resets the page to the first row.
+	function toggleSort(col: number) {
+		let next: SortSpec | null
+		if (sort && sort.col === col) {
+			if (sort.dir === "asc") next = { col, dir: "desc" }
+			else if (sort.dir === "desc") next = null
+			else next = { col, dir: "asc" }
+		} else {
+			next = { col, dir: "asc" }
+		}
+		setSort(next)
+		setOffset(0)
+		void doRun({ sort: next, offset: 0 })
+	}
+
+	function onPage(off: number) {
+		setOffset(off)
+		void doRun({ offset: off })
+	}
+
+	return (
+		<div class="pb-3">
+			{error ? (
+				<div class="alert alert-danger py-2 mx-3 mb-0">{error}</div>
+			) : (
+				<TableWidgetBody
+					result={result}
+					sort={sort}
+					running={running}
+					onToggleSort={toggleSort}
+					onPage={onPage}
+				/>
+			)}
+		</div>
+	)
+}
+
+function TableWidgetBody({
 	result,
 	sort,
 	running,
@@ -343,7 +464,7 @@ export function Results({
 }) {
 	if (!result) {
 		return (
-			<p class="text-body-secondary m-3">
+			<p class="text-body-secondary px-3 mb-0">
 				This dashboard runs automatically; results appear here.
 			</p>
 		)
@@ -357,11 +478,11 @@ export function Results({
 			return (
 				<div class="vstack gap-2">
 					<Pager result={result} running={running} onPage={onPage} />
-					<p class="text-body-secondary mb-0">No more rows.</p>
+					<p class="text-body-secondary px-3 mb-0">No more rows.</p>
 				</div>
 			)
 		}
-		return <p class="text-body-secondary mb-0">No rows returned.</p>
+		return <p class="text-body-secondary px-3 mb-0">No rows returned.</p>
 	}
 
 	// The viewer's local zone code (e.g. "IST"), shown once on timestamptz
@@ -374,62 +495,60 @@ export function Results({
 	const frac = decimalsPerColumn(result)
 
 	return (
-		<div class="d-flex flex-column h-100 overflow-hidden">
-			<div class="table-responsive min-h-0" style={{ overflowY: "auto" }}>
-				<table class="table table-sm table-striped table-hover">
-					<thead>
-						<tr>
-							{result.columns.map((c, i) => (
-								<th
-									scope="col"
-									key={`${c}-${i}`}
-									class={`position-sticky top-0 bg-body text-nowrap ${isNumericType(result.types[i]) ? "text-end" : ""}`}
-									style={{ zIndex: 2 }}
+		<div>
+			<table class="table table-sm table-striped table-hover mb-0">
+				<thead>
+					<tr>
+						{result.columns.map((c, i) => (
+							<th
+								scope="col"
+								key={`${c}-${i}`}
+								class={`position-sticky top-0 bg-body text-nowrap ${isNumericType(result.types[i]) ? "text-end" : ""}`}
+								style={{ zIndex: 2 }}
+							>
+								<button
+									type="button"
+									class="btn btn-link p-0 text-reset text-decoration-none fw-bold"
+									disabled={running}
+									aria-label={`Sort by ${c}`}
+									onClick={() => onToggleSort(i + 1)}
 								>
-									<button
-										type="button"
-										class="btn btn-link p-0 text-reset text-decoration-none fw-bold"
-										disabled={running}
-										aria-label={`Sort by ${c}`}
-										onClick={() => onToggleSort(i + 1)}
-									>
-										{c}
-										{sort && sort.col === i + 1 && (
-											<i
-												class={
-													sort.dir === "asc"
-														? "bi bi-sort-up ms-1"
-														: "bi bi-sort-down ms-1"
-												}
-												aria-hidden
-											/>
-										)}
-									</button>
-									{result.types[i] === "timestamp" && (
-										<span class="fw-normal text-body-secondary"> ({tz})</span>
+									{c}
+									{sort && sort.col === i + 1 && (
+										<i
+											class={
+												sort.dir === "asc"
+													? "bi bi-sort-up ms-1"
+													: "bi bi-sort-down ms-1"
+											}
+											aria-hidden
+										/>
 									)}
-								</th>
+								</button>
+								{result.types[i] === "timestamp" && (
+									<span class="fw-normal text-body-secondary"> ({tz})</span>
+								)}
+							</th>
+						))}
+					</tr>
+				</thead>
+				<tbody>
+					{result.rows.map((row, i) => (
+						<tr key={i}>
+							{row.map((cell, j) => (
+								<td
+									key={j}
+									class={
+										isNumericType(result.types[j]) ? "text-end" : undefined
+									}
+								>
+									{cellDisplay(cell, result.types[j], frac[j])}
+								</td>
 							))}
 						</tr>
-					</thead>
-					<tbody>
-						{result.rows.map((row, i) => (
-							<tr key={i}>
-								{row.map((cell, j) => (
-									<td
-										key={j}
-										class={
-											isNumericType(result.types[j]) ? "text-end" : undefined
-										}
-									>
-										{cellDisplay(cell, result.types[j], frac[j])}
-									</td>
-								))}
-							</tr>
-						))}
-					</tbody>
-				</table>
-			</div>
+					))}
+				</tbody>
+			</table>
 			<Pager result={result} running={running} onPage={onPage} />
 		</div>
 	)

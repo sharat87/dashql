@@ -105,36 +105,52 @@ owner has built software this way for 20+ years; follow it, don't fight it.
     `POST /api/apis/{id}/regenerate-key`,
     `POST /api/apis/agent/chat` (same protocol as `/api/agent/chat`),
     `GET|PUT /api/apis/{id}/chat`.
-  - Dashboards: `GET|POST /api/dashboards`, `GET|PUT|DELETE /api/dashboards/{id}`,
-    `POST /api/dashboards/{id}/run` (paged, read-only), `POST /api/dashboards/preview`
-    `{code, params, values, sort?, limit?, offset?}` (unsaved code, same
-    result shape), `POST /api/agent/chat` (the dashboard agent),
-    `GET|PUT /api/dashboards/{id}/chat`. A dashboard's JSON carries no
-    database id — `databases` lists the titles its code names.
+  - Dashboards: `GET|POST /api/dashboards`, `GET|PUT|DELETE /api/dashboards/{id}`
+    (the single response carries `widgets`, the evaluated layout),
+    `POST /api/dashboards/{id}/run` `{widget?, params?, sort?, limit?, offset?}`
+    (one table per call, by index into `widgets`; paged, read-only),
+    `POST /api/dashboards/preview` (same plus `code`, `values`; unsaved code),
+    `POST /api/dashboards/layout` `{code, params}` → `{widgets, params}`
+    (evaluates only, touches no database), `POST /api/agent/chat` (the
+    dashboard agent), `GET|PUT /api/dashboards/{id}/chat`. A dashboard's
+    JSON carries no database id — `databases` lists the titles its code
+    names.
   - Databases: `GET|POST /api/databases`, `GET|PUT|DELETE /api/databases/{id}`,
     `POST /api/databases/schema` (DDL dump: tables with constraints, indexes
     and triggers, then trigger functions — `kind` is `table` or `function`),
     `POST /api/databases/agent/chat` `{messages, databaseId, approvals?}`
     (same protocol; no form), `GET|PUT /api/databases/{id}/chat`.
 
-## Dashboards (JavaScript that describes a table)
+## Dashboards (JavaScript that describes widgets)
 
-- A dashboard's `code` defines `function main()` returning one widget from
-  ``sqlToTable(db`Title`, sql)``. The JS never queries anything: the sandbox
+- A dashboard's `code` defines `function main()` returning its widgets —
+  one, or an array rendered top to bottom. Two kinds: a table,
+  ``sqlToTable(db`Title`, sql)`` → `{type:"table", db, sql}`, and a block of
+  markdown, `markdown(text)` → `{type:"markdown", text}` (headings, notes
+  between tables; rendered client-side by the same sanitised `Markdown`
+  component the chat uses). The JS never queries anything: the sandbox
   (`internal/server/dashboard_runtime.go`) has only a stub `console` and a
-  `db` tag that returns a `{database: "Title"}` marker, and the widget is
-  `{type, db, sql}`. Go resolves the title among the owner's databases
-  (`scriptDBProvider.resolve`), then runs the SQL read-only with `$name`
-  params, server-side sort/paging and the 100-row cap. There is no
-  `database_id` column (dropped in migration 027); `dashboard_databases`
-  mirrors `script_databases` — synced from the code on every save, and it
-  drives the databases page's count, the delete guard, and the rename
-  rewrite (`renameDatabaseInCode` covers scripts and dashboards).
-- Saving verifies: the code must evaluate, its ``db`Title` `` must resolve
-  (400 otherwise, user-scoped so another user's title is just unknown), and
-  the SQL must Parse against that database. The dashboard agent applies the
-  same verification to every edit, sees every database's schema under
-  `# DATABASES` each turn, and its `execute_sql` takes the database title.
+  `db` tag that returns a `{database: "Title"}` marker. Go resolves each
+  table's title among the owner's databases (`scriptDBProvider.resolve`) —
+  tables on one page may use different databases — and runs one table per
+  `/run` call (`widget` index), read-only, with `$name` params, server-side
+  sort/paging and the 100-row cap. Params are the union of every table's
+  `$names`, one shared input per name; a name two tables type differently
+  fails the save. There is no `database_id` column (dropped in migration
+  027); `dashboard_databases` mirrors `script_databases` — synced from the
+  code on every save, and it drives the databases page's count, the delete
+  guard, and the rename rewrite (`renameDatabaseInCode` covers scripts and
+  dashboards).
+- Saving verifies: the code must evaluate, every table's ``db`Title` `` must
+  resolve (400 otherwise, user-scoped so another user's title is just
+  unknown), and every table's SQL must Parse against its database. The
+  dashboard agent applies the same verification to every edit, sees every
+  database's schema under `# DATABASES` each turn, and its `execute_sql`
+  takes the database title.
+- The view page is a fixed header + shared param form with one scrolling
+  pane of widgets beneath; each table runs, sorts and pages on its own. The
+  edit page's preview gets its layout (and the param inputs) from
+  `/api/dashboards/layout` as the code is typed.
 
 ## Scripts (scheduled JavaScript)
 

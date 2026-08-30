@@ -10,28 +10,44 @@ import (
 	"github.com/dop251/goja"
 )
 
-// dashboardWidget is the minimal server-side UI spec a dashboard script may
-// return in v1: exactly one table backed by SQL, run against the database the
-// code named by title (sqlToTable(db`Title`, sql)). The JS never queries
-// anything itself — it describes the widget and the server runs it.
+// dashboardWidget is one block of a dashboard, as its code describes it:
+// a table backed by SQL, run against the database the code named by title
+// (sqlToTable(db`Title`, sql)), or a block of markdown (markdown(text)). The
+// JS never queries anything itself — it describes the widgets and the server
+// runs the tables.
 type dashboardWidget struct {
 	Type string `json:"type"`
-	DB   string `json:"db"`
-	SQL  string `json:"sql"`
+	DB   string `json:"db,omitempty"`
+	SQL  string `json:"sql,omitempty"`
+	Text string `json:"text,omitempty"`
 }
 
 // dashboardScriptResult is the normalized outcome of evaluating a dashboard's
-// JS source: the returned widget.
+// JS source: the widgets main() returned, in order. main() may return one
+// widget or an array of them; either way this is the array.
 type dashboardScriptResult struct {
-	Widget dashboardWidget
+	Widgets []dashboardWidget
 }
 
-// evalDashboardScript runs one dashboard's code server-side and returns the one
-// widget it described. The dashboard runtime is intentionally tiny: the script
-// defines function main() and returns one plain object produced by sqlToTable.
-// The code is compiled and run verbatim — there is no normalization or repair.
-// If it does not compile or does not return a valid table widget, the dashboard
-// fails to load with a clear error.
+// tableWidget returns the widget at index i, which must be a table — the
+// shape run and preview need.
+func (r dashboardScriptResult) tableWidget(i int) (dashboardWidget, error) {
+	if i < 0 || i >= len(r.Widgets) {
+		return dashboardWidget{}, fmt.Errorf("widget %d does not exist (the dashboard has %d)", i, len(r.Widgets))
+	}
+	if r.Widgets[i].Type != "table" {
+		return dashboardWidget{}, fmt.Errorf("widget %d is a %s, not a table", i, r.Widgets[i].Type)
+	}
+	return r.Widgets[i], nil
+}
+
+// evalDashboardScript runs one dashboard's code server-side and returns the
+// widgets it described. The dashboard runtime is intentionally tiny: the
+// script defines function main() and returns plain objects produced by
+// sqlToTable and markdown — one, or an array of them. The code is compiled and
+// run verbatim — there is no normalization or repair. If it does not compile
+// or does not return valid widgets, the dashboard fails to load with a clear
+// error.
 func evalDashboardScript(code string) (dashboardScriptResult, error) {
 	if strings.TrimSpace(code) == "" {
 		return dashboardScriptResult{}, fmt.Errorf("code is required")
@@ -62,34 +78,82 @@ __dashql_main()
 		}
 	}
 
-	var w dashboardWidget
-	bs, err := json.Marshal(v.Export())
+	exported := v.Export()
+	bs, err := json.Marshal(exported)
 	if err != nil {
-		return dashboardScriptResult{}, fmt.Errorf("dashboard main() must return a serializable object")
+		return dashboardScriptResult{}, fmt.Errorf("dashboard main() must return a serializable widget or array of widgets")
 	}
-	if err := json.Unmarshal(bs, &w); err != nil {
-		return dashboardScriptResult{}, fmt.Errorf("dashboard main() returned an invalid widget")
+	var widgets []dashboardWidget
+	if _, isArray := exported.([]any); isArray {
+		if err := json.Unmarshal(bs, &widgets); err != nil {
+			return dashboardScriptResult{}, fmt.Errorf("dashboard main() returned an invalid widget array")
+		}
+	} else {
+		var w dashboardWidget
+		if err := json.Unmarshal(bs, &w); err != nil {
+			return dashboardScriptResult{}, fmt.Errorf("dashboard main() returned an invalid widget")
+		}
+		widgets = []dashboardWidget{w}
 	}
-	if w.Type != "table" {
-		return dashboardScriptResult{}, fmt.Errorf("dashboard main() must return a table widget")
+	if len(widgets) == 0 {
+		return dashboardScriptResult{}, fmt.Errorf("dashboard main() must return at least one widget")
 	}
-	if strings.TrimSpace(w.DB) == "" {
-		return dashboardScriptResult{}, fmt.Errorf("table database is required")
+	for i, w := range widgets {
+		if err := validateDashboardWidget(w); err != nil {
+			return dashboardScriptResult{}, fmt.Errorf("widget %d: %w", i, err)
+		}
 	}
-	if strings.TrimSpace(w.SQL) == "" {
-		return dashboardScriptResult{}, fmt.Errorf("table sql is required")
+	return dashboardScriptResult{Widgets: widgets}, nil
+}
+
+// validateDashboardWidget checks one returned widget against the shapes the
+// prelude constructors produce — a defence against main() assembling objects
+// by hand, since the constructors already refuse bad input.
+func validateDashboardWidget(w dashboardWidget) error {
+	switch w.Type {
+	case "table":
+		if strings.TrimSpace(w.DB) == "" {
+			return fmt.Errorf("table database is required")
+		}
+		if strings.TrimSpace(w.SQL) == "" {
+			return fmt.Errorf("table sql is required")
+		}
+		if isWriteStatement(w.SQL) {
+			return fmt.Errorf("table SQL must not write to the database (SELECT only)")
+		}
+		return nil
+	case "markdown":
+		if strings.TrimSpace(w.Text) == "" {
+			return fmt.Errorf("markdown text is required")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown widget type %q (use sqlToTable or markdown)", w.Type)
 	}
-	if isWriteStatement(w.SQL) {
-		return dashboardScriptResult{}, fmt.Errorf("dashboard table SQL must not write to the database (SELECT only)")
+}
+
+// tableSQLs returns the SQL of every table widget, in order.
+func (r dashboardScriptResult) tableSQLs() []string {
+	var out []string
+	for _, w := range r.Widgets {
+		if w.Type == "table" {
+			out = append(out, w.SQL)
+		}
 	}
-	return dashboardScriptResult{Widget: w}, nil
+	return out
 }
 
 // dashboardPrelude defines the widget constructors. sqlToTable takes the
 // database first, as the handle db`Title` returns — a plain marker object; the
-// title is what the widget carries out.
+// title is what the widget carries out. markdown takes the text to render.
 func dashboardPrelude() string {
 	return `
+function markdown(text) {
+  if (typeof text !== "string" || text.trim() === "") {
+    throw new Error("markdown(text): text must be a non-empty string")
+  }
+  return { type: "markdown", text: text }
+}
 function sqlToTable(db, sql) {
   if (db === null || typeof db !== "object" || typeof db.database !== "string") {
     throw new Error("sqlToTable(db\x60Title\x60, sql): the first argument must be a database, as in db\x60Title\x60")

@@ -64,3 +64,116 @@ func TestDashboardPreviewRunsCurrentSQL(t *testing.T) {
 		t.Fatalf("level column = %v, want [ERROR ERROR]", got)
 	}
 }
+
+// TestDashboardPreviewWidgetIndex verifies the preview endpoint picks the
+// table by the "widget" index the same way a saved run does: widget 1 of a
+// [markdown, table] dashboard runs the table, and widget 0 (the markdown
+// block) 400s mentioning "not a table". DB-backed.
+func TestDashboardPreviewWidgetIndex(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	insertTestDatabase(t, s, uid)
+
+	code := "function main() {\n" +
+		"  return [markdown(\"# Hi\"), sqlToTable(db`" + testDBTitle + "`, \"select 1 as n\")]\n" +
+		"}"
+
+	body, _ := json.Marshal(map[string]any{"code": code, "widget": 1})
+	rec := httptest.NewRecorder()
+	req := withTestUser(httptest.NewRequest(http.MethodPost, "/api/dashboards/preview", strings.NewReader(string(body))), uid)
+	s.handleDashboardPreview(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("widget 1: %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Columns []string `json:"columns"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(out.Columns) != 1 || out.Columns[0] != "n" {
+		t.Fatalf("columns = %v, want [n]", out.Columns)
+	}
+
+	body0, _ := json.Marshal(map[string]any{"code": code, "widget": 0})
+	rec0 := httptest.NewRecorder()
+	req0 := withTestUser(httptest.NewRequest(http.MethodPost, "/api/dashboards/preview", strings.NewReader(string(body0))), uid)
+	s.handleDashboardPreview(rec0, req0)
+	if rec0.Code != http.StatusBadRequest || !strings.Contains(rec0.Body.String(), "not a table") {
+		t.Fatalf("widget 0: %d %s, want 400 mentioning \"not a table\"", rec0.Code, rec0.Body.String())
+	}
+}
+
+// TestDashboardLayout verifies POST /api/dashboards/layout evaluates the
+// unsaved code and returns its widgets and derived params, touching no
+// database: a 3-widget [markdown, table, table] program yields 3 widgets and
+// params typed from the request's own params ([{n number}]).
+func TestDashboardLayout(t *testing.T) {
+	s := &Server{}
+	code := "function main() {\n" +
+		"  return [\n" +
+		"    markdown(\"## Stats\"),\n" +
+		"    sqlToTable(db`A`, \"select 1 as a\"),\n" +
+		"    sqlToTable(db`A`, \"select 2 as b, $n::int as n\")\n" +
+		"  ]\n" +
+		"}"
+	body, _ := json.Marshal(map[string]any{
+		"code":   code,
+		"params": []BindParam{{Name: "n", Type: "number"}},
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/dashboards/layout", strings.NewReader(string(body)))
+	s.handleDashboardLayout(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("layout: %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Widgets []dashboardWidget `json:"widgets"`
+		Params  []BindParam       `json:"params"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(out.Widgets) != 3 {
+		t.Fatalf("widgets = %#v, want len 3", out.Widgets)
+	}
+	if len(out.Params) != 1 || out.Params[0] != (BindParam{Name: "n", Type: "number"}) {
+		t.Fatalf("params = %#v, want [{n number}]", out.Params)
+	}
+}
+
+// TestDashboardLayoutSyntaxError verifies a code syntax error 400s with the
+// eval error.
+func TestDashboardLayoutSyntaxError(t *testing.T) {
+	s := &Server{}
+	body, _ := json.Marshal(map[string]any{"code": "function main( { return 1 }"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/dashboards/layout", strings.NewReader(string(body)))
+	s.handleDashboardLayout(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("syntax error: %d %s, want 400", rec.Code, rec.Body.String())
+	}
+}
+
+// TestDashboardLayoutEmptyArray verifies main() returning [] 400s with the
+// at-least-one-widget error.
+func TestDashboardLayoutEmptyArray(t *testing.T) {
+	s := &Server{}
+	body, _ := json.Marshal(map[string]any{"code": "function main() { return [] }"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/dashboards/layout", strings.NewReader(string(body)))
+	s.handleDashboardLayout(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "at least one widget") {
+		t.Fatalf("empty array: %d %s, want 400 mentioning \"at least one widget\"", rec.Code, rec.Body.String())
+	}
+}
+
+// TestDashboardLayoutMethodNotAllowed verifies a GET is rejected.
+func TestDashboardLayoutMethodNotAllowed(t *testing.T) {
+	s := &Server{}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/dashboards/layout", nil)
+	s.handleDashboardLayout(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET: %d, want 405", rec.Code)
+	}
+}

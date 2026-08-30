@@ -24,8 +24,11 @@ type Dashboard struct {
 	Databases   []string    `json:"databases"`
 	Code        string      `json:"code,omitempty"` // only in single-dashboard responses
 	Params      []BindParam `json:"params,omitempty"`
-	CreatedAt   time.Time   `json:"createdAt"`
-	UpdatedAt   time.Time   `json:"updatedAt"`
+	// Widgets is what the code describes, in order — the view page's layout.
+	// Only in single-dashboard responses, derived by evaluating Code.
+	Widgets   []dashboardWidget `json:"widgets,omitempty"`
+	CreatedAt time.Time         `json:"createdAt"`
+	UpdatedAt time.Time         `json:"updatedAt"`
 }
 
 // dashboardListRow is the lightweight row shape used by list queries (no code
@@ -48,12 +51,18 @@ const dashboardDatabasesSQL = `(SELECT coalesce(array_agg(db.title ORDER BY db.t
 // runRequest is the body of POST /api/dashboards/{id}/run.
 //
 //	{
+//	  "widget": 0,                                      // optional; index of the table widget to run
 //	  "params": {...flat param values as before...},   // optional → {}
 //	  "sort":   { "col": 3, "dir": "asc"|"desc" },      // optional; col 1-based
 //	  "limit":  100,                                    // optional; default maxDashboardRows
 //	  "offset": 0                                       // optional; default 0
 //	}
+//
+// One run is one table: a dashboard with several tables is run once per
+// table, each with its own sort and page. Params are shared — every table
+// binds the ones its SQL uses.
 type runRequest struct {
+	Widget int            `json:"widget"`
 	Params map[string]any `json:"params"` // may be omitted/null → {}
 	Sort   *sortSpec      `json:"sort"`
 	Limit  *int           `json:"limit"`
@@ -111,11 +120,29 @@ func (s *Server) fetchDashboard(ctx context.Context, userID, id int64) (*Dashboa
 	if err != nil {
 		return nil, err
 	}
-	// Names are a pure function of the table SQL returned by the dashboard code;
+	// Names are a pure function of the table SQL the dashboard code returns;
 	// types are the cached inference (joined by name from the stored column,
 	// default "text").
-	d.Params = joinParamTypes(res.Widget.SQL, []BindParam(stored))
+	d.Params = paramsForTables(res.tableSQLs(), []BindParam(stored))
+	d.Widgets = res.Widgets
 	return &d, nil
+}
+
+// paramsForTables is joinParamTypes over every table's SQL: the union of
+// their $names in first-seen order, each typed from the stored inference.
+func paramsForTables(sqls []string, stored []BindParam) []BindParam {
+	out := []BindParam{}
+	seen := map[string]bool{}
+	for _, sql := range sqls {
+		for _, p := range joinParamTypes(sql, stored) {
+			if seen[p.Name] {
+				continue
+			}
+			seen[p.Name] = true
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // --- handlers --------------------------------------------------------------
@@ -205,7 +232,7 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 	// fails the save here with the Postgres message. Resolving the title is
 	// scoped to the user, so a dashboard can never reach another user's
 	// database, and an unknown title fails the save too.
-	params, err := s.inferParamsForWidget(r.Context(), uid, res.Widget)
+	params, err := s.inferParamsForWidgets(r.Context(), uid, res)
 	if err != nil {
 		writeInferErr(w, err)
 		return
@@ -329,7 +356,7 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 	// The inference (Parse) IS the verification — a syntax/column/table error
 	// fails the save here with the Postgres message, as does a title that is
 	// not one of the user's databases.
-	params, err := s.inferParamsForWidget(r.Context(), uid, res.Widget)
+	params, err := s.inferParamsForWidgets(r.Context(), uid, res)
 	if err != nil {
 		writeInferErr(w, err)
 		return
@@ -467,15 +494,39 @@ func (s *Server) inferParamsForDB(ctx context.Context, userID, dbID int64, sql s
 	return inferParams(ctx, conn, sql)
 }
 
-// inferParamsForWidget is inferParamsForDB for a dashboard widget: the
-// database is the title the code named, resolved among the user's own. An
-// unknown title is a databaseTitleError, which handlers surface as a 400.
-func (s *Server) inferParamsForWidget(ctx context.Context, userID int64, w dashboardWidget) ([]BindParam, error) {
-	id, err := scriptDBProvider{s: s, userID: userID}.resolve(ctx, w.DB)
-	if err != nil {
-		return nil, err
+// inferParamsForWidgets is inferParamsForDB over every table widget of an
+// evaluated dashboard: each table's database is the title its code named,
+// resolved among the user's own (an unknown title is a databaseTitleError,
+// which handlers surface as a 400), and its SQL is Parsed there. The result
+// is the union of the tables' params in first-seen order; a name two tables
+// type differently is an error, since the view has one input per name.
+func (s *Server) inferParamsForWidgets(ctx context.Context, userID int64, res dashboardScriptResult) ([]BindParam, error) {
+	out := []BindParam{}
+	typeOf := map[string]string{}
+	for i, w := range res.Widgets {
+		if w.Type != "table" {
+			continue
+		}
+		id, err := scriptDBProvider{s: s, userID: userID}.resolve(ctx, w.DB)
+		if err != nil {
+			return nil, err
+		}
+		ps, err := s.inferParamsForDB(ctx, userID, id, w.SQL)
+		if err != nil {
+			return nil, fmt.Errorf("widget %d: %w", i, err)
+		}
+		for _, p := range ps {
+			if t, seen := typeOf[p.Name]; seen {
+				if t != p.Type {
+					return nil, &databaseTitleError{fmt.Sprintf("param $%s is %s in one table and %s in another; a dashboard's params share one input each", p.Name, t, p.Type)}
+				}
+				continue
+			}
+			typeOf[p.Name] = p.Type
+			out = append(out, p)
+		}
 	}
-	return s.inferParamsForDB(ctx, userID, id, w.SQL)
+	return out, nil
 }
 
 // connectWidgetDatabase opens the database a dashboard widget named, resolved
@@ -520,17 +571,22 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	params := joinParamTypes(res.Widget.SQL, d.Params)
+	widget, err := res.tableWidget(req.Widget)
+	if err != nil {
+		http.Error(w, jsonError(err), http.StatusBadRequest)
+		return
+	}
+	params := joinParamTypes(widget.SQL, d.Params)
 	binds := bindParams(params, req.Params)
 
-	conn, err := s.connectWidgetDatabase(ctx, uid, res.Widget)
+	conn, err := s.connectWidgetDatabase(ctx, uid, widget)
 	if err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
 	defer conn.Close(ctx)
 
-	resp, err := runPagedQuery(ctx, conn, res.Widget.SQL, params, binds, &req)
+	resp, err := runPagedQuery(ctx, conn, widget.SQL, params, binds, &req)
 	if err != nil {
 		writeRunErr(w, err)
 		return
