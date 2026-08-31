@@ -88,10 +88,14 @@ type Options struct {
 }
 
 // Result is the outcome of one run. Err is nil on success; otherwise it is
-// the thrown JS error, a timeout, or a failure to compile.
+// the thrown JS error, a timeout, or a failure to compile. Value is what a
+// top-level `return` in the code returned (an awaited value settles first),
+// exported to plain Go values — nil when the code returns nothing. Scripts
+// return nothing; the dashboard runtime returns its widgets this way.
 type Result struct {
 	Log      string
 	Err      error
+	Value    any
 	Duration time.Duration
 }
 
@@ -130,7 +134,7 @@ func Run(ctx context.Context, code string, opts Options) Result {
 	}()
 
 	res := Result{}
-	res.Err = run(vm, code)
+	res.Value, res.Err = run(vm, code)
 	res.Log = logBuf.String()
 	res.Duration = time.Since(start)
 	// A timeout surfaces from goja as an InterruptedError; ctx also tells us
@@ -154,32 +158,32 @@ func Check(code string) error {
 
 // run compiles and executes the wrapped script, returning the JS error (if
 // any) as a Go error with the goja stack included.
-func run(vm *goja.Runtime, code string) error {
+func run(vm *goja.Runtime, code string) (any, error) {
 	// Same-line wrapper so the script's own line numbers are preserved in
 	// error stacks; the trailing newline guards against a final `//` comment
 	// swallowing the closing brace.
 	src := "(async () => {" + code + "\n})()"
 	prog, err := goja.Compile("script.js", src, false)
 	if err != nil {
-		return fmt.Errorf("syntax error: %s", cleanCompileError(err))
+		return nil, fmt.Errorf("syntax error: %s", cleanCompileError(err))
 	}
 	v, err := vm.RunProgram(prog)
 	if err != nil {
-		return jsError(err)
+		return nil, jsError(err)
 	}
 	p, ok := v.Export().(*goja.Promise)
 	if !ok {
-		return errors.New("internal: script wrapper did not return a promise")
+		return nil, errors.New("internal: script wrapper did not return a promise")
 	}
 	switch p.State() {
 	case goja.PromiseStateFulfilled:
-		return nil
+		return p.Result().Export(), nil
 	case goja.PromiseStateRejected:
-		return errors.New(formatThrown(vm, p.Result()))
+		return nil, errors.New(formatThrown(vm, p.Result()))
 	default:
 		// Only possible if a promise was left dangling — none of the host
 		// functions can do that, but a user can construct one by hand.
-		return errors.New("script finished with an unresolved promise (an await never settled)")
+		return nil, errors.New("script finished with an unresolved promise (an await never settled)")
 	}
 }
 

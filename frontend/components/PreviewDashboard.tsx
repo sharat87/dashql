@@ -5,10 +5,9 @@ import {
 	ParamInput,
 	ParamLabel,
 	paramsBody,
-	TableWidget,
+	renderWidget,
 } from "./DashboardDetail"
 import { layoutDashboard, previewDashboard } from "./lib/api"
-import { Markdown } from "./Markdown"
 
 // PreviewDashboard renders the live dashboard view of the CURRENT, unsaved JS
 // in the edit form — the same widgets the saved dashboard will show, but laid
@@ -24,6 +23,9 @@ interface PreviewDashboardProps {
 	// current code — the form's `params` state comes from here now, not from
 	// a client-side regex over the code textarea.
 	onParams: (params: Param[]) => void
+	// Whether the Preview tab is currently the visible one (the Tabs component
+	// keeps this mounted even when hidden — see the layout effect below).
+	active: boolean
 }
 
 function defaultValues(params: Param[]): Record<string, string> {
@@ -36,10 +38,15 @@ export function PreviewDashboard({
 	code,
 	params,
 	onParams,
+	active,
 }: PreviewDashboardProps) {
 	const [widgets, setWidgets] = useState<Widget[]>([])
 	const [layoutError, setLayoutError] = useState("")
 	const [layoutLoading, setLayoutLoading] = useState(false)
+	// The code most recently laid out (or attempted), so the effect below can
+	// tell "the code changed since we last laid out" from "nothing to do" —
+	// null means nothing has been laid out yet (or the code was cleared).
+	const [lastLayoutCode, setLastLayoutCode] = useState<string | null>(null)
 	const [values, setValues] = useState<Record<string, string>>(() =>
 		defaultValues(params),
 	)
@@ -71,46 +78,55 @@ export function PreviewDashboard({
 		})
 	}, [params])
 
-	// Re-derive the layout (widgets + param specs) whenever the code changes,
-	// debounced so the tail of typing settles before a request fires. This is
-	// what feeds `onParams` — the form's params now come from the server's
-	// derivation, not a client-side regex over the textarea. A successful
-	// layout also bumps the run epoch (reset to the first page: the query may
-	// have changed) so every table widget runs against the new code.
+	// Re-derive the layout (widgets + param specs) — but only while the
+	// Preview tab is actually visible, and only when the code has changed
+	// since the last layout. The owner types dashboard code rarely (agents
+	// write it), so this is deliberately NOT debounced on keystrokes: typing
+	// on the Details tab does nothing until the author switches back here
+	// (one layout then, for whatever accumulated), and an agent commit lands
+	// immediately if the Preview tab is already showing — a discrete event,
+	// not a keystroke stream. This is what feeds `onParams` — the form's
+	// params now come from the server's derivation, not a client-side regex
+	// over the textarea. A successful layout also bumps the run epoch (reset
+	// to the first page: the query may have changed) so every table widget
+	// runs against the new code.
 	useEffect(() => {
+		if (!active) return
 		if (code.trim() === "") {
 			setWidgets([])
 			setLayoutError("")
+			// Force the next non-empty code — even a repeat of an earlier
+			// value — to lay out again rather than being skipped as "unchanged".
+			setLastLayoutCode(null)
 			return
 		}
+		if (code === lastLayoutCode) return
 		let cancelled = false
-		const t = setTimeout(() => {
-			setLayoutLoading(true)
-			layoutDashboard({ code, params })
-				.then((res) => {
-					if (cancelled) return
-					setWidgets(res.widgets)
-					setLayoutError("")
-					onParams(res.params)
-					setEpoch((e) => ({ n: e.n + 1, reset: true }))
-				})
-				.catch((err: unknown) => {
-					if (cancelled) return
-					setLayoutError(
-						err instanceof Error ? err.message : "Failed to preview",
-					)
-					setWidgets([])
-				})
-				.finally(() => {
-					if (!cancelled) setLayoutLoading(false)
-				})
-		}, 400)
+		setLayoutLoading(true)
+		layoutDashboard({ code, params })
+			.then((res) => {
+				if (cancelled) return
+				setWidgets(res.widgets)
+				setLayoutError("")
+				onParams(res.params)
+				setEpoch((e) => ({ n: e.n + 1, reset: true }))
+			})
+			.catch((err: unknown) => {
+				if (cancelled) return
+				setLayoutError(err instanceof Error ? err.message : "Failed to preview")
+				setWidgets([])
+			})
+			.finally(() => {
+				if (!cancelled) {
+					setLayoutLoading(false)
+					setLastLayoutCode(code)
+				}
+			})
 		return () => {
 			cancelled = true
-			clearTimeout(t)
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [code])
+	}, [active, code])
 
 	// Builds the runner a TableWidget calls for its own preview runs: the
 	// widget's index plus the current code/params/values (read fresh each
@@ -143,6 +159,17 @@ export function PreviewDashboard({
 			<div class="hstack flex-wrap gap-2 px-3 pt-3">
 				<span class="small text-body-secondary">
 					Preview of the unsaved dashboard
+					{layoutLoading && (
+						<>
+							{" "}
+							<span
+								class="spinner-border spinner-border-sm"
+								role="status"
+								aria-hidden
+							/>{" "}
+							Loading…
+						</>
+					)}
 				</span>
 				<span class="flex-grow-1" />
 				<button
@@ -207,18 +234,7 @@ export function PreviewDashboard({
 					</p>
 				) : (
 					widgets.map((w, i) =>
-						w.type === "markdown" ? (
-							<div key={i} class="px-3 pb-3" style={{ maxWidth: "720px" }}>
-								<Markdown text={w.text} class="markdown-doc" />
-							</div>
-						) : (
-							<TableWidget
-								key={i}
-								epoch={epoch}
-								run={runTable(i)}
-								onRunningChange={setTableRunning}
-							/>
-						),
+						renderWidget(w, i, epoch, runTable, setTableRunning),
 					)
 				)}
 			</div>

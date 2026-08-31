@@ -397,6 +397,39 @@ func syncCodeDatabases(ctx context.Context, q pgExec, link dbLink, userID, owner
 	return nil
 }
 
+// dashboardDBProvider is scriptDBProvider for a dashboard evaluation:
+// the same owner-scoped title resolution, but the handle is read-only — a
+// dashboard runs on every view, so its code must not be able to write.
+// Postgres enforces it (default_transaction_read_only on the session), and
+// exec is refused outright.
+type dashboardDBProvider struct {
+	s      *Server
+	userID int64
+}
+
+func (p dashboardDBProvider) Open(ctx context.Context, name string) (jsrun.DBHandle, error) {
+	h, err := scriptDBProvider{s: p.s, userID: p.userID}.Open(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	sdb := h.(*scriptDB)
+	if _, err := sdb.conn.Exec(ctx, `SET default_transaction_read_only = on`); err != nil {
+		h.Close()
+		return nil, err
+	}
+	return readOnlyDB{sdb}, nil
+}
+
+// readOnlyDB refuses exec; query passes through (the session is already
+// read-only, so even a sneaky writing "query" fails in Postgres).
+type readOnlyDB struct {
+	*scriptDB
+}
+
+func (d readOnlyDB) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
+	return 0, fmt.Errorf("dashboards are read-only: exec is not available (use a script for writes)")
+}
+
 // scriptOptions is what a script runs with: the sandbox limits plus database
 // access as its owner. Every place that runs a script goes through here, so a
 // run can never end up with someone else's databases — or with none.

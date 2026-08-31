@@ -35,7 +35,8 @@ func (s *Server) handleDashboardPreview(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, `{"error":"write dashboard code to preview"}`, http.StatusBadRequest)
 		return
 	}
-	res, err := evalDashboardScript(req.Code)
+	uid := currentUser(r).ID
+	res, err := s.evalDashboard(r.Context(), uid, req.Code)
 	if err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
@@ -63,7 +64,6 @@ func (s *Server) handleDashboardPreview(w http.ResponseWriter, r *http.Request) 
 	}
 	binds := bindParams(params, run.Params)
 
-	uid := currentUser(r).ID
 	conn, err := s.connectWidgetDatabase(r.Context(), uid, widget)
 	if err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
@@ -102,7 +102,7 @@ func (s *Server) handleDashboardLayout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	res, err := evalDashboardScript(req.Code)
+	res, err := s.evalDashboard(r.Context(), currentUser(r).ID, req.Code)
 	if err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return

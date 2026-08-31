@@ -1,9 +1,22 @@
 package server
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+// evalDashboardScript is the old free-function shape these tests were written
+// against, now a thin wrapper over the method: evalDashboard opens a database
+// only when the code actually calls .query/.exec, so for the pure-JS cases
+// here (constructing widgets, never running SQL) an empty *Server and user 0
+// are enough.
+func evalDashboardScript(code string) (dashboardScriptResult, error) {
+	return (&Server{}).evalDashboard(context.Background(), 0, code)
+}
 
 // TestEvalDashboardScriptTable verifies the current two-argument form,
 // sqlToTable(db`Title`, sql): the widget carries both the database title (from
@@ -211,7 +224,7 @@ func TestEvalDashboardScriptHandBuiltUnknownType(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error for an unknown widget type")
 	}
-	want := `widget 0: unknown widget type "chart" (use sqlToTable or markdown)`
+	want := `widget 0: unknown widget type "chart" (use sqlToTable, rowsToTable or markdown)`
 	if err.Error() != want {
 		t.Fatalf("got %q, want %q", err.Error(), want)
 	}
@@ -257,5 +270,169 @@ func TestTableWidgetIndexing(t *testing.T) {
 
 	if _, err := res.tableWidget(5); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("tableWidget(5) = %v, want a does-not-exist error", err)
+	}
+}
+
+// --- rowsToTable -------------------------------------------------------------
+
+// TestEvalDashboardRowsToTable verifies rowsToTable([{a:1,b:"x"},{b:"y",c:null}])
+// unions the rows' keys in first-seen order for the columns, and fills a
+// missing key with null in each row — order matters both across columns and
+// across rows.
+func TestEvalDashboardRowsToTable(t *testing.T) {
+	code := `function main() { return rowsToTable([{a: 1, b: "x"}, {b: "y", c: null}]) }`
+	res, err := evalDashboardScript(code)
+	if err != nil {
+		t.Fatalf("evalDashboardScript: %v", err)
+	}
+	if len(res.Widgets) != 1 {
+		t.Fatalf("len(widgets) = %d, want 1", len(res.Widgets))
+	}
+	w := res.Widgets[0]
+	if w.Type != "data" {
+		t.Fatalf("widget type = %q, want data", w.Type)
+	}
+	wantCols := []string{"a", "b", "c"}
+	if len(w.Columns) != len(wantCols) {
+		t.Fatalf("columns = %#v, want %#v", w.Columns, wantCols)
+	}
+	for i, c := range wantCols {
+		if w.Columns[i] != c {
+			t.Fatalf("columns = %#v, want %#v", w.Columns, wantCols)
+		}
+	}
+	if len(w.Rows) != 2 {
+		t.Fatalf("rows = %#v, want 2 rows", w.Rows)
+	}
+	row0 := fmt.Sprint(w.Rows[0])
+	row1 := fmt.Sprint(w.Rows[1])
+	if want := fmt.Sprint([]any{float64(1), "x", nil}); row0 != want {
+		t.Fatalf("row 0 = %v, want %v", w.Rows[0], want)
+	}
+	if want := fmt.Sprint([]any{nil, "y", nil}); row1 != want {
+		t.Fatalf("row 1 = %v, want %v", w.Rows[1], want)
+	}
+}
+
+// TestEvalDashboardRowsToTableRejectsNonArray verifies rowsToTable("nope")
+// throws rather than silently doing nothing.
+func TestEvalDashboardRowsToTableRejectsNonArray(t *testing.T) {
+	_, err := evalDashboardScript(`function main() { return rowsToTable("nope") }`)
+	if err == nil {
+		t.Fatal("expected an error for rowsToTable(\"nope\")")
+	}
+	if !strings.Contains(err.Error(), "rows must be an array") {
+		t.Fatalf("got %v, want an array-required error", err)
+	}
+}
+
+// TestEvalDashboardRowsToTableRejectsNonObjectRows verifies rowsToTable([42])
+// throws: every row must be a plain object.
+func TestEvalDashboardRowsToTableRejectsNonObjectRows(t *testing.T) {
+	_, err := evalDashboardScript(`function main() { return rowsToTable([42]) }`)
+	if err == nil {
+		t.Fatal("expected an error for rowsToTable([42])")
+	}
+	if !strings.Contains(err.Error(), "each row must be a plain object") {
+		t.Fatalf("got %v, want a plain-object-row error", err)
+	}
+}
+
+// TestEvalDashboardRowsToTableCap verifies rowsToTable rejects more than 1000
+// rows with the cap message, built by a loop in the code itself.
+func TestEvalDashboardRowsToTableCap(t *testing.T) {
+	code := `function main() {
+		const rows = []
+		for (let i = 0; i < 1001; i++) rows.push({n: i})
+		return rowsToTable(rows)
+	}`
+	_, err := evalDashboardScript(code)
+	if err == nil {
+		t.Fatal("expected an error for 1001 rows")
+	}
+	if !strings.Contains(err.Error(), "1001 rows") || !strings.Contains(err.Error(), "the cap is 1000") {
+		t.Fatalf("got %v, want the row-cap message", err)
+	}
+}
+
+// TestEvalDashboardRowsToTableEmptyIsValid verifies an empty rows array is a
+// valid (if useless) data widget.
+func TestEvalDashboardRowsToTableEmptyIsValid(t *testing.T) {
+	res, err := evalDashboardScript(`function main() { return rowsToTable([]) }`)
+	if err != nil {
+		t.Fatalf("evalDashboardScript: %v", err)
+	}
+	w := res.Widgets[0]
+	if w.Type != "data" || len(w.Columns) != 0 || len(w.Rows) != 0 {
+		t.Fatalf("widget = %#v, want an empty data widget", w)
+	}
+}
+
+// TestEvalDashboardHandBuiltDataRowColumnMismatch verifies a hand-built data
+// widget whose row lengths don't match its columns fails validation.
+func TestEvalDashboardHandBuiltDataRowColumnMismatch(t *testing.T) {
+	code := `function main() { return {type: "data", columns: ["a"], rows: [[1, 2]]} }`
+	_, err := evalDashboardScript(code)
+	if err == nil {
+		t.Fatal("expected an error for a rows/columns mismatch")
+	}
+	if !strings.Contains(err.Error(), "rows must match its columns") {
+		t.Fatalf("got %v, want a rows-must-match-columns error", err)
+	}
+}
+
+// --- async main / fetch -------------------------------------------------------
+
+// TestEvalDashboardAsyncMainWithSleep verifies an async main() that awaits
+// sleep() before returning still works — the sandbox's fetch/sleep resolve
+// synchronously under the hood, but await must still see the settled value.
+func TestEvalDashboardAsyncMainWithSleep(t *testing.T) {
+	code := `async function main() { await sleep(1); return markdown("# hi") }`
+	res, err := evalDashboardScript(code)
+	if err != nil {
+		t.Fatalf("evalDashboardScript: %v", err)
+	}
+	if len(res.Widgets) != 1 || res.Widgets[0].Type != "markdown" || res.Widgets[0].Text != "# hi" {
+		t.Fatalf("widgets = %#v, want one markdown \"# hi\"", res.Widgets)
+	}
+}
+
+// TestEvalDashboardFetch verifies main() can fetch a real HTTP endpoint
+// (jsrun's fetch hits real HTTP; 127.0.0.1 httptest works) and turn the parsed
+// JSON body into a data widget via rowsToTable.
+func TestEvalDashboardFetch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`[{"id": 1, "name": "one"}, {"id": 2, "name": "two"}]`))
+	}))
+	defer srv.Close()
+
+	code := `async function main() {
+		const res = await fetch("` + srv.URL + `/rows")
+		const rows = await res.json()
+		return rowsToTable(rows)
+	}`
+	res, err := evalDashboardScript(code)
+	if err != nil {
+		t.Fatalf("evalDashboardScript: %v", err)
+	}
+	if len(res.Widgets) != 1 {
+		t.Fatalf("widgets = %#v, want 1", res.Widgets)
+	}
+	w := res.Widgets[0]
+	if w.Type != "data" {
+		t.Fatalf("widget type = %q, want data", w.Type)
+	}
+	if len(w.Columns) != 2 || w.Columns[0] != "id" || w.Columns[1] != "name" {
+		t.Fatalf("columns = %#v, want [id name]", w.Columns)
+	}
+	if len(w.Rows) != 2 {
+		t.Fatalf("rows = %#v, want 2 rows", w.Rows)
+	}
+	if fmt.Sprint(w.Rows[0]) != fmt.Sprint([]any{float64(1), "one"}) {
+		t.Fatalf("row 0 = %#v, want [1 one]", w.Rows[0])
+	}
+	if fmt.Sprint(w.Rows[1]) != fmt.Sprint([]any{float64(2), "two"}) {
+		t.Fatalf("row 1 = %#v, want [2 two]", w.Rows[1])
 	}
 }

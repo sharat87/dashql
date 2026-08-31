@@ -116,7 +116,7 @@ func (s *Server) fetchDashboard(ctx context.Context, userID, id int64) (*Dashboa
 	if err != nil {
 		return nil, err
 	}
-	res, err := evalDashboardScript(d.Code)
+	res, err := s.evalDashboard(ctx, userID, d.Code)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +221,7 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid := currentUser(r).ID
-	res, err := evalDashboardScript(d.Code)
+	res, err := s.evalDashboard(r.Context(), uid, d.Code)
 	if err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
@@ -346,7 +346,7 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 	d.Title = in.Title
 	d.Description = in.Description
 	d.Code = in.Code
-	res, err := evalDashboardScript(d.Code)
+	res, err := s.evalDashboard(r.Context(), uid, d.Code)
 	if err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
@@ -566,7 +566,7 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 		req.Params = map[string]any{}
 	}
 
-	res, err := evalDashboardScript(d.Code)
+	res, err := s.evalDashboard(r.Context(), uid, d.Code)
 	if err != nil {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return

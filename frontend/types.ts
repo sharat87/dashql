@@ -41,11 +41,15 @@ export interface Database {
 
 // A widget is one item of a dashboard's rendered output, in order. A "table"
 // widget is backed by a SQL query against a named database (`sqlToTable(db`Title`,
-// sql)`); a "markdown" widget is static prose (`markdown(text)`), sanitised and
-// rendered with the Markdown component. `main()` may return one widget or an
-// array of them.
+// sql)`), run server-side via /run; a "data" widget is rows the code computed
+// itself (`rowsToTable(rows)`, capped at 1000) and renders straight from the
+// evaluated layout — it never calls /run; a "markdown" widget is static prose
+// (`markdown(text)`), sanitised and rendered with the Markdown component.
+// `main()` may be async (it can `fetch`) and returns one widget or an array
+// of them.
 export type Widget =
 	| { type: "table"; db: string; sql: string }
+	| { type: "data"; columns: string[]; rows: unknown[][] }
 	| { type: "markdown"; text: string }
 
 // A dashboard is authored in JavaScript and returns one widget or an array of

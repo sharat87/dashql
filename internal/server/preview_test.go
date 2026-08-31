@@ -121,7 +121,7 @@ func TestDashboardLayout(t *testing.T) {
 		"params": []BindParam{{Name: "n", Type: "number"}},
 	})
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/dashboards/layout", strings.NewReader(string(body)))
+	req := withTestUser(httptest.NewRequest(http.MethodPost, "/api/dashboards/layout", strings.NewReader(string(body))), 0)
 	s.handleDashboardLayout(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("layout: %d %s", rec.Code, rec.Body.String())
@@ -147,7 +147,7 @@ func TestDashboardLayoutSyntaxError(t *testing.T) {
 	s := &Server{}
 	body, _ := json.Marshal(map[string]any{"code": "function main( { return 1 }"})
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/dashboards/layout", strings.NewReader(string(body)))
+	req := withTestUser(httptest.NewRequest(http.MethodPost, "/api/dashboards/layout", strings.NewReader(string(body))), 0)
 	s.handleDashboardLayout(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("syntax error: %d %s, want 400", rec.Code, rec.Body.String())
@@ -160,7 +160,7 @@ func TestDashboardLayoutEmptyArray(t *testing.T) {
 	s := &Server{}
 	body, _ := json.Marshal(map[string]any{"code": "function main() { return [] }"})
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/dashboards/layout", strings.NewReader(string(body)))
+	req := withTestUser(httptest.NewRequest(http.MethodPost, "/api/dashboards/layout", strings.NewReader(string(body))), 0)
 	s.handleDashboardLayout(rec, req)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "at least one widget") {
 		t.Fatalf("empty array: %d %s, want 400 mentioning \"at least one widget\"", rec.Code, rec.Body.String())

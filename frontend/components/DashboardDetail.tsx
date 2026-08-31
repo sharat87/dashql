@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type { Dashboard, Param, RunResult, SortSpec } from "../types"
+import type { Dashboard, Param, RunResult, SortSpec, Widget } from "../types"
 import { getDashboard, runDashboard } from "./lib/api"
 import { titleSlug } from "./lib/slug"
 import { Markdown } from "./Markdown"
@@ -110,6 +110,44 @@ export interface RunEpoch {
 	reset: boolean
 }
 
+// renderWidget renders one widget of a dashboard's widget list: markdown
+// prose, a data widget (rendered straight from the evaluated layout, no
+// server call), or a SQL table widget (wired into the page's shared
+// run-epoch machinery). Shared by the live dashboard view and the edit
+// page's preview so the two stay identical.
+export function renderWidget(
+	w: Widget,
+	i: number,
+	epoch: RunEpoch,
+	runTable: (
+		index: number,
+	) => (opts: {
+		sort?: SortSpec
+		limit: number
+		offset: number
+	}) => Promise<RunResult>,
+	onRunningChange: (running: boolean) => void,
+) {
+	if (w.type === "markdown") {
+		return (
+			<div key={i} class="px-3 pb-3" style={{ maxWidth: "720px" }}>
+				<Markdown text={w.text} class="markdown-doc" />
+			</div>
+		)
+	}
+	if (w.type === "data") {
+		return <DataWidget key={i} widget={w} />
+	}
+	return (
+		<TableWidget
+			key={i}
+			epoch={epoch}
+			run={runTable(i)}
+			onRunningChange={onRunningChange}
+		/>
+	)
+}
+
 // The live dashboard: a fixed header + parameter form on top and a scrolling
 // pane of widgets beneath. Shared param state lives here; each TableWidget
 // owns its own run/sort/page state and reacts to the shared `epoch`.
@@ -208,18 +246,7 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 					</p>
 				) : (
 					widgets.map((w, i) =>
-						w.type === "markdown" ? (
-							<div key={i} class="px-3 pb-3" style={{ maxWidth: "720px" }}>
-								<Markdown text={w.text} class="markdown-doc" />
-							</div>
-						) : (
-							<TableWidget
-								key={i}
-								epoch={epoch}
-								run={runTable(i)}
-								onRunningChange={setTableRunning}
-							/>
-						),
+						renderWidget(w, i, epoch, runTable, setTableRunning),
 					)
 				)}
 			</div>
@@ -550,6 +577,127 @@ function TableWidgetBody({
 				</tbody>
 			</table>
 			<Pager result={result} running={running} onPage={onPage} />
+		</div>
+	)
+}
+
+// DataWidget renders a {type:"data"} widget — rows the dashboard code
+// computed itself (`rowsToTable(rows)`, capped at 1000 server-side) straight
+// from the evaluated layout: no server call, no pager. Sorting is entirely
+// client-side (header click cycles asc → desc → none, same as TableWidget),
+// and reuses the same cell formatting/alignment (`cellDisplay`,
+// `isNumericType`) so a data widget looks identical to a SQL table widget.
+// Exported so the edit page's preview renders the same thing.
+export function DataWidget({
+	widget,
+}: {
+	widget: Extract<Widget, { type: "data" }>
+}) {
+	const [sort, setSort] = useState<SortSpec | null>(null)
+
+	if (widget.rows.length === 0) {
+		return (
+			<div class="pb-3">
+				<p class="text-body-secondary px-3 mb-0">No rows returned.</p>
+			</div>
+		)
+	}
+
+	// A column displays as "number" when every non-null cell in it is a JS
+	// number, else "text". Numeric columns are fed to cellDisplay as
+	// "decimal" (not the server's "number") so fractional values keep their
+	// digits — the server's "number" category is integers-only, but these are
+	// plain JS numbers that may have a fractional part.
+	const numeric = widget.columns.map((_, j) =>
+		widget.rows.every((r) => {
+			const v = r[j]
+			return v === null || v === undefined || typeof v === "number"
+		}),
+	)
+	const frac = widget.columns.map((_, j) => {
+		if (!numeric[j]) return 0
+		let max = 0
+		for (const row of widget.rows) {
+			const d = fracDigits(row[j])
+			if (d > max) max = d
+		}
+		return max
+	})
+
+	const rows = sort
+		? [...widget.rows].sort((a, b) => {
+				const j = sort.col - 1
+				const av = a[j]
+				const bv = b[j]
+				const dir = sort.dir === "asc" ? 1 : -1
+				if (av === null || av === undefined) {
+					return bv === null || bv === undefined ? 0 : 1
+				}
+				if (bv === null || bv === undefined) return -1
+				if (numeric[j]) return dir * ((av as number) - (bv as number))
+				return dir * String(av).localeCompare(String(bv))
+			})
+		: widget.rows
+
+	// Same none → asc → desc → none cycle as TableWidget's toggleSort.
+	function toggleSort(col: number) {
+		let next: SortSpec | null
+		if (sort && sort.col === col) {
+			if (sort.dir === "asc") next = { col, dir: "desc" }
+			else if (sort.dir === "desc") next = null
+			else next = { col, dir: "asc" }
+		} else {
+			next = { col, dir: "asc" }
+		}
+		setSort(next)
+	}
+
+	return (
+		<div class="pb-3">
+			<table class="table table-sm table-striped table-hover mb-0">
+				<thead>
+					<tr>
+						{widget.columns.map((c, i) => (
+							<th
+								scope="col"
+								key={`${c}-${i}`}
+								class={`position-sticky top-0 bg-body text-nowrap ${numeric[i] ? "text-end" : ""}`}
+								style={{ zIndex: 2 }}
+							>
+								<button
+									type="button"
+									class="btn btn-link p-0 text-reset text-decoration-none fw-bold"
+									aria-label={`Sort by ${c}`}
+									onClick={() => toggleSort(i + 1)}
+								>
+									{c}
+									{sort && sort.col === i + 1 && (
+										<i
+											class={
+												sort.dir === "asc"
+													? "bi bi-sort-up ms-1"
+													: "bi bi-sort-down ms-1"
+											}
+											aria-hidden
+										/>
+									)}
+								</button>
+							</th>
+						))}
+					</tr>
+				</thead>
+				<tbody>
+					{rows.map((row, i) => (
+						<tr key={i}>
+							{row.map((cell, j) => (
+								<td key={j} class={numeric[j] ? "text-end" : undefined}>
+									{cellDisplay(cell, numeric[j] ? "decimal" : "text", frac[j])}
+								</td>
+							))}
+						</tr>
+					))}
+				</tbody>
+			</table>
 		</div>
 	)
 }

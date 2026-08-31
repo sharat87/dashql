@@ -3,6 +3,7 @@ package jsrun
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -88,6 +89,49 @@ func TestRejectedAwait(t *testing.T) {
 	r := Run(context.Background(), `await fetch("http://127.0.0.1:1/nope")`, testOpts())
 	if r.Err == nil || !strings.Contains(r.Err.Error(), "fetch:") {
 		t.Fatalf("expected a fetch error, got %v", r.Err)
+	}
+}
+
+// TestReturnValue verifies a top-level `return` in the wrapped code is
+// exported to Go via Result.Value — the plumbing the dashboard runtime relies
+// on to get its widgets back.
+func TestReturnValue(t *testing.T) {
+	r := Run(context.Background(), `return {a: 1}`, testOpts())
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v", r.Err)
+	}
+	m, ok := r.Value.(map[string]any)
+	if !ok {
+		t.Fatalf("Value = %#v (%T), want a map", r.Value, r.Value)
+	}
+	if len(m) != 1 || fmt.Sprint(m["a"]) != "1" {
+		t.Fatalf("Value = %#v, want {a: 1}", r.Value)
+	}
+}
+
+// TestReturnValueAwaited verifies an awaited value settles before it becomes
+// Result.Value — the dashboard trailer does `return await main()`.
+func TestReturnValueAwaited(t *testing.T) {
+	r := Run(context.Background(), `return await Promise.resolve({b: "x"})`, testOpts())
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v", r.Err)
+	}
+	m, ok := r.Value.(map[string]any)
+	if !ok || fmt.Sprint(m["b"]) != "x" {
+		t.Fatalf("Value = %#v, want {b: x}", r.Value)
+	}
+}
+
+// TestNoReturnValueIsNil verifies code with no top-level return yields a nil
+// Value — scripts (which never return anything) must see nil, not some zero
+// value that could be mistaken for a real result.
+func TestNoReturnValueIsNil(t *testing.T) {
+	r := Run(context.Background(), `console.log("no return here")`, testOpts())
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v", r.Err)
+	}
+	if r.Value != nil {
+		t.Fatalf("Value = %#v, want nil", r.Value)
 	}
 }
 

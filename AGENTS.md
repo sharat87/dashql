@@ -123,18 +123,24 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 
 ## Dashboards (JavaScript that describes widgets)
 
-- A dashboard's `code` defines `function main()` returning its widgets —
-  one, or an array rendered top to bottom. Two kinds: a table,
-  ``sqlToTable(db`Title`, sql)`` → `{type:"table", db, sql}`, and a block of
-  markdown, `markdown(text)` → `{type:"markdown", text}` (headings, notes
-  between tables; rendered client-side by the same sanitised `Markdown`
-  component the chat uses). The JS never queries anything: the sandbox
-  (`internal/server/dashboard_runtime.go`) has only a stub `console` and a
-  `db` tag that returns a `{database: "Title"}` marker. Go resolves each
-  table's title among the owner's databases (`scriptDBProvider.resolve`) —
-  tables on one page may use different databases — and runs one table per
-  `/run` call (`widget` index), read-only, with `$name` params, server-side
-  sort/paging and the 100-row cap. Params are the union of every table's
+- A dashboard's `code` defines `function main()` (async allowed) returning
+  its widgets — one, or an array rendered top to bottom. Three kinds: a
+  table the server runs, ``sqlToTable(db`Title`, sql)`` →
+  `{type:"table", db, sql}`; rows the code computed itself,
+  `rowsToTable(rows)` → `{type:"data", columns, rows}` (array of plain
+  objects, capped at 1000 — for HTTP APIs and JS post-processing); and a
+  block of markdown, `markdown(text)` → `{type:"markdown", text}`
+  (headings, notes; rendered client-side by the same sanitised `Markdown`
+  component the chat uses). The code runs in the scripts' jsrun sandbox
+  (`internal/server/dashboard_runtime.go`) — `fetch`, `sleep`, `console`,
+  and ``db`Title` `` with `.query` only, on a read-only session
+  (`dashboardDBProvider`); the whole evaluation is capped at 30s
+  (`dashboardEvalLimits`) and happens on every view, on save, and when the
+  agent verifies an edit — so dashboard code must stay fast. SQL tables are
+  still executed by Go afterwards: one table per `/run` call (`widget`
+  index), read-only, `$name` params, server-side sort/paging, the 100-row
+  cap — each `/run` re-evaluates the code, so a mixed fetch+SQL dashboard
+  repeats its fetches per table. Params are the union of every table's
   `$names`, one shared input per name; a name two tables type differently
   fails the save. There is no `database_id` column (dropped in migration
   027); `dashboard_databases` mirrors `script_databases` — synced from the
@@ -148,9 +154,12 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   database's schema under `# DATABASES` each turn, and its `execute_sql`
   takes the database title.
 - The view page is a fixed header + shared param form with one scrolling
-  pane of widgets beneath; each table runs, sorts and pages on its own. The
-  edit page's preview gets its layout (and the param inputs) from
-  `/api/dashboards/layout` as the code is typed.
+  pane of widgets beneath; each SQL table runs, sorts and pages on its own,
+  and data/markdown widgets render straight from the evaluated layout. The
+  edit page's preview is agent-first: it lays out via
+  `/api/dashboards/layout` when the Preview tab is active and the code has
+  changed (an agent commit, a tab switch) — never debounced on keystrokes,
+  since typing code by hand is not a primary channel.
 
 ## Scripts (scheduled JavaScript)
 

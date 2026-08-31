@@ -1,25 +1,47 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"dashql/internal/jsrun"
-	"github.com/dop251/goja"
 )
 
-// dashboardWidget is one block of a dashboard, as its code describes it:
-// a table backed by SQL, run against the database the code named by title
-// (sqlToTable(db`Title`, sql)), or a block of markdown (markdown(text)). The
-// JS never queries anything itself — it describes the widgets and the server
-// runs the tables.
+// A dashboard's code runs in the scripts' sandbox (internal/jsrun): async
+// main(), fetch, sleep, console, and db`Title` — here read-only — all under
+// dashboardEvalLimits. main() returns the widgets; tables by SQL are still
+// executed by the server afterwards, but code may also fetch or query and
+// return finished rows itself (rowsToTable).
+
+// dashboardEvalLimits bound one evaluation of a dashboard's code. Tighter
+// than a script's: this runs on every view (and on save, and when the agent
+// verifies an edit), so it must stay interactive.
+var dashboardEvalLimits = jsrun.Limits{
+	Timeout:          30 * time.Second,
+	RequestTimeout:   10 * time.Second,
+	MaxResponseBytes: 10 << 20,
+	MaxLogBytes:      64 << 10,
+}
+
+// dashboardDataMaxRows caps a rowsToTable widget (enforced in the prelude,
+// mirrored here for hand-built widgets): a dashboard view is a page, not an
+// export.
+const dashboardDataMaxRows = 1000
+
+// dashboardWidget is one block of a dashboard, as its code describes it: a
+// table backed by SQL, run against the database the code named by title
+// (sqlToTable(db`Title`, sql)); a block of markdown (markdown(text)); or
+// rows the code computed itself (rowsToTable(rows)).
 type dashboardWidget struct {
-	Type string `json:"type"`
-	DB   string `json:"db,omitempty"`
-	SQL  string `json:"sql,omitempty"`
-	Text string `json:"text,omitempty"`
+	Type    string   `json:"type"`
+	DB      string   `json:"db,omitempty"`
+	SQL     string   `json:"sql,omitempty"`
+	Text    string   `json:"text,omitempty"`
+	Columns []string `json:"columns,omitempty"`
+	Rows    [][]any  `json:"rows,omitempty"`
 }
 
 // dashboardScriptResult is the normalized outcome of evaluating a dashboard's
@@ -41,50 +63,46 @@ func (r dashboardScriptResult) tableWidget(i int) (dashboardWidget, error) {
 	return r.Widgets[i], nil
 }
 
-// evalDashboardScript runs one dashboard's code server-side and returns the
-// widgets it described. The dashboard runtime is intentionally tiny: the
-// script defines function main() and returns plain objects produced by
-// sqlToTable and markdown — one, or an array of them. The code is compiled and
-// run verbatim — there is no normalization or repair. If it does not compile
-// or does not return valid widgets, the dashboard fails to load with a clear
-// error.
-func evalDashboardScript(code string) (dashboardScriptResult, error) {
+// tableSQLs returns the SQL of every table widget, in order.
+func (r dashboardScriptResult) tableSQLs() []string {
+	var out []string
+	for _, w := range r.Widgets {
+		if w.Type == "table" {
+			out = append(out, w.SQL)
+		}
+	}
+	return out
+}
+
+// evalDashboard runs one dashboard's code server-side, as its owner, and
+// returns the widgets it described. The code runs in the scripts' sandbox
+// (fetch and read-only db access included) under dashboardEvalLimits; the
+// prelude defines the widget constructors and the trailer returns main()'s
+// value, awaited. There is no normalization or repair: if the code does not
+// compile, throws, or does not return valid widgets, the dashboard fails to
+// load with a clear error.
+func (s *Server) evalDashboard(ctx context.Context, userID int64, code string) (dashboardScriptResult, error) {
 	if strings.TrimSpace(code) == "" {
 		return dashboardScriptResult{}, fmt.Errorf("code is required")
 	}
-
-	vm := goja.New()
-	installDashboardGlobals(vm)
-	prog, err := goja.Compile("dashboard.js", dashboardPrelude()+"\n"+code+`
-const __dashql_main = typeof main === "function" ? main : null
-if (!__dashql_main) throw new Error("dashboard code must define function main()")
-__dashql_main()
-`, false)
-	if err != nil {
-		return dashboardScriptResult{}, fmt.Errorf("syntax error: %s", cleanDashboardCompileError(err))
-	}
-	v, err := vm.RunProgram(prog)
-	if err != nil {
-		return dashboardScriptResult{}, dashboardJSError(err)
-	}
-	if p, ok := v.Export().(*goja.Promise); ok {
-		switch p.State() {
-		case goja.PromiseStateRejected:
-			return dashboardScriptResult{}, errors.New(formatDashboardThrown(p.Result()))
-		case goja.PromiseStatePending:
-			return dashboardScriptResult{}, fmt.Errorf("dashboard finished with an unresolved promise")
-		case goja.PromiseStateFulfilled:
-			v = p.Result()
-		}
+	src := dashboardPrelude() + "\n" + code + `
+if (typeof main !== "function") throw new Error("dashboard code must define function main()")
+return await main()
+`
+	res := jsrun.Run(ctx, src, jsrun.Options{
+		Limits: dashboardEvalLimits,
+		DB:     dashboardDBProvider{s: s, userID: userID},
+	})
+	if res.Err != nil {
+		return dashboardScriptResult{}, res.Err
 	}
 
-	exported := v.Export()
-	bs, err := json.Marshal(exported)
+	bs, err := json.Marshal(res.Value)
 	if err != nil {
 		return dashboardScriptResult{}, fmt.Errorf("dashboard main() must return a serializable widget or array of widgets")
 	}
 	var widgets []dashboardWidget
-	if _, isArray := exported.([]any); isArray {
+	if _, isArray := res.Value.([]any); isArray {
 		if err := json.Unmarshal(bs, &widgets); err != nil {
 			return dashboardScriptResult{}, fmt.Errorf("dashboard main() returned an invalid widget array")
 		}
@@ -127,25 +145,27 @@ func validateDashboardWidget(w dashboardWidget) error {
 			return fmt.Errorf("markdown text is required")
 		}
 		return nil
-	default:
-		return fmt.Errorf("unknown widget type %q (use sqlToTable or markdown)", w.Type)
-	}
-}
-
-// tableSQLs returns the SQL of every table widget, in order.
-func (r dashboardScriptResult) tableSQLs() []string {
-	var out []string
-	for _, w := range r.Widgets {
-		if w.Type == "table" {
-			out = append(out, w.SQL)
+	case "data":
+		if len(w.Rows) > dashboardDataMaxRows {
+			return fmt.Errorf("data widget has %d rows; the cap is %d — aggregate or slice first", len(w.Rows), dashboardDataMaxRows)
 		}
+		for _, row := range w.Rows {
+			if len(row) != len(w.Columns) {
+				return fmt.Errorf("data widget rows must match its columns")
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown widget type %q (use sqlToTable, rowsToTable or markdown)", w.Type)
 	}
-	return out
 }
 
 // dashboardPrelude defines the widget constructors. sqlToTable takes the
-// database first, as the handle db`Title` returns — a plain marker object; the
-// title is what the widget carries out. markdown takes the text to render.
+// database first — the handle db`Title` returns; the title is what the
+// widget carries out, and nothing is opened. markdown takes the text to
+// render. rowsToTable takes rows the code computed (an array of plain
+// objects) and freezes them into a widget: columns are the union of the
+// rows' keys in first-seen order.
 func dashboardPrelude() string {
 	return `
 function markdown(text) {
@@ -155,60 +175,33 @@ function markdown(text) {
   return { type: "markdown", text: text }
 }
 function sqlToTable(db, sql) {
-  if (db === null || typeof db !== "object" || typeof db.database !== "string") {
+  if (db === null || typeof db !== "object" || typeof db.title !== "string") {
     throw new Error("sqlToTable(db\x60Title\x60, sql): the first argument must be a database, as in db\x60Title\x60")
   }
   if (typeof sql !== "string" || sql.trim() === "") {
     throw new Error("sqlToTable(db\x60Title\x60, sql): sql must be a non-empty string")
   }
-  return { type: "table", db: db.database, sql: sql }
+  return { type: "table", db: db.title, sql: sql }
+}
+function rowsToTable(rows) {
+  if (!Array.isArray(rows)) {
+    throw new Error("rowsToTable(rows): rows must be an array of plain objects")
+  }
+  if (rows.length > ` + fmt.Sprint(dashboardDataMaxRows) + `) {
+    throw new Error("rowsToTable(rows): " + rows.length + " rows; the cap is ` + fmt.Sprint(dashboardDataMaxRows) + ` — aggregate or slice first")
+  }
+  const columns = []
+  const seen = Object.create(null)
+  for (const r of rows) {
+    if (r === null || typeof r !== "object" || Array.isArray(r)) {
+      throw new Error("rowsToTable(rows): each row must be a plain object")
+    }
+    for (const k of Object.keys(r)) {
+      if (!seen[k]) { seen[k] = true; columns.push(k) }
+    }
+  }
+  const data = rows.map((r) => columns.map((k) => (r[k] === undefined ? null : r[k])))
+  return { type: "data", columns: columns, rows: data }
 }
 `
-}
-
-// installDashboardGlobals installs the dashboard sandbox: a no-op console and
-// the db`Title` tag. Unlike a script's db, a dashboard's opens nothing — it
-// returns {database: "Title"} for sqlToTable to carry, and the server resolves
-// the title when it runs the widget. The tag shape (one literal piece, no
-// interpolation) is the same rule as scripts, for the same reason: the source
-// is scanned for db`Title` to record which databases a dashboard uses.
-func installDashboardGlobals(vm *goja.Runtime) {
-	vm.Set("console", vm.NewObject())
-	vm.Set("db", func(call goja.FunctionCall) goja.Value {
-		title, ok := jsrun.DBTagTitle(call)
-		if !ok {
-			panic(vm.NewTypeError(jsrun.DBTagUsage))
-		}
-		obj := vm.NewObject()
-		obj.Set("database", title)
-		return obj
-	})
-}
-
-func dashboardJSError(err error) error {
-	var exc *goja.Exception
-	if errors.As(err, &exc) {
-		return errors.New(exc.String())
-	}
-	var intr *goja.InterruptedError
-	if errors.As(err, &intr) {
-		return jsrun.ErrTimeout
-	}
-	return err
-}
-
-func formatDashboardThrown(v goja.Value) string {
-	if obj, ok := v.(*goja.Object); ok {
-		if stack := obj.Get("stack"); stack != nil && !goja.IsUndefined(stack) {
-			return stack.String()
-		}
-	}
-	return "Uncaught " + v.String()
-}
-
-func cleanDashboardCompileError(err error) string {
-	msg := err.Error()
-	msg = strings.TrimPrefix(msg, "SyntaxError: ")
-	msg = strings.TrimPrefix(msg, "dashboard.js: ")
-	return msg
 }

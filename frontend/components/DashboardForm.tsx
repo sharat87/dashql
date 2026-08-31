@@ -584,6 +584,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 										code={code}
 										params={params}
 										onParams={setParams}
+										active={leftTab === "preview"}
 									/>
 								),
 							},
@@ -674,10 +675,12 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 													onKeyDown={(e) => submitSqlForm(e)}
 												/>
 												<div class="form-text">
-													Define <code>main()</code> and return one widget or an
-													array of them —{" "}
-													<code>sqlToTable(db`Title`, sql)</code> for a table,{" "}
-													<code>markdown(text)</code> for prose between them.
+													Define <code>main()</code> (it may be async and use{" "}
+													<code>fetch</code>) and return one widget or an array
+													of them — <code>sqlToTable(db`Title`, sql)</code> for
+													a table, <code>rowsToTable(rows)</code> for rows the
+													code computed itself, <code>markdown(text)</code> for
+													prose between them.
 												</div>
 											</div>
 

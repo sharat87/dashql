@@ -180,10 +180,19 @@ func systemPrompt() string {
 	b.WriteString("its form fields via tool calls. Be concise.\n\n")
 
 	b.WriteString("RUNTIME\n")
-	b.WriteString("- A dashboard defines function main() and returns its widgets: one widget, or an array of them, rendered top to bottom.\n")
-	b.WriteString("- sqlToTable(db`Title`, sql) is a table: db`Title` names one of the user's configured databases ")
-	b.WriteString("BY TITLE — a template tag with a literal title, exactly as listed under # DATABASES (no ${} interpolation, ")
-	b.WriteString("no db(\"Title\")). The SQL must be a read-only Postgres SELECT or WITH query. Different tables may use different databases.\n")
+	b.WriteString("- A dashboard defines function main() — async allowed — and returns its widgets: one widget, or an array of ")
+	b.WriteString("them, rendered top to bottom. The code runs server-side on every view (and to verify every edit), so keep it fast ")
+	b.WriteString("and side-effect free; the whole run is capped at 30s.\n")
+	b.WriteString("- sqlToTable(db`Title`, sql) is a table the SERVER runs, with paging and sorting: db`Title` names one of the user's ")
+	b.WriteString("configured databases BY TITLE — a template tag with a literal title, exactly as listed under # DATABASES (no ${} ")
+	b.WriteString("interpolation, no db(\"Title\")). The SQL must be a read-only Postgres SELECT or WITH query. Different tables may ")
+	b.WriteString("use different databases. Prefer this for anything that is one query — it stays pageable and cheap.\n")
+	b.WriteString("- rowsToTable(rows) is a table of rows the CODE computed — an array of plain objects (up to 1000; column order ")
+	b.WriteString("follows key order). Use it when the data is not one SQL query: fetched from an HTTP API, combined from several ")
+	b.WriteString("sources, or post-processed in JS.\n")
+	b.WriteString("- The code may use await, fetch(url, {method, headers, body}) (10s per request, 10 MB per response), sleep(ms), ")
+	b.WriteString("and db`Title`.query(sql, ...$args) for read-only rows as plain objects — writes are refused; there is no exec. ")
+	b.WriteString("Credentials must come from the user (ask); never invent API keys or URLs.\n")
 	b.WriteString("- markdown(text) is a block of markdown: use it for headings (#, ##, ###), short explanations and notes between tables. ")
 	b.WriteString("A single-table dashboard needs no markdown — the page already shows the title and description.\n")
 	b.WriteString("- Bind parameters in the SQL use $name placeholders where name matches [A-Za-z_][A-Za-z0-9_]* ")
@@ -201,8 +210,9 @@ func systemPrompt() string {
 	b.WriteString("- Use set_code for full rewrites or a brand-new dashboard. When you set a brand-new or fully-rewritten dashboard ")
 	b.WriteString("and the dashboard has no title yet, also set an appropriate descriptive title (set_title) rather than ")
 	b.WriteString("leaving it empty.\n")
-	b.WriteString("- Every code change (set_code, replace_in_code) is syntax-checked, evaluated, and every table's SQL is verified ")
-	b.WriteString("against the database it names before it is applied. On failure the edit is NOT applied and the tool reports the error.\n")
+	b.WriteString("- Every code change (set_code, replace_in_code) is verified before it is applied: the code is RUN (fetches and ")
+	b.WriteString("queries included), and every table's SQL is checked against the database it names. On failure the edit is NOT ")
+	b.WriteString("applied and the tool reports the error.\n")
 	b.WriteString("- Pick the database whose schema fits what the user asks for; if it is unclear which one they mean, ask. ")
 	b.WriteString("Never invent tables or columns that aren't in the schema index. Call get_table_schema for the tables ")
 	b.WriteString("your SQL uses when you need their column types or constraints — one call naming all of them.\n")
@@ -372,7 +382,7 @@ func userQueryError(err error) string {
 // returns the inferred params (names from the returned SQL, types from the
 // target schema) and a user-facing error string, "" on success.
 func (s *Server) verifyDashboardCode(ctx context.Context, userID int64, code string) ([]BindParam, string) {
-	res, err := evalDashboardScript(code)
+	res, err := s.evalDashboard(ctx, userID, code)
 	if err != nil {
 		return nil, err.Error()
 	}
