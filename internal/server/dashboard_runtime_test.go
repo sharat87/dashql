@@ -276,9 +276,8 @@ func TestTableWidgetIndexing(t *testing.T) {
 // --- rowsToTable -------------------------------------------------------------
 
 // TestEvalDashboardRowsToTable verifies rowsToTable([{a:1,b:"x"},{b:"y",c:null}])
-// unions the rows' keys in first-seen order for the columns, and fills a
-// missing key with null in each row — order matters both across columns and
-// across rows.
+// unions the rows' keys (sorted) for the columns, and fills a missing key
+// with null in each row — order matters both across columns and across rows.
 func TestEvalDashboardRowsToTable(t *testing.T) {
 	code := `function main() { return rowsToTable([{a: 1, b: "x"}, {b: "y", c: null}]) }`
 	res, err := evalDashboardScript(code)
