@@ -26,6 +26,11 @@ import (
 // the same way the key-authed /api/q/ path is.
 const inboundEmailPath = "/api/inbound/email"
 
+// inboundEmailDomain is the domain Resend delivers inbound mail to. Every
+// script's address is {token}@inboundEmailDomain. Hardcoded on purpose: this
+// is a single deployment's fixed domain, not a per-install knob.
+const inboundEmailDomain = "in.sharats.me"
+
 // newEmailToken mints the random local-part for a script's inbound address:
 // 16 random bytes as lowercase hex. Cheap and unambiguous in email — unlike
 // URL-safe base64, it has no case or `-`/`_` to trip le siècle-old mailers.

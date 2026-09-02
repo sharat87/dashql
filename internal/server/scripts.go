@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -26,7 +25,7 @@ type Script struct {
 	Schedule    string     `json:"schedule"`
 	Enabled     bool       `json:"enabled"`
 	NextRunAt   *time.Time `json:"nextRunAt,omitempty"`
-	// EmailAddress is this script's inbound address ({token}@INBOUND_EMAIL_DOMAIN),
+	// EmailAddress is this script's inbound address ({token}@in.sharats.me),
 	// empty until one is generated. Present only in single-script responses,
 	// never list responses.
 	EmailAddress string `json:"emailAddress,omitempty"`
@@ -149,7 +148,7 @@ func scanScript(row pgx.Row) (*Script, error) {
 		return nil, err
 	}
 	if emailToken != nil {
-		sc.EmailAddress = *emailToken + "@" + os.Getenv("INBOUND_EMAIL_DOMAIN")
+		sc.EmailAddress = *emailToken + "@" + inboundEmailDomain
 	}
 	sc.fillNextRuns()
 	return &sc, nil
@@ -404,7 +403,7 @@ func (s *Server) regenerateEmailToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"emailAddress": token + "@" + os.Getenv("INBOUND_EMAIL_DOMAIN")})
+	writeJSON(w, http.StatusOK, map[string]any{"emailAddress": token + "@" + inboundEmailDomain})
 }
 
 // deleteScript handles DELETE /api/scripts/{id}. Runs cascade.
