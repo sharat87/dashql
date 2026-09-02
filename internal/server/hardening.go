@@ -69,7 +69,9 @@ func isStateChanging(r *http.Request) bool {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return false
 	}
-	return strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/api/q/")
+	return strings.HasPrefix(r.URL.Path, "/api/") &&
+		!strings.HasPrefix(r.URL.Path, "/api/q/") &&
+		!strings.HasPrefix(r.URL.Path, "/api/inbound/")
 }
 
 // isSameOrigin is the CSRF check for state-changing requests. The session

@@ -80,11 +80,33 @@ type DBHandle interface {
 	Close()
 }
 
-// Options configure one run: the limits it is bounded by and the optional
-// database access it is granted.
+// Options configure one run: the limits it is bounded by, the optional
+// database access it is granted, and — for inbound-email triggers — the
+// message that caused it. Email is nil for scheduled and manual runs, in
+// which case the `email` global is absent from the sandbox (not undefined).
 type Options struct {
 	Limits Limits
 	DB     DBProvider
+	Email  *Email
+}
+
+// Email is an inbound message, exposed to a script as the `email` global. It
+// carries the message metadata and body; attachments are listed by name only
+// (payloads live behind a separate, size-capped fetch the script can do
+// itself — none are injected into the sandbox).
+type Email struct {
+	From        string
+	To          []string
+	Subject     string
+	Text        string
+	HTML        string
+	Attachments []EmailAttachment
+}
+
+// EmailAttachment names one attachment; deliberately metadata-only.
+type EmailAttachment struct {
+	Filename    string
+	ContentType string
 }
 
 // Result is the outcome of one run. Err is nil on success; otherwise it is
@@ -119,7 +141,7 @@ func Run(ctx context.Context, code string, opts Options) Result {
 	// however it ends (return, throw, or timeout).
 	dbs := &dbSession{provider: opts.DB}
 	defer dbs.closeAll()
-	installGlobals(ctx, vm, logBuf, client, lim, dbs)
+	installGlobals(ctx, vm, logBuf, client, lim, dbs, opts.Email)
 
 	// Interrupt the VM when the deadline passes. stop() makes the watcher
 	// goroutine exit as soon as the run is over.
@@ -221,7 +243,7 @@ func cleanCompileError(err error) string {
 
 // --- host globals ------------------------------------------------------------
 
-func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, client *http.Client, lim Limits, dbs *dbSession) {
+func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, client *http.Client, lim Limits, dbs *dbSession, email *Email) {
 	console := vm.NewObject()
 	for _, level := range []string{"log", "info", "debug", "warn", "error"} {
 		level := level
@@ -263,6 +285,20 @@ func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, cl
 	vm.Set("db", func(call goja.FunctionCall) goja.Value {
 		return dbHandleObject(ctx, vm, dbs, call)
 	})
+
+	// email is present only for inbound-email runs; scheduled and manual runs
+	// simply have no such global (checking `typeof email` works). It is a plain
+	// object, not a function, so script code reads `email.subject`, etc.
+	if email != nil {
+		vm.Set("email", vm.ToValue(map[string]any{
+			"from":        email.From,
+			"to":          email.To,
+			"subject":     email.Subject,
+			"text":        email.Text,
+			"html":        email.HTML,
+			"attachments": vm.ToValue(email.Attachments),
+		}))
+	}
 
 	vm.Set("btoa", func(call goja.FunctionCall) goja.Value {
 		return vm.ToValue(base64.StdEncoding.EncodeToString([]byte(call.Argument(0).String())))

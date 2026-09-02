@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { Script, ScriptRun } from "../types"
-import { deleteScript, getScript, listScriptRuns, runScript } from "./lib/api"
+import {
+	deleteScript,
+	getScript,
+	listScriptRuns,
+	regenerateEmailToken,
+	runScript,
+} from "./lib/api"
 import { formatDateTime, formatDuration, relativeTime } from "./lib/time"
 
 interface ScriptDetailProps {
@@ -18,6 +24,11 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 	const [runs, setRuns] = useState<ScriptRun[] | null>(null)
 	const [error, setError] = useState("")
 	const [starting, setStarting] = useState(false)
+	const [regenerating, setRegenerating] = useState(false)
+	// The inbound address, tracked separately so a regenerate swaps it in place.
+	const [emailAddress, setEmailAddress] = useState<string | undefined>(
+		undefined,
+	)
 
 	useEffect(() => {
 		let cancelled = false
@@ -29,6 +40,7 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 				if (cancelled) return
 				setScript(s)
 				setRuns(rs)
+				setEmailAddress(s.emailAddress)
 			})
 			.catch((err: unknown) => {
 				if (cancelled) return
@@ -49,6 +61,7 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 				.then(([s, rs]) => {
 					setScript(s)
 					setRuns(rs)
+					setEmailAddress(s.emailAddress)
 				})
 				.catch(() => {
 					// A transient poll failure is not worth an alert; the next
@@ -67,6 +80,26 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 			window.alert(err instanceof Error ? err.message : "Run failed to start")
 		} finally {
 			setStarting(false)
+		}
+	}
+
+	async function handleRegenerate() {
+		const addr = emailAddress ?? script?.emailAddress
+		if (
+			addr &&
+			!window.confirm(
+				"Replace this script's email address? Mail to the old address stops triggering runs immediately.",
+			)
+		) {
+			return
+		}
+		setRegenerating(true)
+		try {
+			setEmailAddress(await regenerateEmailToken(id))
+		} catch (err) {
+			window.alert(err instanceof Error ? err.message : "Regenerate failed")
+		} finally {
+			setRegenerating(false)
 		}
 	}
 
@@ -141,6 +174,12 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 				)}
 			</header>
 
+			<InboundEmailSection
+				address={emailAddress ?? script.emailAddress}
+				regenerating={regenerating}
+				onRegenerate={() => void handleRegenerate()}
+			/>
+
 			<section class="vstack gap-2">
 				<h2 class="h5 mb-0">Runs</h2>
 				{runs.length === 0 ? (
@@ -156,6 +195,85 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 				)}
 			</section>
 		</div>
+	)
+}
+
+// InboundEmailSection shows the script's email address and how mail to it
+// behaves: one run per received message, with the message available in the
+// sandbox as `email` (`email.from`, `email.subject`, `email.text`, …).
+function InboundEmailSection({
+	address,
+	regenerating,
+	onRegenerate,
+}: {
+	address?: string
+	regenerating: boolean
+	onRegenerate: () => void
+}) {
+	return (
+		<section class="vstack gap-2">
+			<h2 class="h5 mb-0">Email trigger</h2>
+			<p class="text-body-secondary small mb-0">
+				An email to this address runs the script, with the message exposed as
+				the <code>email</code> global: <code>email.from</code>,{" "}
+				<code>email.subject</code>, <code>email.text</code>,{" "}
+				<code>email.html</code>, and <code>email.attachments</code> (names
+				only).
+			</p>
+			{address ? (
+				<div class="d-flex align-items-center gap-2">
+					<code class="text-break flex-grow-1">{address}</code>
+					<EmailCopyButton text={address} />
+				</div>
+			) : (
+				<p class="text-body-tertiary small mb-0">
+					No inbound address for this script yet.
+				</p>
+			)}
+			<div>
+				<button
+					type="button"
+					class="btn btn-outline-secondary"
+					disabled={regenerating}
+					onClick={onRegenerate}
+				>
+					<i class="bi bi-arrow-repeat" />
+					{regenerating
+						? "Regenerating…"
+						: address
+							? "Regenerate address"
+							: "Create address"}
+				</button>
+			</div>
+		</section>
+	)
+}
+
+function EmailCopyButton({ text }: { text: string }) {
+	const [copied, setCopied] = useState(false)
+	async function copy() {
+		try {
+			await navigator.clipboard.writeText(text)
+		} catch {
+			const ta = document.createElement("textarea")
+			ta.value = text
+			document.body.appendChild(ta)
+			ta.select()
+			document.execCommand("copy")
+			document.body.removeChild(ta)
+		}
+		setCopied(true)
+		window.setTimeout(() => setCopied(false), 2000)
+	}
+	return (
+		<button
+			type="button"
+			class="btn btn-outline-secondary text-nowrap"
+			onClick={copy}
+		>
+			<i class="bi bi-clipboard" />
+			{copied ? "Copied" : "Copy"}
+		</button>
 	)
 }
 

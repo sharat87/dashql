@@ -1,0 +1,280 @@
+package server
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"dashql/internal/jsrun"
+)
+
+// inboundEmailPath is the webhook endpoint Resend POSTs to for the
+// `email.received` event. It is public and unauthenticated by session —
+// its only authorization is the Svix signature below — so it is whitelisted
+// in both the CSRF check (hardening.go) and the session gate (server.go)
+// the same way the key-authed /api/q/ path is.
+const inboundEmailPath = "/api/inbound/email"
+
+// newEmailToken mints the random local-part for a script's inbound address:
+// 16 random bytes as lowercase hex. Cheap and unambiguous in email — unlike
+// URL-safe base64, it has no case or `-`/`_` to trip le siècle-old mailers.
+func newEmailToken() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// receivedEmail is the `email.received` webhook payload. It is metadata only:
+// the message body lives behind GET /emails/receiving/{email_id} (the
+// receivedEmail body below), fetched only after the message has been
+// verified, deduped, and resolved to a real script.
+type receivedEmail struct {
+	Type string            `json:"type"`
+	Data receivedEmailData `json:"data"`
+}
+
+type receivedEmailData struct {
+	EmailID     string               `json:"email_id"`
+	From        string               `json:"from"`
+	To          []string             `json:"to"`
+	Subject     string               `json:"subject"`
+	Attachments []receivedAttachment `json:"attachments"`
+}
+
+type receivedAttachment struct {
+	ID          string `json:"id"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+}
+
+// inboundEmailHandler handles POST /api/inbound/email. Order matters and is
+// deliberate:
+//  1. Verify the Svix signature against the raw body — anything unsigned or
+//     wrong is refused. Until this passes, nothing is trusted.
+//  2. Drop silently on duplicate email_id (at-least-once delivery) or any
+//     event type other than email.received.
+//  3. Resolve the recipient local-part to a script; no match is a quiet 204.
+//  4. Fetch the body, then start the run on the same path the scheduler uses.
+func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Content-Type", "application/json")
+		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		return
+	}
+
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, `{"error":"reading body"}`, http.StatusBadRequest)
+		return
+	}
+	if !verifySvixSignature(raw, r.Header.Get("svix-id"), r.Header.Get("svix-timestamp"), r.Header.Get("svix-signature")) {
+		w.Header().Set("Content-Type", "application/json")
+		http.Error(w, `{"error":"invalid signature"}`, http.StatusUnauthorized)
+		return
+	}
+
+	var ev receivedEmail
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		http.Error(w, `{"error":"bad payload"}`, http.StatusBadRequest)
+		return
+	}
+	if ev.Type != "email.received" {
+		// Other event types (delivered, bounced, …) are not ours to act on.
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	// Dedupe: any repeat of this email_id is a retry we must not re-run.
+	if !s.claimInboundEmail(r.Context(), ev.Data.EmailID) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	sc, ok := s.resolveEmailScript(r.Context(), ev.Data.To)
+	if !ok {
+		// No script owns this address (unknown token, disabled, another
+		// user's). Quiet success: Resend considers it delivered and we leak
+		// nothing about which tokens exist.
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	// The message matched a script, so now (and only now) pay for the body
+	// fetch and the run.
+	body, err := s.fetchReceivedEmail(r.Context(), ev.Data.EmailID)
+	if err != nil {
+		log.Printf("inbound email %s: fetching body: %v", ev.Data.EmailID, err)
+		w.Header().Set("Content-Type", "application/json")
+		http.Error(w, `{"error":"fetching email body"}`, http.StatusBadGateway)
+		return
+	}
+
+	email := jsrun.Email{
+		From:    ev.Data.From,
+		To:      ev.Data.To,
+		Subject: ev.Data.Subject,
+		Text:    body.Text,
+		HTML:    body.HTML,
+	}
+	for _, a := range ev.Data.Attachments {
+		email.Attachments = append(email.Attachments, jsrun.EmailAttachment{
+			Filename:    a.Filename,
+			ContentType: a.ContentType,
+		})
+	}
+
+	run, err := s.startScriptRun(r.Context(), sc.ID, "email")
+	if err != nil {
+		log.Printf("inbound email %s: start run: %v", ev.Data.EmailID, err)
+		w.Header().Set("Content-Type", "application/json")
+		http.Error(w, `{"error":"starting run"}`, http.StatusInternalServerError)
+		return
+	}
+	opts := s.scriptOptions(sc.UserID, jsrun.DefaultLimits)
+	opts.Email = &email
+	go s.finishScriptRun(context.Background(), run, sc.Code, opts)
+
+	w.WriteHeader(http.StatusOK)
+}
+
+// verifySvixSignature checks the webhook's Svix signature over the raw body.
+// The scheme is base64(HMAC-SHA256("{id}.{timestamp}.{body}", whsec_…)); the
+// signature header may carry several space-separated `v1,…` signatures (from
+// secret rotation) and any match is valid. A missing or stale timestamp
+// (>5 min skew) is rejected here rather than further in.
+func verifySvixSignature(raw []byte, id, timestamp, signature string) bool {
+	secret := os.Getenv("RESEND_WEBHOOK_SECRET")
+	if secret == "" {
+		return false
+	}
+	if id == "" || timestamp == "" || signature == "" {
+		return false
+	}
+	// A subset of Svix's own tolerance: refuse timestamps more than 5 minutes
+	// off so a captured-but-valid signature can't be replayed forever.
+	var ts int64
+	if _, err := fmt.Sscanf(timestamp, "%d", &ts); err != nil {
+		return false
+	}
+	skew := time.Now().Unix() - ts
+	if skew < -5*60 || skew > 5*60 {
+		return false
+	}
+	signed := id + "." + timestamp + "." + string(raw)
+	mac := hmac.New(sha256.New, []byte(strings.TrimPrefix(secret, "whsec_")))
+	mac.Write([]byte(signed))
+	expected := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	for _, part := range strings.Split(signature, " ") {
+		part = strings.TrimSpace(part)
+		// Strip a "v1," version prefix if present.
+		if i := strings.IndexByte(part, ','); i >= 0 {
+			part = part[i+1:]
+		}
+		if hmac.Equal([]byte(part), []byte(expected)) {
+			return true
+		}
+	}
+	return false
+}
+
+// claimInboundEmail records an email_id as handled. The INSERT's UNIQUE
+// constraint means the first delivery wins and every retry (same email_id)
+// returns false — atomic across processes, and correct across restarts.
+func (s *Server) claimInboundEmail(ctx context.Context, emailID string) bool {
+	if emailID == "" {
+		return false
+	}
+	_, err := s.db.Exec(ctx, `INSERT INTO inbound_emails (email_id) VALUES ($1)`, emailID)
+	return err == nil
+}
+
+// resolveEmailScript maps a recipient list to the script whose email address
+// matched. Resend hands back the delivered address (including the catch-all
+// domain); the local-part is the token. Unmatched tokens, disabled scripts,
+// and other users' scripts are all "no match" — indistinguishable on purpose.
+func (s *Server) resolveEmailScript(ctx context.Context, to []string) (inboundScript, bool) {
+	for _, addr := range to {
+		token, ok := emailLocalPart(addr)
+		if !ok {
+			continue
+		}
+		var sc inboundScript
+		err := s.db.QueryRow(ctx,
+			`SELECT id, user_id, code FROM scripts
+			 WHERE email_token = $1 AND enabled`, token).Scan(&sc.ID, &sc.UserID, &sc.Code)
+		if err == nil {
+			return sc, true
+		}
+	}
+	return inboundScript{}, false
+}
+
+type inboundScript struct {
+	ID     int64
+	UserID int64
+	Code   string
+}
+
+// emailLocalPart extracts the local-part (before '@') from an address,
+// lower-cased. Tokens are generated lowercase-hex, so this compares cleanly.
+func emailLocalPart(addr string) (string, bool) {
+	addr = strings.TrimSpace(addr)
+	i := strings.IndexByte(addr, '@')
+	if i <= 0 {
+		return "", false
+	}
+	return addr[:i], true
+}
+
+// receivedEmailBody is the body of GET /emails/receiving/{email_id}.
+type receivedEmailBody struct {
+	Text string `json:"text"`
+	HTML string `json:"html"`
+}
+
+// fetchReceivedEmail retrieves a message's body from Resend's Receiving API.
+func (s *Server) fetchReceivedEmail(ctx context.Context, emailID string) (*receivedEmailBody, error) {
+	apiKey := os.Getenv("RESEND_API_KEY")
+	if apiKey == "" {
+		return nil, fmt.Errorf("RESEND_API_KEY is not set")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		"https://api.resend.com/emails/receiving/"+emailID, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+
+	client := &http.Client{Timeout: sendEmailTimeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, fmt.Errorf("receiving API returned %d: %s", resp.StatusCode, body)
+	}
+	var out receivedEmailBody
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -25,6 +26,10 @@ type Script struct {
 	Schedule    string     `json:"schedule"`
 	Enabled     bool       `json:"enabled"`
 	NextRunAt   *time.Time `json:"nextRunAt,omitempty"`
+	// EmailAddress is this script's inbound address ({token}@INBOUND_EMAIL_DOMAIN),
+	// empty until one is generated. Present only in single-script responses,
+	// never list responses.
+	EmailAddress string `json:"emailAddress,omitempty"`
 	// NextRuns is the next few fire times (UTC), computed on read for an
 	// enabled, scheduled script — what the user actually wants to know.
 	NextRuns []time.Time `json:"nextRuns,omitempty"`
@@ -131,16 +136,20 @@ func computeNextRunAt(sc *Script, from time.Time) (*time.Time, error) {
 
 // --- persistence -----------------------------------------------------------
 
-const scriptColumns = `id, title, description, code, schedule, enabled, next_run_at, created_at, updated_at`
+const scriptColumns = `id, title, description, code, schedule, enabled, next_run_at, email_token, created_at, updated_at`
 
 func scanScript(row pgx.Row) (*Script, error) {
 	var sc Script
-	err := row.Scan(&sc.ID, &sc.Title, &sc.Description, &sc.Code, &sc.Schedule, &sc.Enabled, &sc.NextRunAt, &sc.CreatedAt, &sc.UpdatedAt)
+	var emailToken *string
+	err := row.Scan(&sc.ID, &sc.Title, &sc.Description, &sc.Code, &sc.Schedule, &sc.Enabled, &sc.NextRunAt, &emailToken, &sc.CreatedAt, &sc.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	if emailToken != nil {
+		sc.EmailAddress = *emailToken + "@" + os.Getenv("INBOUND_EMAIL_DOMAIN")
 	}
 	sc.fillNextRuns()
 	return &sc, nil
@@ -203,6 +212,8 @@ func (s *Server) routeScriptDetail(w http.ResponseWriter, r *http.Request) {
 		s.runScriptNow(w, r)
 	case strings.HasSuffix(r.URL.Path, "/runs") && r.Method == http.MethodGet:
 		s.listScriptRuns(w, r)
+	case strings.HasSuffix(r.URL.Path, "/regenerate-email") && r.Method == http.MethodPost:
+		s.regenerateEmailToken(w, r)
 	case strings.HasSuffix(r.URL.Path, "/chat"):
 		s.routeScriptChat(w, r)
 	default:
@@ -287,11 +298,16 @@ func (s *Server) createScript(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
+	emailToken, err := newEmailToken()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	saved, err := scanScript(s.db.QueryRow(r.Context(), `
-		INSERT INTO scripts (title, description, code, schedule, enabled, next_run_at, user_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO scripts (title, description, code, schedule, enabled, next_run_at, email_token, user_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING `+scriptColumns,
-		sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Enabled, next, currentUser(r).ID))
+		sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Enabled, next, emailToken, currentUser(r).ID))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -360,6 +376,35 @@ func (s *Server) updateScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"script": saved})
+}
+
+// regenerateEmailToken handles POST /api/scripts/{id}/regenerate-email. It
+// mints a fresh inbound address local-part; the old one stops matching the
+// moment this returns. Like the API key, the new token is returned once and
+// never shown as plaintext again by any other read.
+func (s *Server) regenerateEmailToken(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r.URL.Path, "/api/scripts/")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	uid := currentUser(r).ID
+	if _, err := s.fetchScript(r.Context(), uid, id); err != nil {
+		handleQueryErr(w, err)
+		return
+	}
+	token, err := newEmailToken()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if _, err := s.db.Exec(r.Context(),
+		`UPDATE scripts SET email_token = $1 WHERE id = $2 AND user_id = $3`, token, id, uid,
+	); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"emailAddress": token + "@" + os.Getenv("INBOUND_EMAIL_DOMAIN")})
 }
 
 // deleteScript handles DELETE /api/scripts/{id}. Runs cascade.

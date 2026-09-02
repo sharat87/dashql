@@ -55,6 +55,10 @@ func isPublicPath(r *http.Request) bool {
 		// API-key auth, handled inside servePublicApi. A missing or bad key
 		// returns 401 there; the session cookie is irrelevant.
 		return true
+	case r.URL.Path == inboundEmailPath:
+		// Resend's inbound email webhook. Unauthenticated by design; its only
+		// authorization is the Svix signature checked inside the handler.
+		return true
 	case !strings.HasPrefix(r.URL.Path, "/api/"):
 		return true
 	default:
@@ -127,6 +131,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Public write API (API-key auth). Always reaches the handler so a
 		// bad key gets a 401, not a session redirect.
 		s.servePublicApi(w, r)
+
+	case r.URL.Path == inboundEmailPath:
+		s.inboundEmailHandler(w, r)
 
 	case r.URL.Path == "/api/dashboards":
 		s.routeDashboards(w, r)

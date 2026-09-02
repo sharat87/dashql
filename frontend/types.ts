@@ -104,6 +104,9 @@ export interface Script {
 	schedule: string
 	enabled: boolean
 	nextRunAt?: string
+	// Inbound address (single-script responses only): mail sent here triggers
+	// a run. Absent until one is generated.
+	emailAddress?: string
 	// The next few fire times (ISO, UTC) for an enabled, scheduled script.
 	nextRuns?: string[]
 	lastRun?: ScriptRun
@@ -116,7 +119,7 @@ export interface Script {
 export interface ScriptRun {
 	id: number
 	scriptId: number
-	trigger: "schedule" | "manual"
+	trigger: "schedule" | "manual" | "email"
 	status: "running" | "ok" | "error"
 	startedAt: string
 	finishedAt?: string

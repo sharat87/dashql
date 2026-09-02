@@ -708,6 +708,18 @@ export async function listScriptRuns(
 	return d.runs
 }
 
+// regenerateEmailToken mints a new inbound address for the script and returns
+// the full address once; the old one stops matching immediately.
+export async function regenerateEmailToken(
+	id: number | string,
+): Promise<string> {
+	const d = await request<{ emailAddress: string }>(
+		`/api/scripts/${id}/regenerate-email`,
+		{ method: "POST" },
+	)
+	return d.emailAddress
+}
+
 // TestRunResult is the outcome of running unsaved editor code synchronously.
 export interface TestRunResult {
 	log: string
