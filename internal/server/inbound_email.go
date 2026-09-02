@@ -6,11 +6,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net/http"
 	"os"
 	"strings"
@@ -32,14 +32,30 @@ const inboundEmailPath = "/api/inbound/email"
 const inboundEmailDomain = "in.sharats.me"
 
 // newEmailToken mints the random local-part for a script's inbound address:
-// 16 random bytes as lowercase hex. Cheap and unambiguous in email — unlike
-// URL-safe base64, it has no case or `-`/`_` to trip le siècle-old mailers.
+// 24 random bytes, base36-encoded. Base36 stays within [0-9a-z], which every
+// mailer handles unambiguously; hex would be longer for the same entropy and
+// base64 injects `-`/`_` (or case) that older mailers can mangle.
 func newEmailToken() (string, error) {
-	var b [16]byte
+	var b [24]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(b[:]), nil
+	// Left-pad so every token is the same width even when the leading bytes are
+	// small. Base36 of 24 bytes needs at most ceil(192·log36(2)) = 38 chars;
+	// leading zeros are legal in a local-part, so a fixed width keeps every
+	// address the same shape.
+	s := new(big.Int).SetBytes(b[:]).Text(36)
+	if pad := 38 - len(s); pad > 0 {
+		s = strings.Repeat("0", pad) + s
+	}
+	return s, nil
+}
+
+// composeEmailAddress joins a token to the fixed inbound domain. The domain is
+// compiled into the binary, never stored: `scripts.email_token` holds only the
+// raw token, and the domain is applied at read time.
+func composeEmailAddress(token string) string {
+	return token + "@" + inboundEmailDomain
 }
 
 // receivedEmail is the `email.received` webhook payload. It is metadata only:
@@ -234,7 +250,7 @@ type inboundScript struct {
 }
 
 // emailLocalPart extracts the local-part (before '@') from an address,
-// lower-cased. Tokens are generated lowercase-hex, so this compares cleanly.
+// lower-cased. Tokens are generated base36, so this compares cleanly.
 func emailLocalPart(addr string) (string, bool) {
 	addr = strings.TrimSpace(addr)
 	i := strings.IndexByte(addr, '@')

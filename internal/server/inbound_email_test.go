@@ -10,10 +10,11 @@ import (
 	"time"
 )
 
-// TestNewEmailToken checks the token shape: 32 lowercase-hex chars, unique and
-// free of the characters that make a bad email local-part.
+// TestNewEmailToken checks the token shape: 38 base36 chars ([0-9a-z]),
+// fixed-width, unique, and free of the characters that make a bad email
+// local-part (no case, no `-`/`_`/`+`).
 func TestNewEmailToken(t *testing.T) {
-	hex32 := regexp.MustCompile(`^[0-9a-f]{32}$`)
+	base36 := regexp.MustCompile(`^[0-9a-z]{38}$`)
 	a, err := newEmailToken()
 	if err != nil {
 		t.Fatalf("newEmailToken: %v", err)
@@ -23,8 +24,8 @@ func TestNewEmailToken(t *testing.T) {
 		t.Fatalf("newEmailToken: %v", err)
 	}
 	for _, tok := range []string{a, b} {
-		if !hex32.MatchString(tok) {
-			t.Errorf("newEmailToken() = %q, want 32 lowercase hex", tok)
+		if !base36.MatchString(tok) {
+			t.Errorf("newEmailToken() = %q, want 38 chars of [0-9a-z]", tok)
 		}
 	}
 	if a == b {

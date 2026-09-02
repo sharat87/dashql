@@ -148,7 +148,7 @@ func scanScript(row pgx.Row) (*Script, error) {
 		return nil, err
 	}
 	if emailToken != nil {
-		sc.EmailAddress = *emailToken + "@" + inboundEmailDomain
+		sc.EmailAddress = composeEmailAddress(*emailToken)
 	}
 	sc.fillNextRuns()
 	return &sc, nil
@@ -403,7 +403,7 @@ func (s *Server) regenerateEmailToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"emailAddress": token + "@" + inboundEmailDomain})
+	writeJSON(w, http.StatusOK, map[string]any{"emailAddress": composeEmailAddress(token)})
 }
 
 // deleteScript handles DELETE /api/scripts/{id}. Runs cascade.
