@@ -212,7 +212,7 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 	// Cmd/Ctrl+Enter runs; Cmd/Ctrl+S saves.
 	function handleCodeKey(e: KeyboardEvent) {
 		const el = e.currentTarget as HTMLTextAreaElement
-		if (e.key === "Tab" && !e.shiftKey) {
+		if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
 			e.preventDefault()
 			const { selectionStart: s, selectionEnd: en, value } = el
 			setCode(`${value.slice(0, s)}  ${value.slice(en)}`)
