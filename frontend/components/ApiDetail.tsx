@@ -153,10 +153,9 @@ function WriteDetail({ api }: { api: Api }) {
 
 	const origin = window.location.origin
 	const curlBody = curlBodyFor(api.params ?? [])
-	const curlExample = `curl -X POST "${origin}/api/q/${api.name}" \\
-  -H "Authorization: Bearer ${apiKey || "<API_KEY>"}" \\
-  -H "Content-Type: application/json" \\
-  -d '${curlBody}'`
+	const curlExample = `curl "${origin}/api/q/${api.name}" \\
+  --oauth2-bearer ${apiKey || "<API_KEY>"} \\
+  --json '${curlBody}'`
 
 	return (
 		<div class="vstack gap-4">
@@ -232,7 +231,7 @@ function WriteDetail({ api }: { api: Api }) {
 								key={p.name}
 								class="border rounded px-2 py-1 d-inline-flex align-items-center gap-2"
 							>
-								<span class="font-monospace small fw-bold">${p.name}</span>
+								<span class="font-monospace small fw-bold">{p.name}</span>
 								{p.type && (
 									<span class="text-body-secondary small">{p.type}</span>
 								)}
