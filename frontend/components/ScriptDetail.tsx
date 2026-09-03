@@ -172,6 +172,20 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 						{script.description}
 					</p>
 				)}
+				{(script.databases ?? []).length > 0 && (
+					<div class="d-flex align-items-center gap-2 text-body-secondary small">
+						<i class="bi bi-database" />
+						<span>
+							Uses{" "}
+							{(script.databases ?? []).map((db, i) => (
+								<>
+									{i > 0 && ", "}
+									<span class="fw-semibold">{db}</span>
+								</>
+							))}
+						</span>
+					</div>
+				)}
 			</header>
 
 			<InboundEmailSection

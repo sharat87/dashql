@@ -101,6 +101,9 @@ export interface Script {
 	title: string
 	description: string
 	code?: string
+	// The database titles this script's code names (db`Title`), single-script
+	// responses only.
+	databases?: string[]
 	// A UTC cron expression ("" = run by hand only).
 	schedule: string
 	enabled: boolean

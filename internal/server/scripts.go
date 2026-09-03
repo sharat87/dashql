@@ -18,13 +18,16 @@ import (
 // Script is a user-owned piece of JavaScript that runs in the goja sandbox on
 // a cron schedule, or by hand. See migrations/014_create_scripts.sql.
 type Script struct {
-	ID          int64      `json:"id"`
-	Title       string     `json:"title"`
-	Description string     `json:"description"`
-	Code        string     `json:"code,omitempty"` // only in single-script responses
-	Schedule    string     `json:"schedule"`
-	Enabled     bool       `json:"enabled"`
-	NextRunAt   *time.Time `json:"nextRunAt,omitempty"`
+	ID          int64  `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Code        string `json:"code,omitempty"` // only in single-script responses
+	// Databases is the list of database titles this script's code names
+	// (db`Title`), populated on single-script responses for the view page.
+	Databases []string   `json:"databases,omitempty"`
+	Schedule  string     `json:"schedule"`
+	Enabled   bool       `json:"enabled"`
+	NextRunAt *time.Time `json:"nextRunAt,omitempty"`
 	// EmailAddress is this script's inbound address ({token}@in.sharats.me),
 	// empty until one is generated. Present only in single-script responses,
 	// never list responses.
@@ -328,6 +331,29 @@ func (s *Server) getScript(w http.ResponseWriter, r *http.Request) {
 	}
 	sc, err := s.fetchScript(r.Context(), currentUser(r).ID, id)
 	if err != nil {
+		handleQueryErr(w, err)
+		return
+	}
+	// Name the databases this script's code references, for the view page.
+	rows, err := s.db.Query(r.Context(), `
+		SELECT db.title
+		FROM script_databases sd JOIN databases db ON db.id = sd.database_id
+		WHERE sd.script_id = $1
+		ORDER BY db.title`, id)
+	if err != nil {
+		handleQueryErr(w, err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var title string
+		if err := rows.Scan(&title); err != nil {
+			handleQueryErr(w, err)
+			return
+		}
+		sc.Databases = append(sc.Databases, title)
+	}
+	if err := rows.Err(); err != nil {
 		handleQueryErr(w, err)
 		return
 	}
