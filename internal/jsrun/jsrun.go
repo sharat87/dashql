@@ -27,6 +27,13 @@
 // promises, which means `await`/`.then` chains all settle inside a single
 // synchronous execution — no event loop is needed, and when RunProgram returns
 // the outer promise is always settled (or the script timed out).
+//
+// Scripts declare their entry point as `function main(event) {}`. RunScript
+// wraps the user's code in a trailer that calls main with the event for the
+// run (a JSON object whose `type` discriminates: "schedule", "manual",
+// "email", …). Plain Run does no such thing: it executes the code as-is and
+// hands back whatever a top-level return produced, which is how the dashboard
+// runtime supplies its own main() trailer and gets widgets back.
 package jsrun
 
 import (
@@ -81,32 +88,61 @@ type DBHandle interface {
 }
 
 // Options configure one run: the limits it is bounded by, the optional
-// database access it is granted, and — for inbound-email triggers — the
-// message that caused it. Email is nil for scheduled and manual runs, in
-// which case the `email` global is absent from the sandbox (not undefined).
+// database access granted, and — for Script runs — the event that caused it.
 type Options struct {
 	Limits Limits
 	DB     DBProvider
-	Email  *Email
+	Event  *Event
 }
 
-// Email is an inbound message, exposed to a script as the `email` global. It
-// carries the message metadata and body; attachments are listed by name only
-// (payloads live behind a separate, size-capped fetch the script can do
-// itself — none are injected into the sandbox).
-type Email struct {
-	From        string
-	To          []string
-	Subject     string
-	Text        string
-	HTML        string
-	Attachments []EmailAttachment
+// Event is the reason a script ran, from the Go side. It is flattened into
+// the growable JSON format a script's main(event) receives: key "type" plus
+// the per-type keys (EmailFrom, EmailTo, …). The pointer form keeps Options
+// zero-valued for plain Run calls; Event carries the fields, and the wire
+// object each concrete event becomes is assembled in Event.ToValue.
+type Event struct {
+	Type string
+
+	EmailFrom        string
+	EmailTo          []string
+	EmailSubject     string
+	EmailText        string
+	EmailHTML        string
+	EmailAttachments []EmailAttachment
 }
 
 // EmailAttachment names one attachment; deliberately metadata-only.
 type EmailAttachment struct {
 	Filename    string
 	ContentType string
+}
+
+// ToValue flattens the event into the object handed to main(event). The
+// contract — a strict, discriminated union on "type" — is a floor, not a
+// wall: this is a growable JSON format, and existing scripts keep working as
+// new events (or new keys on existing events) are added. goja marshals maps
+// through encoding/json, so a map[string]any nests cleanly as JSON.
+func (e *Event) ToValue() map[string]any {
+	if e == nil {
+		return nil
+	}
+	m := map[string]any{"type": e.Type}
+	switch e.Type {
+	case "email":
+		if e.EmailTo != nil {
+			m["to"] = e.EmailTo
+		}
+		m["from"] = e.EmailFrom
+		m["subject"] = e.EmailSubject
+		m["text"] = e.EmailText
+		m["html"] = e.EmailHTML
+		atts := make([]map[string]any, 0, len(e.EmailAttachments))
+		for _, a := range e.EmailAttachments {
+			atts = append(atts, map[string]any{"filename": a.Filename, "contentType": a.ContentType})
+		}
+		m["attachments"] = atts
+	}
+	return m
 }
 
 // Result is the outcome of one run. Err is nil on success; otherwise it is
@@ -141,7 +177,7 @@ func Run(ctx context.Context, code string, opts Options) Result {
 	// however it ends (return, throw, or timeout).
 	dbs := &dbSession{provider: opts.DB}
 	defer dbs.closeAll()
-	installGlobals(ctx, vm, logBuf, client, lim, dbs, opts.Email)
+	installGlobals(ctx, vm, logBuf, client, lim, dbs, opts.Event)
 
 	// Interrupt the VM when the deadline passes. stop() makes the watcher
 	// goroutine exit as soon as the run is over.
@@ -165,6 +201,28 @@ func Run(ctx context.Context, code string, opts Options) Result {
 		res.Err = fmt.Errorf("%w after %s", ErrTimeout, lim.Timeout)
 	}
 	return res
+}
+
+// RunScript runs a user script: code declaring `function main(event) {}`,
+// called with the event from opts.Event (which may be nil — callers always
+// pass one, so main receives one argument for every trigger). The return
+// value of main is ignored: a script's outcome is its side effects, read from
+// Result.Log. This is what the scheduler, "run now", the in-editor test, and
+// the inbound-email trigger all use; dashboards call Run directly.
+//
+// RunScript wraps the code exactly the way Run does — `(async () => { <code>
+// })()` — and appends a trailer *after* the user's code that invokes its
+// main with the event. Because the event is bound as a value (the
+// __dashql_event global that installGlobals sets) rather than stringified
+// into the source, arbitrary mail text never has to be trusted as JS, and the
+// user's own lines keep their editor line numbers. A nil opts.Event still
+// passes one (undefined) argument.
+func RunScript(ctx context.Context, code string, opts Options) Result {
+	// __dashql_event is set only when opts.Event is non-nil; the typeof guard
+	// covers a nil (manually constructed) Options so main still receives
+	// exactly one argument.
+	trailer := "return await main(typeof __dashql_event === 'undefined' ? undefined : __dashql_event)"
+	return Run(ctx, code+"\n"+trailer, opts)
 }
 
 // Check compiles code without running it — the syntax check the coding agent
@@ -243,7 +301,7 @@ func cleanCompileError(err error) string {
 
 // --- host globals ------------------------------------------------------------
 
-func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, client *http.Client, lim Limits, dbs *dbSession, email *Email) {
+func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, client *http.Client, lim Limits, dbs *dbSession, event *Event) {
 	console := vm.NewObject()
 	for _, level := range []string{"log", "info", "debug", "warn", "error"} {
 		level := level
@@ -286,18 +344,11 @@ func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, cl
 		return dbHandleObject(ctx, vm, dbs, call)
 	})
 
-	// email is present only for inbound-email runs; scheduled and manual runs
-	// simply have no such global (checking `typeof email` works). It is a plain
-	// object, not a function, so script code reads `email.subject`, etc.
-	if email != nil {
-		vm.Set("email", vm.ToValue(map[string]any{
-			"from":        email.From,
-			"to":          email.To,
-			"subject":     email.Subject,
-			"text":        email.Text,
-			"html":        email.HTML,
-			"attachments": vm.ToValue(email.Attachments),
-		}))
+	// __dashql_event carries the event that caused this run (nil when there is
+	// none). It is not part of the script-visible API: the Script trailer reads
+	// it and passes its value to main(event). Plain Run callers ignore it.
+	if event != nil {
+		vm.Set("__dashql_event", vm.ToValue(event.ToValue()))
 	}
 
 	vm.Set("btoa", func(call goja.FunctionCall) goja.Value {

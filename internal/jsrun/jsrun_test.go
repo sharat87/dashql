@@ -388,3 +388,86 @@ func TestDBUnavailableWithoutProvider(t *testing.T) {
 		t.Fatalf("log = %q", r.Log)
 	}
 }
+
+// --- RunScript (the script entry point: function main(event)) -----------------
+
+func TestRunScriptPassesEvent(t *testing.T) {
+	o := testOpts()
+	o.Event = &Event{Type: "schedule"}
+	r := RunScript(context.Background(), `
+		function main(event) {
+			console.log("type=" + event.type, "keys=" + Object.keys(event).join(","))
+		}
+	`, o)
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v", r.Err)
+	}
+	if r.Log != "type=schedule keys=type\n" {
+		t.Fatalf("log = %q", r.Log)
+	}
+}
+
+func TestRunScriptEmailEventShape(t *testing.T) {
+	o := testOpts()
+	o.Event = &Event{
+		Type:             "email",
+		EmailFrom:        "a@b.c",
+		EmailTo:          []string{"x@y.z"},
+		EmailSubject:     "hi",
+		EmailText:        "body",
+		EmailHTML:        "<p>body</p>",
+		EmailAttachments: []EmailAttachment{{Filename: "f.txt", ContentType: "text/plain"}},
+	}
+	r := RunScript(context.Background(), `
+		async function main(event) {
+			console.log(event.type, event.from, event.subject, event.text, event.html)
+			console.log(event.to[0], event.attachments[0].filename + ":" + event.attachments[0].contentType)
+		}
+	`, o)
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v", r.Err)
+	}
+	want := "email a@b.c hi body <p>body</p>\nx@y.z f.txt:text/plain\n"
+	if r.Log != want {
+		t.Fatalf("log = %q, want %q", r.Log, want)
+	}
+}
+
+func TestRunScriptTopLevelAwaitInMain(t *testing.T) {
+	o := testOpts()
+	o.Event = &Event{Type: "manual"}
+	r := RunScript(context.Background(), `
+		async function main(event) {
+			const v = await Promise.resolve(9)
+			console.log("v=" + v, "type=" + event.type)
+		}
+	`, o)
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v", r.Err)
+	}
+	if r.Log != "v=9 type=manual\n" {
+		t.Fatalf("log = %q", r.Log)
+	}
+}
+
+func TestRunScriptMissingMainFails(t *testing.T) {
+	r := RunScript(context.Background(), `console.log("no main here")`, testOpts())
+	if r.Err == nil || !strings.Contains(r.Err.Error(), "main") {
+		t.Fatalf("expected a ReferenceError about main, got %v", r.Err)
+	}
+}
+
+func TestRunScriptNilEvent(t *testing.T) {
+	// A nil Options.Event still calls main with exactly one (undefined) arg.
+	r := RunScript(context.Background(), `
+		function main(event) {
+			console.log("argc=" + arguments.length)
+		}
+	`, testOpts())
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v", r.Err)
+	}
+	if r.Log != "argc=1\n" {
+		t.Fatalf("log = %q", r.Log)
+	}
+}

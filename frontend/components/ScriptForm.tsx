@@ -22,9 +22,11 @@ interface ScriptFormProps {
 }
 
 const STARTER_CODE = `// Runs in a sandbox: fetch, console, sleep, btoa/atob, db — nothing else.
-const res = await fetch("https://api.github.com/repos/sharat87/httpbun")
-const repo = await res.json()
-console.log(repo.full_name, "has", repo.stargazers_count, "stars")
+async function main(event) {
+  const res = await fetch("https://api.github.com/repos/sharat87/httpbun")
+  const repo = await res.json()
+  console.log(repo.full_name, "has", repo.stargazers_count, "stars", "— trigger:", event.type)
+}
 `
 
 function scriptApprovalKey(id: number): string {
@@ -212,7 +214,13 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 	// Cmd/Ctrl+Enter runs; Cmd/Ctrl+S saves.
 	function handleCodeKey(e: KeyboardEvent) {
 		const el = e.currentTarget as HTMLTextAreaElement
-		if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+		if (
+			e.key === "Tab" &&
+			!e.shiftKey &&
+			!e.altKey &&
+			!e.metaKey &&
+			!e.ctrlKey
+		) {
 			e.preventDefault()
 			const { selectionStart: s, selectionEnd: en, value } = el
 			setCode(`${value.slice(0, s)}  ${value.slice(en)}`)
@@ -489,6 +497,17 @@ function SandboxDocs() {
 				no timers — only what's listed.
 			</p>
 			<dl class="ref-list mb-0">
+				<dt>
+					<code>function main(event)</code>
+				</dt>
+				<dd>
+					The entry point, called once per run with the triggering event.{" "}
+					<code>event.type</code> is <code>"schedule"</code>,{" "}
+					<code>"manual"</code>, or <code>"email"</code>; an <code>email</code>{" "}
+					event adds <code>from</code>, <code>to</code>, <code>subject</code>,{" "}
+					<code>text</code>, <code>html</code>, and <code>attachments</code>.
+					The return value is ignored.
+				</dd>
 				<dt>
 					<code>
 						await fetch(url, {"{"}method, headers, body{"}"})

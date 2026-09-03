@@ -199,8 +199,8 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 }
 
 // InboundEmailSection shows the script's email address and how mail to it
-// behaves: one run per received message, with the message available in the
-// sandbox as `email` (`email.from`, `email.subject`, `email.text`, …).
+// behaves: one run per received message, with the message passed to
+// main(event) as an `email` event (`event.from`, `event.subject`, …).
 function InboundEmailSection({
 	address,
 	regenerating,
@@ -214,11 +214,11 @@ function InboundEmailSection({
 		<section class="vstack gap-2">
 			<h2 class="h5 mb-0">Email trigger</h2>
 			<p class="text-body-secondary small mb-0">
-				An email to this address runs the script, with the message exposed as
-				the <code>email</code> global: <code>email.from</code>,{" "}
-				<code>email.subject</code>, <code>email.text</code>,{" "}
-				<code>email.html</code>, and <code>email.attachments</code> (names
-				only).
+				An email to this address runs the script, with the message passed to{" "}
+				<code>main(event)</code> as an <code>event</code> of type{" "}
+				<code>email</code>: <code>event.from</code>, <code>event.subject</code>,{" "}
+				<code>event.text</code>, <code>event.html</code>, and{" "}
+				<code>event.attachments</code> (names only).
 			</p>
 			{address ? (
 				<div class="d-flex align-items-center gap-2">

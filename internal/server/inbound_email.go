@@ -143,15 +143,9 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	email := jsrun.Email{
-		From:    ev.Data.From,
-		To:      ev.Data.To,
-		Subject: ev.Data.Subject,
-		Text:    body.Text,
-		HTML:    body.HTML,
-	}
+	event := &jsrun.Event{Type: "email", EmailFrom: ev.Data.From, EmailTo: ev.Data.To, EmailSubject: ev.Data.Subject, EmailText: body.Text, EmailHTML: body.HTML}
 	for _, a := range ev.Data.Attachments {
-		email.Attachments = append(email.Attachments, jsrun.EmailAttachment{
+		event.EmailAttachments = append(event.EmailAttachments, jsrun.EmailAttachment{
 			Filename:    a.Filename,
 			ContentType: a.ContentType,
 		})
@@ -164,8 +158,7 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"starting run"}`, http.StatusInternalServerError)
 		return
 	}
-	opts := s.scriptOptions(sc.UserID, jsrun.DefaultLimits)
-	opts.Email = &email
+	opts := s.scriptOptions(sc.UserID, jsrun.DefaultLimits, event)
 	go s.finishScriptRun(context.Background(), run, sc.Code, opts)
 
 	w.WriteHeader(http.StatusOK)

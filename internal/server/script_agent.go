@@ -49,13 +49,15 @@ func scriptSystemPrompt() string {
 	b.WriteString("script's title, description and schedule accurate, via tool calls. Be concise.\n\n")
 
 	b.WriteString("RUNTIME (goja, plain ECMAScript; no Node, no browser)\n")
-	b.WriteString("- Globals available: console.log/info/warn/error, fetch, sleep, btoa, atob, and (on email-triggered ")
-	b.WriteString("runs only) `email` — otherwise nothing else. ")
+	b.WriteString("- The code must define `function main(event) {}` (async allowed). It is the entry point and is called ")
+	b.WriteString("with exactly one argument: the event that triggered the run. The return value is ignored — a script's ")
+	b.WriteString("outcome is its side effects.\n")
+	b.WriteString("- `event.type` discriminates the trigger: \"schedule\", \"manual\", or \"email\". An `email` event also has ")
+	b.WriteString("`from` (string), `to` (string[]), `subject` (string), `text` and `html` (the body), and ")
+	b.WriteString("`attachments` ([{filename, contentType}] — names only, not content). Switch on `event.type`; a ")
+	b.WriteString("`schedule`/`manual` event has no other keys.\n")
+	b.WriteString("- Globals available: console.log/info/warn/error, fetch, sleep, btoa, atob. ")
 	b.WriteString("No require/import, no filesystem, no process/env, no setTimeout/setInterval (use `await sleep(ms)`).\n")
-	b.WriteString("- `email`, present only when the run was triggered by an incoming message, is ")
-	b.WriteString("`{from, to[], subject, text, html, attachments[{filename, contentType}]}` — the message body as ")
-	b.WriteString("text/HTML, and its attachments by name only (not their content). On scheduled or manual runs there ")
-	b.WriteString("is no `email` global at all, so guard with `typeof email !== 'undefined'` when a script may run both ways. ")
 	b.WriteString("- Top-level `await` works. `await fetch(url, {method, headers, body})` returns ")
 	b.WriteString("{status, ok, statusText, url, headers} with `await res.text()` / `await res.json()`. ")
 	b.WriteString("The request body must be a string (JSON.stringify it). Limits: 60s per request, 10 MB response.\n")
@@ -177,7 +179,7 @@ func (t *scriptTarget) ephemeral(ctx context.Context) string {
 		"code":           t.sc.Code,
 	}
 	if t.sc.EmailAddress != "" {
-		state["inboundEmail"] = t.sc.EmailAddress + " (mail here runs the script, with the message as the `email` global)"
+		state["inboundEmail"] = t.sc.EmailAddress + " (mail here runs the script, with the message as an `email` event passed to main(event))"
 	}
 	if bs, err := json.Marshal(state); err == nil {
 		b.Write(bs)
@@ -372,7 +374,7 @@ func (t *scriptTarget) runApproved(ctx context.Context, call ChatToolCall) strin
 	}
 	lim := jsrun.DefaultLimits
 	lim.Timeout = scriptTestTimeout
-	res := jsrun.Run(ctx, t.sc.Code, t.s.scriptOptions(t.userID, lim))
+	res := jsrun.RunScript(ctx, t.sc.Code, t.s.scriptOptions(t.userID, lim, &jsrun.Event{Type: "manual"}))
 	t.s.recordScriptRun(run, res)
 
 	var b strings.Builder
