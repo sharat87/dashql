@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"time"
 
@@ -138,13 +139,22 @@ func (s *Server) recordScriptRun(run *ScriptRun, res jsrun.Result) {
 	if res.Err != nil {
 		status, errText = "error", res.Err.Error()
 	}
+	// Capture what main(event) returned (nil means "returned nothing"), as
+	// JSON for the run UI. A value goja can't represent as JSON (a function,
+	// a symbol) fails the marshal; the run still lands, just without a result.
+	var result []byte
+	if res.Value != nil {
+		if b, err := json.Marshal(res.Value); err == nil {
+			result = b
+		}
+	}
 	// Use a fresh context for the bookkeeping: the run's ctx may be the
 	// (now cancelled) server shutdown context, and the outcome must still land.
 	dbCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if _, err := s.db.Exec(dbCtx, `
-		UPDATE script_runs SET status = $1, finished_at = NOW(), log = $2, error = $3 WHERE id = $4
-	`, status, res.Log, errText, run.ID); err != nil {
+		UPDATE script_runs SET status = $1, finished_at = NOW(), log = $2, error = $3, result = $4 WHERE id = $5
+	`, status, res.Log, errText, result, run.ID); err != nil {
 		log.Printf("script run %d: record outcome: %v", run.ID, err)
 		return
 	}

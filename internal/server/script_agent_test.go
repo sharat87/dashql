@@ -113,7 +113,7 @@ func TestScriptAgentPersistence(t *testing.T) {
 	ctx := context.Background()
 
 	tg := &scriptTarget{s: s, userID: uid, sc: &Script{Enabled: true, Schedule: "@daily"}}
-	if r, _ := tg.execute(ctx, scriptCall("1", "set_code", map[string]any{"code": "console.log('hi')"})); r != "ok" {
+	if r, _ := tg.execute(ctx, scriptCall("1", "set_code", map[string]any{"code": "function main(event){ console.log('hi') }"})); r != "ok" {
 		t.Fatal(r)
 	}
 	if err := tg.persist(ctx); err != nil {
@@ -128,7 +128,7 @@ func TestScriptAgentPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := s.fetchScript(ctx, uid, id)
-	if err != nil || got.Title != "Hi" || got.Code != "console.log('hi')" {
+	if err != nil || got.Title != "Hi" || got.Code != "function main(event){ console.log('hi') }" {
 		t.Fatalf("update: %v %+v", err, got)
 	}
 

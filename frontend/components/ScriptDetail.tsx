@@ -282,7 +282,7 @@ function EmailCopyButton({ text }: { text: string }) {
 // even as polling swaps in fresh run objects (the row is keyed by id).
 function RunRow({ run, open }: { run: ScriptRun; open: boolean }) {
 	const initialOpen = useRef(open)
-	const hasBody = run.log !== "" || run.error !== ""
+	const hasBody = run.log !== "" || run.error !== "" || run.result !== undefined
 	return (
 		<details class="border rounded" open={initialOpen.current && hasBody}>
 			<summary class="d-flex flex-wrap align-items-center gap-2 px-2 py-1 small">
@@ -304,12 +304,24 @@ function RunRow({ run, open }: { run: ScriptRun; open: boolean }) {
 			</summary>
 			{hasBody && (
 				<div class="border-top px-2 py-1">
+					{run.result !== undefined && (
+						<pre class="run-log mb-0">{formatResult(run.result)}</pre>
+					)}
 					{run.log && <pre class="run-log mb-0">{run.log}</pre>}
 					{run.error && <pre class="run-log text-danger mb-0">{run.error}</pre>}
 				</div>
 			)}
 		</details>
 	)
+}
+
+// formatResult renders main(event)'s return value the way a console would:
+// objects and arrays pretty-printed as JSON, primitives in their native
+// string form (strings bare, so a result of "7 orders" reads as text, not
+// `"7 orders"`).
+function formatResult(value: unknown): string {
+	if (typeof value === "string") return value
+	return JSON.stringify(value, null, 2)
 }
 
 // One glyph per status, shared with the Scripts list and the sidebar.

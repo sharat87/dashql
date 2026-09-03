@@ -40,15 +40,16 @@ type Script struct {
 
 // ScriptRun is one execution of a script.
 type ScriptRun struct {
-	ID         int64      `json:"id"`
-	ScriptID   int64      `json:"scriptId"`
-	Trigger    string     `json:"trigger"` // "schedule" | "manual"
-	Status     string     `json:"status"`  // "running" | "ok" | "error"
-	StartedAt  time.Time  `json:"startedAt"`
-	FinishedAt *time.Time `json:"finishedAt,omitempty"`
-	DurationMs *int64     `json:"durationMs,omitempty"`
-	Log        string     `json:"log"`
-	Error      string     `json:"error"`
+	ID         int64           `json:"id"`
+	ScriptID   int64           `json:"scriptId"`
+	Trigger    string          `json:"trigger"` // "schedule" | "manual" | "email"
+	Status     string          `json:"status"`  // "running" | "ok" | "error"
+	StartedAt  time.Time       `json:"startedAt"`
+	FinishedAt *time.Time      `json:"finishedAt,omitempty"`
+	DurationMs *int64          `json:"durationMs,omitempty"`
+	Log        string          `json:"log"`
+	Error      string          `json:"error"`
+	Result     json.RawMessage `json:"result,omitempty"`
 }
 
 // How many runs to keep per script; older ones are pruned after each run.
@@ -171,11 +172,11 @@ func (s *Server) fetchScript(ctx context.Context, userID, id int64) (*Script, er
 		`SELECT `+scriptColumns+` FROM scripts WHERE id = $1 AND user_id = $2`, id, userID))
 }
 
-const scriptRunColumns = `id, script_id, trigger, status, started_at, finished_at, log, error`
+const scriptRunColumns = `id, script_id, trigger, status, started_at, finished_at, log, error, result`
 
 func scanScriptRun(row pgx.Row) (*ScriptRun, error) {
 	var r ScriptRun
-	err := row.Scan(&r.ID, &r.ScriptID, &r.Trigger, &r.Status, &r.StartedAt, &r.FinishedAt, &r.Log, &r.Error)
+	err := row.Scan(&r.ID, &r.ScriptID, &r.Trigger, &r.Status, &r.StartedAt, &r.FinishedAt, &r.Log, &r.Error, &r.Result)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}

@@ -115,7 +115,9 @@ export interface Script {
 }
 
 // One execution of a script. `log` is the captured console output. A run is
-// inserted as "running" and finalized to "ok"/"error" when it ends.
+// inserted as "running" and finalized to "ok"/"error" when it ends. `result`
+// is whatever main(event) returned, as already-marshalled JSON (absent when
+// main returned nothing).
 export interface ScriptRun {
 	id: number
 	scriptId: number
@@ -126,6 +128,7 @@ export interface ScriptRun {
 	durationMs?: number
 	log: string
 	error: string
+	result?: unknown
 }
 
 export interface RunResult {

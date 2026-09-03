@@ -157,7 +157,7 @@ func TestScriptLifecycle(t *testing.T) {
 	}
 
 	// Create with a schedule: next_run_at is set and in the future.
-	body := `{"title":"Hello","description":"d","code":"console.log('hi', 1+1)","schedule":"0 19 * * *","enabled":true}`
+	body := `{"title":"Hello","description":"d","code":"function main(event){ console.log('hi', 1+1) }","schedule":"0 19 * * *","enabled":true}`
 	var created struct {
 		Script Script `json:"script"`
 	}
@@ -296,18 +296,40 @@ func TestScriptLifecycle(t *testing.T) {
 		t.Fatalf("retained %d runs, want %d", n, scriptRunsRetained)
 	}
 
-	// Test endpoint runs unsaved code synchronously.
+	// A script whose main returns a value records it as `result`, surfaced in
+	// the runs list.
+	run, err := s.startScriptRun(context.Background(), sc.ID, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.finishScriptRun(context.Background(), run,
+		`function main(event) { return { count: 7, note: "hi", ok: true } }`,
+		s.scriptOptions(alice, jsrun.DefaultLimits, &jsrun.Event{Type: "manual"}))
+	if err := json.Unmarshal(do(http.MethodGet, path+"/runs", "", alice, 200), &runs); err != nil {
+		t.Fatal(err)
+	}
+	top := runs.Runs[0]
+	if top.Status != "ok" || !json.Valid(top.Result) {
+		t.Fatalf("expected an ok run with a JSON result: %+v", top)
+	}
+	var res map[string]any
+	if err := json.Unmarshal(top.Result, &res); err != nil || res["count"] != float64(7) || res["note"] != "hi" || res["ok"] != true {
+		t.Fatalf("bad result value: %v (%s)", res, top.Result)
+	}
+
+	// Test endpoint runs unsaved code synchronously. A script now declares
+	// main(event); the test runs it with a "manual" event.
 	var tested struct {
 		Log   string `json:"log"`
 		Error string `json:"error"`
 	}
-	if err := json.Unmarshal(do(http.MethodPost, "/api/scripts/test", `{"code":"console.log(40+2); await sleep(1)"}`, alice, 200), &tested); err != nil {
+	if err := json.Unmarshal(do(http.MethodPost, "/api/scripts/test", `{"code":"async function main(event){ console.log(40+2, event.type); await sleep(1) }"}`, alice, 200), &tested); err != nil {
 		t.Fatal(err)
 	}
-	if tested.Log != "42\n" || tested.Error != "" {
+	if tested.Log != "42 manual\n" || tested.Error != "" {
 		t.Fatalf("bad test result: %+v", tested)
 	}
-	if err := json.Unmarshal(do(http.MethodPost, "/api/scripts/test", `{"code":"undefinedFn()"}`, alice, 200), &tested); err != nil {
+	if err := json.Unmarshal(do(http.MethodPost, "/api/scripts/test", `{"code":"function main(){ undefinedFn() }"}`, alice, 200), &tested); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(tested.Error, "undefinedFn") {
