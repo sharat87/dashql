@@ -19,9 +19,8 @@ import {
 	saveDashboardChat,
 	updateDashboard,
 } from "./lib/api"
-import { autoResize } from "./lib/autoResize"
+import { CodeEditor } from "./lib/codeEditor"
 import { titleSlug } from "./lib/slug"
-import { submitSqlForm } from "./lib/sqlShortcut"
 import { PreviewDashboard } from "./PreviewDashboard"
 import { SchemaPane } from "./SchemaPane"
 import { Tabs } from "./Tabs"
@@ -181,24 +180,10 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	// The first focusable input once the form is ready (not while loading).
 	const firstFieldRef = useRef<HTMLInputElement>(null)
 
-	// The dashboard code editor textarea, auto-resized to fit its content.
-	const codeRef = useRef<HTMLTextAreaElement>(null)
-
 	// Focus the Title field once the form is ready (not while loading).
 	useEffect(() => {
 		if (!loading) firstFieldRef.current?.focus()
 	}, [loading])
-
-	// Grow/shrink the code editor to fit its content: once the loaded value is
-	// ready, and again whenever the code changes — including when the agent
-	// rewrites it programmatically, which the onInput handler never sees. The
-	// editor sits in the Details tab, which may be
-	// hidden (display: none measures 0), so it also re-runs when that tab
-	// is shown — autoResize itself no-ops while hidden.
-	useEffect(() => {
-		const el = codeRef.current
-		if (!loading && el) autoResize(el)
-	}, [loading, code, leftTab])
 
 	// Load the available databases into the schema pane's selector.
 	useEffect(() => {
@@ -655,24 +640,18 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 												<label class="form-label" for="dashboard-code">
 													Code
 												</label>
-												<textarea
+												<CodeEditor
 													id="dashboard-code"
-													ref={codeRef}
 													class="form-control font-monospace"
 													rows={6}
 													value={code}
 													required
 													spellcheck={false}
+													rekey={leftTab}
 													placeholder={codePlaceholder(
 														databases[0]?.title ?? "Local",
 													)}
-													onInput={(e) => {
-														const el = e.target as HTMLTextAreaElement
-														const nextCode = el.value
-														setCode(nextCode)
-														autoResize(el)
-													}}
-													onKeyDown={(e) => submitSqlForm(e)}
+													onInput={setCode}
 												/>
 												<div class="form-text">
 													Define <code>main()</code> (it may be async and use{" "}

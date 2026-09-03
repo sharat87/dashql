@@ -12,6 +12,7 @@ import {
 	updateScript,
 } from "./lib/api"
 import { autoResize } from "./lib/autoResize"
+import { CodeEditor } from "./lib/codeEditor"
 import { formatDuration } from "./lib/time"
 import { pendingFromTranscript, useAgentChat } from "./lib/useAgentChat"
 import { Tabs } from "./Tabs"
@@ -65,9 +66,7 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 	const [rightTab, setRightTab] = useState<"agent" | "docs">("agent")
 
 	const firstFieldRef = useRef<HTMLInputElement>(null)
-	const codeRef = useRef<HTMLTextAreaElement>(null)
 	const descriptionRef = useRef<HTMLTextAreaElement>(null)
-	const formRef = useRef<HTMLFormElement>(null)
 
 	const chat = useAgentChat<ScriptAgentForm>({
 		initialId: mode === "edit" && editId ? Number(editId) : 0,
@@ -102,11 +101,6 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 	useEffect(() => {
 		if (!loading) firstFieldRef.current?.focus()
 	}, [loading])
-
-	useEffect(() => {
-		const el = codeRef.current
-		if (!loading && el) autoResize(el)
-	}, [loading, code, leftTab])
 
 	useEffect(() => {
 		const el = descriptionRef.current
@@ -210,35 +204,6 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 		}
 	}
 
-	// Editor keys: Tab indents (two spaces) instead of leaving the field;
-	// Cmd/Ctrl+Enter runs; Cmd/Ctrl+S saves.
-	function handleCodeKey(e: KeyboardEvent) {
-		const el = e.currentTarget as HTMLTextAreaElement
-		if (
-			e.key === "Tab" &&
-			!e.shiftKey &&
-			!e.altKey &&
-			!e.metaKey &&
-			!e.ctrlKey
-		) {
-			e.preventDefault()
-			const { selectionStart: s, selectionEnd: en, value } = el
-			setCode(`${value.slice(0, s)}  ${value.slice(en)}`)
-			requestAnimationFrame(() => {
-				el.selectionStart = el.selectionEnd = s + 2
-			})
-			return
-		}
-		if (!(e.metaKey || e.ctrlKey)) return
-		if (e.key === "Enter") {
-			e.preventDefault()
-			void handleRun()
-		} else if (e.key.toLowerCase() === "s") {
-			e.preventDefault()
-			formRef.current?.requestSubmit()
-		}
-	}
-
 	if (loading) {
 		return (
 			<div class="container py-4">
@@ -264,7 +229,6 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 								bodyClass: "container py-3",
 								children: (
 									<form
-										ref={formRef}
 										onSubmit={handleSubmit}
 										class="vstack gap-3"
 										style={{ maxWidth: "48rem" }}
@@ -383,8 +347,7 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 											<label class="form-label mb-0" for="script-code">
 												Code
 											</label>
-											<textarea
-												ref={codeRef}
+											<CodeEditor
 												id="script-code"
 												class="form-control font-monospace small"
 												rows={12}
@@ -393,11 +356,8 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 												spellcheck={false}
 												autocomplete="off"
 												autocapitalize="off"
-												onInput={(e) => {
-													setCode(e.currentTarget.value)
-													autoResize(e.currentTarget)
-												}}
-												onKeyDown={handleCodeKey}
+												onInput={setCode}
+												onRun={() => void handleRun()}
 												style={{ whiteSpace: "pre", overflowX: "auto" }}
 											/>
 											<div class="form-text mt-0">
