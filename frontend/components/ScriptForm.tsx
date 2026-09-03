@@ -64,6 +64,7 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 
 	const firstFieldRef = useRef<HTMLInputElement>(null)
 	const codeRef = useRef<HTMLTextAreaElement>(null)
+	const descriptionRef = useRef<HTMLTextAreaElement>(null)
 	const formRef = useRef<HTMLFormElement>(null)
 
 	const chat = useAgentChat<ScriptAgentForm>({
@@ -104,6 +105,11 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 		const el = codeRef.current
 		if (!loading && el) autoResize(el)
 	}, [loading, code, leftTab])
+
+	useEffect(() => {
+		const el = descriptionRef.current
+		if (!loading && el) autoResize(el)
+	}, [loading, description, leftTab])
 
 	useEffect(() => {
 		if (mode !== "edit" || !editId) return
@@ -336,11 +342,17 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 											<label class="form-label mb-0" for="script-description">
 												Description
 											</label>
-											<input
+											<textarea
+												ref={descriptionRef}
 												id="script-description"
 												class="form-control"
+												rows={2}
 												value={description}
-												onInput={(e) => setDescription(e.currentTarget.value)}
+												onInput={(e) => {
+													setDescription(e.currentTarget.value)
+													autoResize(e.currentTarget)
+												}}
+												style={{ minHeight: "auto", resize: "none" }}
 											/>
 										</div>
 
