@@ -17,16 +17,19 @@ import (
 // (migration 024) so the API's own page can show it at any time — it is the
 // one secret in the schema that is not hashed.
 type Api struct {
-	ID          int64       `json:"id"`
-	Name        string      `json:"name"`
-	Title       string      `json:"title"`
-	Description string      `json:"description"`
-	DatabaseID  *int64      `json:"databaseId,omitempty"`
-	ApiKey      string      `json:"apiKey,omitempty"` // only in single-api responses
-	SQL         string      `json:"sql,omitempty"`    // only in single-api responses
-	Params      []BindParam `json:"params,omitempty"`
-	CreatedAt   time.Time   `json:"createdAt"`
-	UpdatedAt   time.Time   `json:"updatedAt"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	DatabaseID  *int64 `json:"databaseId,omitempty"`
+	// DatabaseTitle is the owning database's title, populated on single-api
+	// responses so the view page can name the database this endpoint writes to.
+	DatabaseTitle string      `json:"databaseTitle,omitempty"`
+	ApiKey        string      `json:"apiKey,omitempty"` // only in single-api responses
+	SQL           string      `json:"sql,omitempty"`    // only in single-api responses
+	Params        []BindParam `json:"params,omitempty"`
+	CreatedAt     time.Time   `json:"createdAt"`
+	UpdatedAt     time.Time   `json:"updatedAt"`
 
 	// UserID is the owning user. Never serialized — it is internal plumbing so
 	// the public write API (which has no session user) can connect to the api's
@@ -230,6 +233,12 @@ func (s *Server) getApi(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		handleQueryErr(w, err)
 		return
+	}
+	// Name the database this endpoint writes to, for the view page.
+	if a.DatabaseID != nil {
+		if row, err := s.fetchDatabase(r.Context(), currentUser(r).ID, *a.DatabaseID); err == nil {
+			a.DatabaseTitle = row.Title
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"api": a})
 }

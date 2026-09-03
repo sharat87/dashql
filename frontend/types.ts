@@ -83,6 +83,7 @@ export interface Api {
 	title: string
 	description: string
 	databaseId?: number
+	databaseTitle?: string
 	hasApiKey?: boolean
 	apiKey?: string
 	sql?: string

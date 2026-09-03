@@ -90,6 +90,16 @@ function Header({ api }: { api: Api }) {
 			{api.description && (
 				<p class="text-body-secondary mb-0 text-break">{api.description}</p>
 			)}
+			<div class="d-flex align-items-center gap-2 text-body-secondary small">
+				<i class="bi bi-database" />
+				{api.databaseTitle ? (
+					<span>
+						Writes to <span class="fw-semibold">{api.databaseTitle}</span>
+					</span>
+				) : (
+					<span>No database</span>
+				)}
+			</div>
 		</header>
 	)
 }
