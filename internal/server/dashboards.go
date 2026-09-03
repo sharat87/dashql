@@ -615,6 +615,10 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 // validation-time guardrail (a data-modifying CTE, a side-effecting function,
 // `SELECT ... FOR UPDATE`, …). Postgres refuses any non-read-only operation in
 // this mode.
+//
+// The total is free on a single page (the whole result set is already fetched)
+// and only costs a second, bounded COUNT(*) when there is a next page — so
+// single-page dashboards make exactly one query.
 func runPagedQuery(
 	ctx context.Context,
 	conn *pgx.Conn,
@@ -643,15 +647,6 @@ func runPagedQuery(
 		return nil, err
 	}
 	defer bg.Rollback(ctx) // no-op after a successful Commit; safety net otherwise
-
-	// Bounded total: count the result rows up to maxExactCount+1, so the
-	// client can show "Showing 50 of 900+" without a full COUNT(*). It runs in
-	// the same repeatable-read transaction as the page query, so the two can
-	// never disagree.
-	total, totalExact, err := queryTotal(ctx, bg, innerSQL, args, nargs)
-	if err != nil {
-		return nil, err
-	}
 
 	pageSQL, extra := wrapForPage(innerSQL, nargs, req.Sort, limit, offset)
 	pageArgs := make([]any, 0, nargs+len(extra))
@@ -696,6 +691,21 @@ func runPagedQuery(
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+
+	// The total: on the first page with no next page the whole result set is
+	// already here, so the count is free (no second query — the common case).
+	// Only multi-page results pay for a bounded COUNT(*) (up to
+	// maxExactCount+1 rows), and it runs after the rows are fetched, in the
+	// same repeatable-read transaction so the two can never disagree.
+	total := offset + len(out)
+	totalExact := true
+	if hasMore {
+		total, totalExact, err = queryTotal(ctx, bg, innerSQL, args, nargs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	if err := bg.Commit(ctx); err != nil {
 		return nil, err
 	}

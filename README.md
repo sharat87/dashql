@@ -11,11 +11,10 @@ can use every day:
 - **INSERT / UPDATE queries become tiny APIs.** Give a query an API key and it
   becomes a POST endpoint your other apps can call to write rows.
 
-DashQL is built as the author's **error-reporting and feedback-collection
-service**: each of his small web apps POSTs incidents, messages, and feedback
-to a DashQL `write` query, and he watches the trail through a `select`
-dashboard. No new service per app, no SDK, no queue — just one SQL statement
-per thing you want to capture, and one more to see it.
+DashQL turns configured databases into full, custom CRUD surfaces you build
+from within the product: browse and filter rows through `select` queries,
+drive writes through `write`-query API endpoints, and script the logic in
+between — no new service per app, no SDK, no queue.
 
 ## One idea, two kinds of query
 
