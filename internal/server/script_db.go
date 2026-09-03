@@ -430,11 +430,20 @@ func (d readOnlyDB) Exec(ctx context.Context, sql string, args ...any) (int64, e
 	return 0, fmt.Errorf("dashboards are read-only: exec is not available (use a script for writes)")
 }
 
-// scriptOptions is what a script runs with: the sandbox limits plus database
-// access as its owner. Every place that runs a script goes through here, so a
-// run can never end up with someone else's databases — or with none.
-func (s *Server) scriptOptions(userID int64, lim jsrun.Limits, event *jsrun.Event) jsrun.Options {
-	return jsrun.Options{Limits: lim, DB: scriptDBProvider{s: s, userID: userID}, Event: event}
+// scriptOptions is what a script runs with: the sandbox limits, database
+// access as its owner, and $storage. Every place that runs a script goes
+// through here, so a run can never end up with someone else's databases — or
+// with none. scriptID > 0 binds $storage to that script's keys in the table;
+// scriptID == 0 (unsaved code: the in-editor test, a verify/edit run) gets an
+// in-memory store so the surface still matches a real run without persisting.
+func (s *Server) scriptOptions(userID, scriptID int64, lim jsrun.Limits, event *jsrun.Event) jsrun.Options {
+	var storage jsrun.StorageProvider
+	if scriptID > 0 {
+		storage = scriptStorageProvider{s: s, scriptID: scriptID}
+	} else {
+		storage = newMemoryStorageProvider()
+	}
+	return jsrun.Options{Limits: lim, DB: scriptDBProvider{s: s, userID: userID}, Storage: storage, Event: event}
 }
 
 // renameDatabaseInCode rewrites the db`Old` tag to db`New` in every script

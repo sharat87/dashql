@@ -73,6 +73,12 @@ func scriptSystemPrompt() string {
 	b.WriteString("aggregate in SQL.\n")
 	b.WriteString("- The databases available are listed under # DATABASES below. Scripts never hold credentials: a ")
 	b.WriteString("database is referenced by title only.\n")
+	b.WriteString("- $storage is this script's private key/value store for carrying state across runs (JSON values, ")
+	b.WriteString("per-script, never shared). `await $storage.set({name: value, …})` writes one or more keys in one ")
+	b.WriteString("atomic call — a value may be any JSON (string, number, boolean, object, array, null); a null value ")
+	b.WriteString("clears that key, and a key absent from the object is left untouched. `await $storage.get(name)` reads ")
+	b.WriteString("a key (null when the key is absent or was cleared). Use it for cursors, last-seen ids, or counters — ")
+	b.WriteString("not for data that belongs in a database.\n")
 	b.WriteString("- Credentials must come from the user (ask); never invent API keys or URLs.\n\n")
 
 	b.WriteString("RULES\n")
@@ -374,7 +380,7 @@ func (t *scriptTarget) runApproved(ctx context.Context, call ChatToolCall) strin
 	}
 	lim := jsrun.DefaultLimits
 	lim.Timeout = scriptTestTimeout
-	res := jsrun.RunScript(ctx, t.sc.Code, t.s.scriptOptions(t.userID, lim, &jsrun.Event{Type: "manual"}))
+	res := jsrun.RunScript(ctx, t.sc.Code, t.s.scriptOptions(t.userID, t.sc.ID, lim, &jsrun.Event{Type: "manual"}))
 	t.s.recordScriptRun(run, res)
 
 	var b strings.Builder

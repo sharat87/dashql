@@ -158,7 +158,7 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"starting run"}`, http.StatusInternalServerError)
 		return
 	}
-	opts := s.scriptOptions(sc.UserID, jsrun.DefaultLimits, event)
+	opts := s.scriptOptions(sc.UserID, sc.ID, jsrun.DefaultLimits, event)
 	go s.finishScriptRun(context.Background(), run, sc.Code, opts)
 
 	w.WriteHeader(http.StatusOK)

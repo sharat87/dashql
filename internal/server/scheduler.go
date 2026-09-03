@@ -54,7 +54,7 @@ func (s *Server) fireDueScripts(ctx context.Context) {
 			log.Printf("scheduler: start run for script %d: %v", d.id, err)
 			continue
 		}
-		go s.finishScriptRun(ctx, run, d.code, s.scriptOptions(d.userID, jsrun.DefaultLimits, &jsrun.Event{Type: "schedule"}))
+		go s.finishScriptRun(ctx, run, d.code, s.scriptOptions(d.userID, d.id, jsrun.DefaultLimits, &jsrun.Event{Type: "schedule"}))
 	}
 }
 

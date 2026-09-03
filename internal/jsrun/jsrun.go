@@ -3,8 +3,9 @@
 // goja is a pure-Go ECMAScript interpreter with NO host access of its own: no
 // filesystem, no network, no process, no require/import. The only way a script
 // can touch the outside world is through the handful of globals installed here
-// (console, fetch, sleep, btoa, atob, db) — so the sandbox is exactly that
-// list, and nothing else needs blocking. Everything a script can do is
+// (console, fetch, sleep, btoa, atob, db, $storage) — so the sandbox is
+// exactly that list, and nothing else needs blocking. Everything a script can
+// do is
 // bounded: a wall-clock timeout interrupts the VM, HTTP responses are read up
 // to a size cap, and the captured log is capped so a runaway loop can't fill
 // the DB.
@@ -21,6 +22,12 @@
 // underlying message, so try/catch works. This package knows nothing about
 // Postgres: the provider is an interface, and the server implements it
 // (internal/server/script_db.go).
+//
+// $storage is the script's private key/value store for state that outlives a
+// run ({set({key: value, …}), get(key)}), backed by a StorageProvider supplied
+// by the caller — the server binds it to the script's own rows, an unsaved
+// test run gets an in-memory map. Like db, it is not always usable: a nil
+// provider still installs the object but every call throws "not available".
 //
 // The code runs wrapped in `(async () => { ... })()`, so `await` works at the
 // top level. fetch/sleep block the Go side and hand back already-resolved
@@ -87,12 +94,34 @@ type DBHandle interface {
 	Close()
 }
 
+// StorageProvider backs the $storage global: a per-script key/value store a
+// script uses to carry state across runs. It is supplied by the caller (the
+// server) so this package stays free of any database driver. The store is
+// already scoped to one script by whatever supplied it (the server binds the
+// provider to a script id; a test run hands back an in-memory map), so these
+// calls take no identity. Values are JSON-natural (string, number, boolean,
+// null, object, array), mirroring what dbArg accepts.
+type StorageProvider interface {
+	// Get returns the stored value, or nil when the key is absent. There is
+	// deliberately no distinction between "missing" and "explicitly null":
+	// both come back nil, so Set(name, nil) is how a script clears a key.
+	Get(ctx context.Context, name string) (any, error)
+	// Set writes value under name; a nil value clears the key. When values
+	// is a map, every present key is written (nil values cleared) and absent
+	// keys are left untouched — one atomic write for the whole batch.
+	Set(ctx context.Context, values map[string]any) error
+}
+
 // Options configure one run: the limits it is bounded by, the optional
 // database access granted, and — for Script runs — the event that caused it.
 type Options struct {
 	Limits Limits
 	DB     DBProvider
-	Event  *Event
+	// Storage backs $storage. When nil, calls throw "storage is not available
+	// here" — the provider (if any) decides, per call site, whether storage
+	// exists (real runs bind a database; tests bind an in-memory map).
+	Storage StorageProvider
+	Event   *Event
 }
 
 // Event is the reason a script ran, from the Go side. It is flattened into
@@ -177,7 +206,7 @@ func Run(ctx context.Context, code string, opts Options) Result {
 	// however it ends (return, throw, or timeout).
 	dbs := &dbSession{provider: opts.DB}
 	defer dbs.closeAll()
-	installGlobals(ctx, vm, logBuf, client, lim, dbs, opts.Event)
+	installGlobals(ctx, vm, logBuf, client, lim, dbs, opts.Storage, opts.Event)
 
 	// Interrupt the VM when the deadline passes. stop() makes the watcher
 	// goroutine exit as soon as the run is over.
@@ -301,7 +330,7 @@ func cleanCompileError(err error) string {
 
 // --- host globals ------------------------------------------------------------
 
-func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, client *http.Client, lim Limits, dbs *dbSession, event *Event) {
+func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, client *http.Client, lim Limits, dbs *dbSession, storage StorageProvider, event *Event) {
 	console := vm.NewObject()
 	for _, level := range []string{"log", "info", "debug", "warn", "error"} {
 		level := level
@@ -343,6 +372,8 @@ func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, cl
 	vm.Set("db", func(call goja.FunctionCall) goja.Value {
 		return dbHandleObject(ctx, vm, dbs, call)
 	})
+
+	vm.Set("$storage", storageObject(ctx, vm, storage))
 
 	// __dashql_event carries the event that caused this run (nil when there is
 	// none). It is not part of the script-visible API: the Script trailer reads
@@ -686,4 +717,102 @@ func dbRowsValue(vm *goja.Runtime, cols []string, rows [][]any) goja.Value {
 		out[i] = obj
 	}
 	return vm.ToValue(out)
+}
+
+// StorageUsage is the error a wrong $storage call shape gets.
+const StorageUsage = "$storage has two methods: .set({key: value, …}) to write " +
+	"one or more keys (a null value clears a key), and .get(key) to read one (null when absent)"
+
+// storageObject builds the {set, get} object a script reaches as $storage.
+// It is a plain object (not a callable): set takes exactly one argument, an
+// object of {name: value}; get takes one name.
+func storageObject(ctx context.Context, vm *goja.Runtime, p StorageProvider) goja.Value {
+	obj := vm.NewObject()
+	obj.Set("set", func(call goja.FunctionCall) goja.Value {
+		return resolved(vm, func() (goja.Value, error) {
+			if p == nil {
+				return nil, errors.New("storage is not available here")
+			}
+			values, err := storageSetArgs(vm, call)
+			if err != nil {
+				return nil, err
+			}
+			if err := p.Set(ctx, values); err != nil {
+				return nil, err
+			}
+			return goja.Undefined(), nil
+		})
+	})
+	obj.Set("get", func(call goja.FunctionCall) goja.Value {
+		return resolved(vm, func() (goja.Value, error) {
+			if p == nil {
+				return nil, errors.New("storage is not available here")
+			}
+			name, ok := storageName(call)
+			if !ok {
+				return nil, errors.New("$storage.get(key): key must be a non-empty string")
+			}
+			v, err := p.Get(ctx, name)
+			if err != nil {
+				return nil, err
+			}
+			return vm.ToValue(v), nil
+		})
+	})
+	return obj
+}
+
+// storageSetArgs turns the single object argument of set into a Go map.
+// Exactly one argument, which must be a plain object; an array/function/
+// string is rejected. null/undefined values become Go nil (→ JSON null, the
+// "cleared" state); every other value is exported through goja.
+func storageSetArgs(vm *goja.Runtime, call goja.FunctionCall) (map[string]any, error) {
+	if len(call.Arguments) != 1 {
+		return nil, errors.New("$storage.set({key: value, …}): pass one object of {key: value}")
+	}
+	arg := call.Argument(0)
+	obj, ok := arg.(*goja.Object)
+	if !ok {
+		return nil, errors.New("$storage.set({key: value, …}): argument must be an object of {key: value}")
+	}
+	// An array is an *Object in goja; reject it so the contract stays "a plain
+	// object of key/value pairs". A plain object exports as map[string]any, an
+	// array as []any — that is the discriminator.
+	if _, isArr := arg.Export().([]any); isArr {
+		return nil, errors.New("$storage.set({key: value, …}): argument must be an object of {key: value}, not an array")
+	}
+	values := make(map[string]any, len(obj.Keys()))
+	for _, k := range obj.Keys() {
+		v := obj.Get(k)
+		var out any
+		switch {
+		case v == nil || goja.IsUndefined(v) || goja.IsNull(v):
+			out = nil
+		default:
+			out = v.Export()
+			// A function/symbol can't round-trip to JSON; let the provider's
+			// marshal fail loudly rather than silently storing "<undefined>".
+			if _, isFn := out.(func(goja.FunctionCall) goja.Value); isFn {
+				return nil, fmt.Errorf("$storage.set: value for %q cannot be stored (not JSON)", k)
+			}
+		}
+		values[k] = out
+	}
+	return values, nil
+}
+
+// storageName extracts the single string key for get.
+func storageName(call goja.FunctionCall) (string, bool) {
+	if len(call.Arguments) != 1 {
+		return "", false
+	}
+	a := call.Argument(0)
+	if goja.IsUndefined(a) || goja.IsNull(a) {
+		return "", false
+	}
+	name := strings.TrimSpace(a.String())
+	if name == "" {
+		return "", false
+	}
+	return name, true
 }

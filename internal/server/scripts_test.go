@@ -304,7 +304,7 @@ func TestScriptLifecycle(t *testing.T) {
 	}
 	s.finishScriptRun(context.Background(), run,
 		`function main(event) { return { count: 7, note: "hi", ok: true } }`,
-		s.scriptOptions(alice, jsrun.DefaultLimits, &jsrun.Event{Type: "manual"}))
+		s.scriptOptions(alice, sc.ID, jsrun.DefaultLimits, &jsrun.Event{Type: "manual"}))
 	if err := json.Unmarshal(do(http.MethodGet, path+"/runs", "", alice, 200), &runs); err != nil {
 		t.Fatal(err)
 	}

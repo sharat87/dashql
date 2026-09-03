@@ -472,7 +472,7 @@ func (s *Server) runScriptNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Detached from the request: the run outlives the HTTP call.
-	go s.finishScriptRun(context.Background(), run, sc.Code, s.scriptOptions(currentUser(r).ID, jsrun.DefaultLimits, &jsrun.Event{Type: "manual"}))
+	go s.finishScriptRun(context.Background(), run, sc.Code, s.scriptOptions(currentUser(r).ID, sc.ID, jsrun.DefaultLimits, &jsrun.Event{Type: "manual"}))
 	writeJSON(w, http.StatusOK, map[string]any{"run": run})
 }
 
@@ -533,7 +533,7 @@ func (s *Server) testScript(w http.ResponseWriter, r *http.Request) {
 	}
 	lim := jsrun.DefaultLimits
 	lim.Timeout = scriptTestTimeout
-	res := jsrun.RunScript(r.Context(), in.Code, s.scriptOptions(currentUser(r).ID, lim, &jsrun.Event{Type: "manual"}))
+	res := jsrun.RunScript(r.Context(), in.Code, s.scriptOptions(currentUser(r).ID, 0, lim, &jsrun.Event{Type: "manual"}))
 	out := map[string]any{
 		"log":        res.Log,
 		"durationMs": res.Duration.Milliseconds(),
