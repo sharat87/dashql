@@ -42,12 +42,14 @@ func TestDashboardPreviewRunsCurrentSQL(t *testing.T) {
 	}
 
 	var out struct {
-		Columns []string `json:"columns"`
-		Types   []string `json:"types"`
-		Rows    [][]any  `json:"rows"`
-		Offset  int      `json:"offset"`
-		Limit   int      `json:"limit"`
-		HasMore bool     `json:"hasMore"`
+		Columns    []string `json:"columns"`
+		Types      []string `json:"types"`
+		Rows       [][]any  `json:"rows"`
+		Offset     int      `json:"offset"`
+		Limit      int      `json:"limit"`
+		HasMore    bool     `json:"hasMore"`
+		Total      int      `json:"total"`
+		TotalExact bool     `json:"totalExact"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode response: %v", err)
@@ -62,6 +64,9 @@ func TestDashboardPreviewRunsCurrentSQL(t *testing.T) {
 	got := []string{out.Rows[0][0].(string), out.Rows[1][0].(string)}
 	if got[0] != "ERROR" || got[1] != "ERROR" {
 		t.Fatalf("level column = %v, want [ERROR ERROR]", got)
+	}
+	if !out.TotalExact || out.Total != 2 {
+		t.Fatalf("total = %d (exact=%v), want 2 (exact=true)", out.Total, out.TotalExact)
 	}
 }
 

@@ -403,3 +403,21 @@ func wrapForPage(sql string, nargs int, sort *sortSpec, limit, offset int) (stri
 	sb.WriteString(strconv.Itoa(nargs + 2))
 	return sb.String(), []any{limit + 1, offset}
 }
+
+// wrapForCount wraps a bound dashboard SELECT (the same inner derived table
+// wrapForPage uses) as a bounded COUNT(*): it counts at most cap+1 rows and
+// then stops, returning the SQL and the one extra arg to append. The caller
+// reads the count and, when it comes back as cap+1, treats the total as "at
+// least cap" ("500+") rather than spending a full COUNT(*) over the whole
+// result set. No ORDER BY is applied — the count is order-independent — and
+// the inner SQL keeps the same named bind args, so the extra LIMIT is bound
+// as the next positional arg after `nargs`.
+func wrapForCount(sql string, nargs, cap int) (string, []any) {
+	var sb strings.Builder
+	sb.WriteString("SELECT COUNT(*) FROM (SELECT 1 FROM (\n")
+	sb.WriteString(sql)
+	sb.WriteString("\n) AS q LIMIT $")
+	sb.WriteString(strconv.Itoa(nargs + 1))
+	sb.WriteString(") AS c")
+	return sb.String(), []any{cap + 1}
+}

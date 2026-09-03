@@ -143,6 +143,11 @@ export interface RunResult {
 	offset: number
 	limit: number
 	hasMore: boolean
+	// total is the (bounded) row count of the result set; totalExact is false
+	// when total was clipped — i.e. there are more than `total` rows, so the
+	// client renders it as "total+".
+	total: number
+	totalExact: boolean
 }
 
 // SortSpec requests server-side ordering of a dashboard run by a result

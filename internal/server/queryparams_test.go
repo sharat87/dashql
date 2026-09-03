@@ -196,6 +196,44 @@ func TestWrapForPage(t *testing.T) {
 	}
 }
 
+func TestWrapForCount(t *testing.T) {
+	cases := []struct {
+		name  string
+		sql   string
+		nargs int
+		cap   int
+		want  string
+		wantX []any
+	}{
+		{
+			name:  "nargs zero",
+			sql:   "SELECT * FROM errors",
+			cap:   500,
+			want:  "SELECT COUNT(*) FROM (SELECT 1 FROM (\nSELECT * FROM errors\n) AS q LIMIT $1) AS c",
+			wantX: []any{501},
+		},
+		{
+			name:  "nargs three",
+			sql:   "SELECT * FROM errors WHERE level = $level",
+			nargs: 3,
+			cap:   500,
+			want:  "SELECT COUNT(*) FROM (SELECT 1 FROM (\nSELECT * FROM errors WHERE level = $level\n) AS q LIMIT $4) AS c",
+			wantX: []any{501},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sql, extra := wrapForCount(c.sql, c.nargs, c.cap)
+			if sql != c.want {
+				t.Errorf("sql = %q, want %q", sql, c.want)
+			}
+			if !reflect.DeepEqual(extra, c.wantX) {
+				t.Errorf("extra = %#v, want %#v", extra, c.wantX)
+			}
+		})
+	}
+}
+
 func TestRunRequestValidate(t *testing.T) {
 	good := &runRequest{Sort: &sortSpec{Col: 3, Dir: "desc"}}
 	if err := good.validate(100); err != nil {

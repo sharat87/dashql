@@ -575,10 +575,28 @@ function TableWidgetBody({
 						</tr>
 					))}
 				</tbody>
+				<tfoot>
+					<tr>
+						<td colspan={result.columns.length} class="text-body-secondary">
+							{rowCountText(result)}
+						</td>
+					</tr>
+				</tfoot>
 			</table>
 			<Pager result={result} running={running} onPage={onPage} />
 		</div>
 	)
+}
+
+// rowCountText renders the footer underneath a SQL table: the range of rows on
+// this page out of the (possibly clipped) total — "Showing 1–50 of 50" when
+// everything fits, "Showing 1–100 of 900+" when the total exceeds what the
+// server counts exactly.
+function rowCountText(result: RunResult): string {
+	const first = result.offset + 1
+	const last = result.offset + result.rows.length
+	const total = result.totalExact ? String(result.total) : `${result.total}+`
+	return `Showing ${first}–${last} of ${total}`
 }
 
 // DataWidget renders a {type:"data"} widget — rows the dashboard code

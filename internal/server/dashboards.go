@@ -420,6 +420,13 @@ const (
 // database load, the fix is a statement_timeout, not a bigger row count here.
 const maxDashboardRows = 100
 
+// maxExactCount is the largest total a dashboard run reports exactly — beyond
+// it the client shows "N+" ("Showing 50 of 500+"). The count query stops after
+// maxExactCount+1 rows (see wrapForCount), so keeping the exact total is cheap
+// up to this many rows and capped past it, instead of a full COUNT(*) over a
+// potentially huge result set.
+const maxExactCount = 500
+
 // columnTypeInfers a coarse display category for a result column from its
 // Postgres type OID. It ignores precision/size and buckets types by how the
 // client should render them:
@@ -473,7 +480,8 @@ func columnType(oid uint32) string {
 //
 //	{ "columns": [...], "types": [...], "rows": [...],
 //	  "offset": <effective offset>, "limit": <effective limit>,
-//	  "hasMore": true|false }
+//	  "hasMore": true|false, "total": <bounded count>,
+//	  "totalExact": true|false }
 //
 // inferParamsForDB infers the param types for `sql` against the configured
 // database `dbID` by preparing it (Parse + Describe) and reading the parameter
@@ -624,9 +632,8 @@ func runPagedQuery(
 		offset = *req.Offset
 	}
 
-	sql, args := buildBoundSQL(sqlTpl, binds, orderOf(paramSpec))
-	sql, extra := wrapForPage(sql, len(args), req.Sort, limit, offset)
-	args = append(args, extra...)
+	innerSQL, args := buildBoundSQL(sqlTpl, binds, orderOf(paramSpec))
+	nargs := len(args)
 
 	bg, err := conn.BeginTx(ctx, pgx.TxOptions{
 		AccessMode: pgx.ReadOnly,
@@ -635,13 +642,27 @@ func runPagedQuery(
 	if err != nil {
 		return nil, err
 	}
-	rows, err := bg.Query(ctx, sql, args...)
+	defer bg.Rollback(ctx) // no-op after a successful Commit; safety net otherwise
+
+	// Bounded total: count the result rows up to maxExactCount+1, so the
+	// client can show "Showing 50 of 900+" without a full COUNT(*). It runs in
+	// the same repeatable-read transaction as the page query, so the two can
+	// never disagree.
+	total, totalExact, err := queryTotal(ctx, bg, innerSQL, args, nargs)
 	if err != nil {
-		_ = bg.Rollback(ctx)
+		return nil, err
+	}
+
+	pageSQL, extra := wrapForPage(innerSQL, nargs, req.Sort, limit, offset)
+	pageArgs := make([]any, 0, nargs+len(extra))
+	pageArgs = append(pageArgs, args...)
+	pageArgs = append(pageArgs, extra...)
+
+	rows, err := bg.Query(ctx, pageSQL, pageArgs...)
+	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	defer bg.Rollback(ctx) // no-op after a successful Commit; safety net otherwise
 
 	cols := rows.FieldDescriptions()
 	columnNames := make([]string, len(cols))
@@ -680,11 +701,40 @@ func runPagedQuery(
 	}
 
 	return map[string]any{
-		"columns": columnNames,
-		"types":   columnTypes,
-		"rows":    out,
-		"offset":  offset,
-		"limit":   limit,
-		"hasMore": hasMore,
+		"columns":    columnNames,
+		"types":      columnTypes,
+		"rows":       out,
+		"offset":     offset,
+		"limit":      limit,
+		"hasMore":    hasMore,
+		"total":      total,
+		"totalExact": totalExact,
 	}, nil
+}
+
+// queryTotal returns the (bounded) row count of the bound SQL as it would run
+// for paging — the same inner derived table, counted up to maxExactCount+1
+// rows then stopped. `exact` is true when the count was not clipped, i.e. the
+// result set genuinely has `n` (≤ maxExactCount) rows; when it clips, `n` is
+// maxExactCount and the client renders it as "maxExactCount+".
+func queryTotal(
+	ctx context.Context,
+	bg pgx.Tx,
+	innerSQL string,
+	args []any,
+	nargs int,
+) (n int, exact bool, err error) {
+	countSQL, extra := wrapForCount(innerSQL, nargs, maxExactCount)
+	countArgs := make([]any, 0, nargs+len(extra))
+	countArgs = append(countArgs, args...)
+	countArgs = append(countArgs, extra...)
+
+	var count int64
+	if err := bg.QueryRow(ctx, countSQL, countArgs...).Scan(&count); err != nil {
+		return 0, false, err
+	}
+	if count > maxExactCount {
+		return maxExactCount, false, nil
+	}
+	return int(count), true, nil
 }
