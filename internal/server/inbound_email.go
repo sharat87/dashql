@@ -85,10 +85,11 @@ type receivedAttachment struct {
 // deliberate:
 //  1. Verify the Svix signature against the raw body — anything unsigned or
 //     wrong is refused. Until this passes, nothing is trusted.
-//  2. Drop silently on duplicate email_id (at-least-once delivery) or any
-//     event type other than email.received.
+//  2. Drop on any event type other than email.received.
 //  3. Resolve the recipient local-part to a script; no match is a quiet 204.
-//  4. Fetch the body, then start the run on the same path the scheduler uses.
+//  4. Fetch the body, then claim the email_id for dedupe, then start the run.
+//     The claim comes only after a successful fetch, so a failed fetch is a
+//     500 with the email left unclaimed — Resend's retry can fetch it again.
 func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Content-Type", "application/json")
@@ -122,13 +123,6 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Dedupe: any repeat of this email_id is a retry we must not re-run.
-	if !s.claimInboundEmail(r.Context(), ev.Data.EmailID) {
-		w.Header().Set("Content-Type", "application/json")
-		writeJSON(w, http.StatusNoContent, map[string]any{"duplicate": true, "handled": false})
-		return
-	}
-
 	sc, ok := s.resolveEmailScript(r.Context(), ev.Data.To)
 	if !ok {
 		// No script owns this address (unknown token, disabled, another
@@ -145,9 +139,23 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 	// fetch and the run.
 	body, err := s.fetchReceivedEmail(r.Context(), ev.Data.EmailID)
 	if err != nil {
+		// This is our own outbound failure (misconfigured RESEND_API_KEY, a
+		// transient Resend outage, …), not a client error — surface it as a
+		// 500 so Resend retries the delivery instead of treating it as
+		// handled or as the requester's fault.
 		log.Printf("inbound email %s: fetching body: %v", ev.Data.EmailID, err)
 		w.Header().Set("Content-Type", "application/json")
-		http.Error(w, `{"error":"fetching email body"}`, http.StatusBadGateway)
+		http.Error(w, `{"error":"fetching email body"}`, http.StatusInternalServerError)
+		return
+	}
+
+	// Dedupe: any repeat of this email_id is a retry we must not re-run. This
+	// is claimed only after the body fetch succeeds, so a failed fetch (e.g. a
+	// wrong key) returns 500 unclaimed and Resend's retry can fetch it again
+	// rather than hitting a 204 duplicate forever.
+	if !s.claimInboundEmail(r.Context(), ev.Data.EmailID) {
+		w.Header().Set("Content-Type", "application/json")
+		writeJSON(w, http.StatusNoContent, map[string]any{"duplicate": true, "handled": false})
 		return
 	}
 
