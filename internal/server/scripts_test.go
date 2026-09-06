@@ -346,3 +346,75 @@ func TestScriptLifecycle(t *testing.T) {
 		t.Fatalf("runs should cascade on delete, %d left", n)
 	}
 }
+
+// TestRepairScriptRuns: a run row left 'running' by a process that died
+// mid-run is closed out at boot, and a finished run is untouched.
+func TestRepairScriptRuns(t *testing.T) {
+	dbURL := os.Getenv("DB_URL")
+	if dbURL == "" {
+		t.Skip("DB_URL not set; skipping DB-backed test")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if err := migrations.Run(pool); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	var uid int64
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
+		fmt.Sprintf("rep-%d@dashql.local", time.Now().UnixNano()),
+	).Scan(&uid); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, uid) })
+
+	var scriptID int64
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO scripts (title, code, user_id) VALUES ('Orphan', '1', $1) RETURNING id`, uid,
+	).Scan(&scriptID); err != nil {
+		t.Fatalf("create script: %v", err)
+	}
+
+	s := New(pool)
+	// One run the process never finalized, one that ended normally.
+	stuck, err := s.startScriptRun(ctx, scriptID, "schedule")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := s.startScriptRun(ctx, scriptID, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.recordScriptRun(done, jsrun.Result{Log: "kept"})
+
+	if err := s.RepairScriptRuns(ctx); err != nil {
+		t.Fatal(err)
+	}
+	read := func(id int64) ScriptRun {
+		t.Helper()
+		run, err := scanScriptRun(pool.QueryRow(ctx,
+			`SELECT `+scriptRunColumns+` FROM script_runs WHERE id = $1`, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *run
+	}
+	if r := read(stuck.ID); r.Status != "error" || r.FinishedAt == nil || !strings.Contains(r.Error, "restarted") {
+		t.Fatalf("the orphaned run should be closed out: %+v", r)
+	}
+	if r := read(done.ID); r.Status != "ok" || r.Log != "kept" {
+		t.Fatalf("a finished run must be untouched: %+v", r)
+	}
+	// Idempotent: nothing is left unfinished, so a second boot changes nothing.
+	before := read(stuck.ID)
+	if err := s.RepairScriptRuns(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after := read(stuck.ID); !after.FinishedAt.Equal(*before.FinishedAt) {
+		t.Fatalf("repair must not re-touch an already closed run: %v -> %v", before.FinishedAt, after.FinishedAt)
+	}
+}

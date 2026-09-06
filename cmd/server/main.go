@@ -77,6 +77,9 @@ func main() {
 	if err := srv.RepairThreads(context.Background()); err != nil {
 		log.Fatalf("repairing interrupted agent threads: %v", err)
 	}
+	if err := srv.RepairScriptRuns(context.Background()); err != nil {
+		log.Fatalf("repairing interrupted script runs: %v", err)
+	}
 
 	// Fire scheduled scripts for as long as the process lives.
 	go srv.RunScheduler(context.Background())

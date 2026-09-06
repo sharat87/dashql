@@ -167,3 +167,25 @@ func (s *Server) recordScriptRun(run *ScriptRun, res jsrun.Result) {
 		log.Printf("script run %d: prune old runs: %v", run.ID, err)
 	}
 }
+
+// RepairScriptRuns closes out every run a previous process left in flight: a
+// restart (or a kill -9) between the 'running' insert and the outcome UPDATE
+// leaves a row that nothing else will ever finalize, and the UI shows it as
+// running forever. One process owns every run it starts, so at boot an
+// unfinished row is by definition orphaned. Called once at boot, before the
+// scheduler starts — after it, a fresh tick's own rows would be caught.
+func (s *Server) RepairScriptRuns(ctx context.Context) error {
+	tag, err := s.db.Exec(ctx, `
+		UPDATE script_runs
+		SET status = 'error', finished_at = NOW(),
+		    error = 'interrupted: the server restarted before this finished'
+		WHERE finished_at IS NULL
+	`)
+	if err != nil {
+		return err
+	}
+	if n := tag.RowsAffected(); n > 0 {
+		log.Printf("scheduler: closed out %d script run(s) interrupted by a restart", n)
+	}
+	return nil
+}
