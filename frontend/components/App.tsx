@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks"
 import type { User } from "../types"
 import { AccountPage } from "./AccountPage"
+import { AgentPage } from "./AgentPage"
 import { ApiDetail } from "./ApiDetail"
 import { ApiForm } from "./ApiForm"
 import { ApisPage } from "./ApisPage"
@@ -369,6 +370,17 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 		return <AccountPage user={user} />
 	}
 
+	// The global agent: a thread list beside a chat. One constant key across
+	// /agent and /agent/{id} — the page keeps its state (an in-flight turn,
+	// the thread list) when a new thread lands on its own URL.
+	if (path === "/agent") {
+		return <AgentPage key="agent" />
+	}
+	let m = path.match(/^\/agent\/(\d+)$/)
+	if (m) {
+		return <AgentPage key="agent" threadId={Number(m[1])} />
+	}
+
 	// `/` and `/databases` both land on the Databases page (the workspace's
 	// primary index). `/databases` is what the sidebar links to; `/` is the
 	// post-login landing.
@@ -382,7 +394,7 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 	if (path === "/databases/new") {
 		return <DatabaseForm key="/databases/new" mode="create" />
 	}
-	let m = path.match(/^\/databases\/([^/]+)\/edit$/)
+	m = path.match(/^\/databases\/([^/]+)\/edit$/)
 	if (m) {
 		return <DatabaseForm key={path} mode="edit" editId={m[1]} />
 	}

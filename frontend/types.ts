@@ -233,3 +233,36 @@ export interface AgentApproval {
 	approved: boolean
 	reason?: string
 }
+
+// A thread of the global agent (the Agents page): one conversation across
+// the whole workspace. Titled from its first message; ordered by activity.
+export interface AgentThread {
+	id: number
+	title: string
+	createdAt: string
+	updatedAt: string
+}
+
+// One line of the POST /api/agent/threads/chat stream (newline-delimited
+// JSON, mirrors threadChat in internal/server/threads.go). `thread` always
+// comes first; `thinking`/`tool` report progress as the turn runs; `done` or
+// `error` ends it, carrying the transcript as saved and a label per tool
+// call (by tool_call id) for rendering.
+export type ThreadEvent =
+	| { type: "thread"; thread: AgentThread }
+	| { type: "thinking"; text: string }
+	| { type: "tool"; text: string }
+	| {
+			type: "done"
+			messages: ChatMessage[]
+			stopped: boolean
+			awaitingApproval: boolean
+			pendingQueries?: AgentPendingQuery[]
+			labels: Record<string, string>
+	  }
+	| {
+			type: "error"
+			error: string
+			messages?: ChatMessage[]
+			labels?: Record<string, string>
+	  }

@@ -19,6 +19,18 @@ interface AgentChatProps {
 	// agents describe themselves differently.
 	intro: string
 	placeholder: string
+	// What the in-flight turn is doing, step by step (the global agent streams
+	// these); shown in place of the plain "Thinking…" while sending. The last
+	// step is the current one.
+	progress?: ProgressStep[]
+	// A label per tool call (by tool_call id) from the server, preferred over
+	// the client's name-based guess when present.
+	labels?: Record<string, string>
+}
+
+export interface ProgressStep {
+	kind: "thinking" | "tool"
+	text: string
 }
 
 // Presentational chat UI for the Agent tab of the dashboard form: the message
@@ -36,6 +48,8 @@ export function AgentChat({
 	onDenyAll,
 	intro,
 	placeholder,
+	progress,
+	labels,
 }: AgentChatProps) {
 	const textareaRef = useRef<HTMLTextAreaElement>(null)
 	const threadRef = useRef<HTMLDivElement>(null)
@@ -51,7 +65,7 @@ export function AgentChat({
 	useEffect(() => {
 		const el = threadRef.current
 		if (el) el.scrollTop = el.scrollHeight
-	}, [messages, sending, pendingApproval])
+	}, [messages, sending, pendingApproval, progress])
 
 	function submit() {
 		const ta = textareaRef.current
@@ -78,16 +92,18 @@ export function AgentChat({
 				{messages.length === 0 && !sending ? (
 					<p class="text-body-secondary small mb-0">{intro}</p>
 				) : (
-					messages.map((m, i) => <MessageBubble key={i} msg={m} />)
+					messages.map((m, i) => (
+						<MessageBubble key={i} msg={m} labels={labels} />
+					))
 				)}
 				{sending && !pendingApproval && (
-					<div class="d-flex align-items-center gap-2 text-body-secondary small">
-						<span
-							class="spinner-border spinner-border-sm text-primary"
-							role="status"
-						/>
-						Thinking…
-					</div>
+					<Progress
+						steps={
+							progress && progress.length > 0
+								? progress
+								: [{ kind: "thinking", text: "" }]
+						}
+					/>
 				)}
 				{pendingApproval && (
 					// Key the list by which queries are pending so a NEW approval
@@ -136,6 +152,33 @@ export function AgentChat({
 					<i class="bi bi-send" />
 				</button>
 			</div>
+		</div>
+	)
+}
+
+// The in-flight turn: every step so far, the current one with a spinner and
+// the finished ones ticked, so a long multi-step turn reads as progress
+// rather than a stalled spinner.
+function Progress({ steps }: { steps: ProgressStep[] }) {
+	return (
+		<div class="vstack gap-1 text-body-secondary small">
+			{steps.map((step, i) => {
+				const current = i === steps.length - 1
+				const text = step.kind === "thinking" ? "Thinking…" : step.text
+				return (
+					<div key={i} class="d-flex align-items-center gap-2">
+						{current ? (
+							<span
+								class="spinner-border spinner-border-sm text-primary"
+								role="status"
+							/>
+						) : (
+							<i class="bi bi-check-lg text-success-emphasis" />
+						)}
+						<span class={current ? "" : "text-body-tertiary"}>{text}</span>
+					</div>
+				)
+			})}
 		</div>
 	)
 }
@@ -302,10 +345,10 @@ function ApprovalList({
 									/>
 									<span class="small text-body-secondary">
 										{queries.length > 1
-											? `${q.sql !== undefined ? "SQL" : "Run"} ${queries.indexOf(q) + 1}`
+											? `${q.sql !== undefined ? "SQL" : "Action"} ${queries.indexOf(q) + 1}`
 											: q.sql !== undefined
 												? "SQL"
-												: "Run"}
+												: "Action"}
 									</span>
 									{q.database && (
 										<span class="small text-body-tertiary">
@@ -398,7 +441,13 @@ function ApprovalList({
 	)
 }
 
-function MessageBubble({ msg }: { msg: ChatMessage }) {
+function MessageBubble({
+	msg,
+	labels,
+}: {
+	msg: ChatMessage
+	labels?: Record<string, string>
+}) {
 	// Tool-role results are not rendered as bubbles — the assistant's activity
 	// line already acknowledges the edit (and execute_sql results surface via
 	// the approval/result flow).
@@ -417,24 +466,29 @@ function MessageBubble({ msg }: { msg: ChatMessage }) {
 		)
 	}
 
-	// assistant
+	// assistant: its prose, then one activity line per tool call. A message
+	// that only carries tool calls still shows its activity — otherwise a
+	// multi-step turn reads as if nothing happened between two replies.
 	const toolCalls = msg.tool_calls ?? []
+	if (!msg.content && toolCalls.length === 0) return null
 	return (
 		<div class="d-flex flex-column gap-1">
-			{msg.content && (
-				<div
-					class="bg-body-tertiary rounded px-3 py-2 text-break"
-					style={{ maxWidth: "85%" }}
-				>
-					<Markdown text={msg.content} />
-					{toolCalls.map((tc, i) => (
-						<div key={i} class="small text-body-secondary">
-							<i class="bi bi-wrench-adjustable" />
-							{toolActivityLabel(tc.function.name, tc.function.arguments)}
-						</div>
-					))}
-				</div>
-			)}
+			<div
+				class="bg-body-tertiary rounded px-3 py-2 text-break"
+				style={{ maxWidth: "85%" }}
+			>
+				{msg.content && <Markdown text={msg.content} />}
+				{toolCalls.map((tc, i) => (
+					<div
+						key={i}
+						class="small text-body-secondary d-flex align-items-center gap-1"
+					>
+						<i class="bi bi-wrench-adjustable" />
+						{labels?.[tc.id] ??
+							toolActivityLabel(tc.function.name, tc.function.arguments)}
+					</div>
+				))}
+			</div>
 		</div>
 	)
 }

@@ -296,30 +296,61 @@ func (s *Server) createScript(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	next, err := computeNextRunAt(&sc, time.Now())
+	saved, err := s.insertScriptRow(r.Context(), currentUser(r).ID, &sc)
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
-		return
-	}
-	emailToken, err := newEmailToken()
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	saved, err := scanScript(s.db.QueryRow(r.Context(), `
-		INSERT INTO scripts (title, description, code, schedule, enabled, next_run_at, email_token, user_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING `+scriptColumns,
-		sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Enabled, next, emailToken, currentUser(r).ID))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := syncScriptDatabases(r.Context(), s.db, currentUser(r).ID, saved.ID, saved.Code); err != nil {
 		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"script": saved, "created": true})
+}
+
+// insertScriptRow creates a script for userID from sc (already validated or
+// agent-built), minting its inbound email token, computing next_run_at and
+// syncing script_databases from the code. It returns the stored row.
+func (s *Server) insertScriptRow(ctx context.Context, userID int64, sc *Script) (*Script, error) {
+	next, err := computeNextRunAt(sc, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	emailToken, err := newEmailToken()
+	if err != nil {
+		return nil, err
+	}
+	saved, err := scanScript(s.db.QueryRow(ctx, `
+		INSERT INTO scripts (title, description, code, schedule, enabled, next_run_at, email_token, user_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		RETURNING `+scriptColumns,
+		sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Enabled, next, emailToken, userID))
+	if err != nil {
+		return nil, err
+	}
+	if err := syncScriptDatabases(ctx, s.db, userID, saved.ID, saved.Code); err != nil {
+		return nil, err
+	}
+	return saved, nil
+}
+
+// updateScriptRow writes every editable field of sc (by sc.ID, scoped to
+// userID), recomputes next_run_at and syncs script_databases. It returns the
+// stored row; a row of another user's is errNotFound.
+func (s *Server) updateScriptRow(ctx context.Context, userID int64, sc *Script) (*Script, error) {
+	next, err := computeNextRunAt(sc, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	saved, err := scanScript(s.db.QueryRow(ctx, `
+		UPDATE scripts
+		SET title = $1, description = $2, code = $3, schedule = $4, enabled = $5, next_run_at = $6
+		WHERE id = $7 AND user_id = $8
+		RETURNING `+scriptColumns,
+		sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Enabled, next, sc.ID, userID))
+	if err != nil {
+		return nil, err
+	}
+	if err := syncScriptDatabases(ctx, s.db, userID, saved.ID, saved.Code); err != nil {
+		return nil, err
+	}
+	return saved, nil
 }
 
 // getScript handles GET /api/scripts/{id}.
@@ -382,23 +413,10 @@ func (s *Server) updateScript(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, jsonError(err), http.StatusBadRequest)
 		return
 	}
-	next, err := computeNextRunAt(&in, time.Now())
-	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
-		return
-	}
-	saved, err := scanScript(s.db.QueryRow(r.Context(), `
-		UPDATE scripts
-		SET title = $1, description = $2, code = $3, schedule = $4, enabled = $5, next_run_at = $6
-		WHERE id = $7 AND user_id = $8
-		RETURNING `+scriptColumns,
-		in.Title, in.Description, in.Code, in.Schedule, in.Enabled, next, id, uid))
+	in.ID = id
+	saved, err := s.updateScriptRow(r.Context(), uid, &in)
 	if err != nil {
 		handleQueryErr(w, err)
-		return
-	}
-	if err := syncScriptDatabases(r.Context(), s.db, uid, saved.ID, saved.Code); err != nil {
-		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"script": saved})

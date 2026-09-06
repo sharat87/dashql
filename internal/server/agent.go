@@ -857,8 +857,8 @@ func (t *dashboardTarget) tools() []chatTool    { return agentTools() }
 func (t *dashboardTarget) ephemeral(ctx context.Context) string {
 	return t.s.ephemeralContext(ctx, t.userID, t.dash)
 }
-func (t *dashboardTarget) approvalTool() string { return toolExecuteSQL }
-func (t *dashboardTarget) batchTool() string    { return "replace_in_code" }
+func (t *dashboardTarget) needsApproval(tool string) bool { return tool == toolExecuteSQL }
+func (t *dashboardTarget) batchTool() string              { return "replace_in_code" }
 func (t *dashboardTarget) executeBatch(ctx context.Context, calls []ChatToolCall) ([]string, bool) {
 	return t.s.executeReplaceBatch(ctx, t.userID, t.dash, calls)
 }
@@ -892,14 +892,14 @@ func (t *dashboardTarget) describePending(call ChatToolCall) agentPendingQuery {
 // resolveApprovals is the dashboard-flavoured resolveApprovalsFor (see
 // agent_loop.go): the user's verdicts on pending execute_sql calls.
 func (s *Server) resolveApprovals(ctx context.Context, userID int64, dash *Dashboard, transcript *[]ChatMessage, approvals []agentApproval) (stillPending bool, err error) {
-	return resolveApprovalsFor(ctx, &dashboardTarget{s: s, userID: userID, dash: dash}, transcript, approvals)
+	return resolveApprovalsFor(ctx, &dashboardTarget{s: s, userID: userID, dash: dash}, transcript, approvals, nil)
 }
 
 // pendingSQLQueries returns every currently-unanswered execute_sql as an
 // agentPendingQuery, in transcript order, or nil if none is pending.
 func pendingSQLQueries(messages []ChatMessage) []agentPendingQuery {
 	var out []agentPendingQuery
-	for _, c := range pendingCalls(messages, toolExecuteSQL) {
+	for _, c := range pendingCalls(messages, func(tool string) bool { return tool == toolExecuteSQL }) {
 		out = append(out, agentPendingQuery{ToolCallID: c.ID, SQL: toolArgString(c, "sql")})
 	}
 	return out
@@ -953,12 +953,22 @@ func (s *Server) getDashboardChat(w http.ResponseWriter, r *http.Request) {
 // getChat reads the transcript owned by ownerCol = ownerID (one llm_messages
 // row per message, ordered by seq). The caller has verified ownership.
 func (s *Server) getChat(w http.ResponseWriter, r *http.Request, ownerCol string, ownerID int64) {
-	rows, err := s.db.Query(r.Context(), `
-		SELECT role, content, tool_calls, tool_call_id, name
-		FROM llm_messages WHERE `+ownerCol+` = $1 ORDER BY seq`, ownerID)
+	messages, err := s.loadChat(r.Context(), ownerCol, ownerID)
 	if err != nil {
 		handleQueryErr(w, err)
 		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"messages": messages})
+}
+
+// loadChat reads the transcript owned by ownerCol = ownerID, in order. A
+// transcript that doesn't exist is empty, not an error.
+func (s *Server) loadChat(ctx context.Context, ownerCol string, ownerID int64) ([]ChatMessage, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT role, content, tool_calls, tool_call_id, name
+		FROM llm_messages WHERE `+ownerCol+` = $1 ORDER BY seq`, ownerID)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -971,13 +981,11 @@ func (s *Server) getChat(w http.ResponseWriter, r *http.Request, ownerCol string
 		var toolCalls json.RawMessage
 		var toolCallID, name *string
 		if err := rows.Scan(&m.Role, &m.Content, &toolCalls, &toolCallID, &name); err != nil {
-			handleQueryErr(w, err)
-			return
+			return nil, err
 		}
 		if toolCalls != nil {
 			if err := json.Unmarshal(toolCalls, &m.ToolCalls); err != nil {
-				handleQueryErr(w, err)
-				return
+				return nil, err
 			}
 		}
 		if toolCallID != nil {
@@ -988,11 +996,7 @@ func (s *Server) getChat(w http.ResponseWriter, r *http.Request, ownerCol string
 		}
 		messages = append(messages, m)
 	}
-	if err := rows.Err(); err != nil {
-		handleQueryErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"messages": messages})
+	return messages, rows.Err()
 }
 
 // putDashboardChat handles PUT /api/dashboards/{id}/chat — validates and stores
@@ -1033,25 +1037,32 @@ func (s *Server) putDashboardChat(w http.ResponseWriter, r *http.Request) {
 // DELETE + INSERT in one transaction with seq equal to the array index. The
 // caller has validated the messages and verified ownership.
 func (s *Server) putChat(w http.ResponseWriter, r *http.Request, ownerCol string, ownerID int64, messages []ChatMessage) {
-	tx, err := s.db.Begin(r.Context())
-	if err != nil {
+	if err := s.saveChat(r.Context(), ownerCol, ownerID, messages); err != nil {
 		writeErr(w, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
 
-	if _, err := tx.Exec(r.Context(),
+// saveChat atomically replaces the transcript owned by ownerCol = ownerID:
+// DELETE + INSERT in one transaction with seq equal to the array index.
+func (s *Server) saveChat(ctx context.Context, ownerCol string, ownerID int64, messages []ChatMessage) error {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx,
 		`DELETE FROM llm_messages WHERE `+ownerCol+` = $1`, ownerID); err != nil {
-		writeErr(w, err)
-		return
+		return err
 	}
 	for i, m := range messages {
 		var toolCalls json.RawMessage
 		if m.ToolCalls != nil {
 			toolCalls, err = json.Marshal(m.ToolCalls)
 			if err != nil {
-				writeErr(w, err)
-				return
+				return err
 			}
 		}
 		var toolCallID, name *string
@@ -1061,17 +1072,12 @@ func (s *Server) putChat(w http.ResponseWriter, r *http.Request, ownerCol string
 		if m.Name != "" {
 			name = &m.Name
 		}
-		if _, err := tx.Exec(r.Context(), `
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO llm_messages (`+ownerCol+`, seq, role, content, tool_calls, tool_call_id, name)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 			ownerID, i, m.Role, m.Content, toolCalls, toolCallID, name); err != nil {
-			writeErr(w, err)
-			return
+			return err
 		}
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return tx.Commit(ctx)
 }

@@ -396,6 +396,17 @@ a, button, .btn, [role="button"], label, summary
 		display: none !important
 	.d-lg-block
 		display: block !important
+	.d-lg-flex
+		display: flex !important
+
+// The Agents page's thread list: a fixed column beside the chat on desktop;
+// on a phone a full-width panel the user toggles in place of the chat.
+.thread-list
+	width: 100%
+@media (min-width: 992px)
+	.thread-list
+		display: flex !important
+		width: 16rem
 
 /* ===========================================================================
 	Buttons

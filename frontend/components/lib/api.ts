@@ -10,6 +10,7 @@
 
 import type {
 	AgentApproval,
+	AgentThread,
 	AgentPendingQuery,
 	Api,
 	ChatMessage,
@@ -22,6 +23,7 @@ import type {
 	Script,
 	ScriptRun,
 	SortSpec,
+	ThreadEvent,
 	User,
 	Widget,
 } from "../../types"
@@ -734,4 +736,76 @@ export function testScript(code: string): Promise<TestRunResult> {
 		method: "POST",
 		body: { code },
 	})
+}
+
+// --- the global agent's threads --------------------------------------------
+
+export async function listThreads(): Promise<AgentThread[]> {
+	const data = await request<{ threads: AgentThread[] }>("/api/agent/threads")
+	return data.threads
+}
+
+export interface ThreadDetail {
+	thread: AgentThread
+	messages: ChatMessage[]
+	// Consent-gated calls still awaiting the user's verdict (a paused turn).
+	pendingQueries: AgentPendingQuery[] | null
+	// A human label per tool call, by tool_call id.
+	labels: Record<string, string>
+}
+
+export function getThread(id: number | string): Promise<ThreadDetail> {
+	return request<ThreadDetail>(`/api/agent/threads/${id}`)
+}
+
+export async function deleteThread(id: number | string): Promise<void> {
+	await request(`/api/agent/threads/${id}`, { method: "DELETE" })
+}
+
+// threadChat runs one turn of the global agent and reports the stream's
+// events as they arrive (see ThreadEvent). A missing threadId starts a new
+// thread with the message; approvals resume a paused turn. Resolves when the
+// stream ends; rejects on a failed request (the events carry turn errors).
+export async function threadChat(
+	body: {
+		threadId?: number
+		message?: string
+		approvals?: AgentApproval[]
+		clientTimezone?: string
+	},
+	onEvent: (ev: ThreadEvent) => void,
+): Promise<void> {
+	const res = await fetch("/api/agent/threads/chat", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify(body),
+	})
+	if (res.status === 401) {
+		window.location.assign("/login")
+		throw new Error("Session expired")
+	}
+	if (!res.ok) {
+		const data = await res.json().catch(() => null)
+		throw new Error(data?.error || `request failed (${res.status})`)
+	}
+	if (!res.body) throw new Error("no response body")
+	const reader = res.body.getReader()
+	const decoder = new TextDecoder()
+	let buf = ""
+	const emitLine = (line: string) => {
+		const trimmed = line.trim()
+		if (trimmed) onEvent(JSON.parse(trimmed) as ThreadEvent)
+	}
+	for (;;) {
+		const { done, value } = await reader.read()
+		if (done) break
+		buf += decoder.decode(value, { stream: true })
+		let nl = buf.indexOf("\n")
+		while (nl >= 0) {
+			emitLine(buf.slice(0, nl))
+			buf = buf.slice(nl + 1)
+			nl = buf.indexOf("\n")
+		}
+	}
+	emitLine(buf)
 }

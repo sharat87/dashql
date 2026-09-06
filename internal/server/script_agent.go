@@ -159,12 +159,12 @@ type scriptTarget struct {
 	clientTZ string
 }
 
-func (t *scriptTarget) systemPrompt() string { return scriptSystemPrompt() }
-func (t *scriptTarget) tools() []chatTool    { return scriptAgentTools() }
-func (t *scriptTarget) approvalTool() string { return toolRunScript }
-func (t *scriptTarget) batchTool() string    { return "replace_in_code" }
-func (t *scriptTarget) idKey() string        { return "scriptId" }
-func (t *scriptTarget) id() int64            { return t.sc.ID }
+func (t *scriptTarget) systemPrompt() string           { return scriptSystemPrompt() }
+func (t *scriptTarget) tools() []chatTool              { return scriptAgentTools() }
+func (t *scriptTarget) needsApproval(tool string) bool { return tool == toolRunScript }
+func (t *scriptTarget) batchTool() string              { return "replace_in_code" }
+func (t *scriptTarget) idKey() string                  { return "scriptId" }
+func (t *scriptTarget) id() int64                      { return t.sc.ID }
 func (t *scriptTarget) form() any {
 	return scriptAgentForm{Title: t.sc.Title, Description: t.sc.Description, Schedule: t.sc.Schedule, Code: t.sc.Code}
 }
@@ -252,33 +252,18 @@ func (t *scriptTarget) persist(ctx context.Context) error {
 	if strings.TrimSpace(t.sc.Title) == "" {
 		t.sc.Title = "Untitled script"
 	}
-	next, err := computeNextRunAt(t.sc, time.Now())
-	if err != nil {
-		return err
-	}
+	var saved *Script
+	var err error
 	if t.sc.ID == 0 {
-		saved, err := scanScript(t.s.db.QueryRow(ctx, `
-			INSERT INTO scripts (title, description, code, schedule, enabled, next_run_at, user_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
-			RETURNING `+scriptColumns,
-			t.sc.Title, t.sc.Description, t.sc.Code, t.sc.Schedule, t.sc.Enabled, next, t.userID))
-		if err != nil {
-			return err
-		}
-		*t.sc = *saved
-		return syncScriptDatabases(ctx, t.s.db, t.userID, t.sc.ID, t.sc.Code)
+		saved, err = t.s.insertScriptRow(ctx, t.userID, t.sc)
+	} else {
+		saved, err = t.s.updateScriptRow(ctx, t.userID, t.sc)
 	}
-	saved, err := scanScript(t.s.db.QueryRow(ctx, `
-		UPDATE scripts
-		SET title = $1, description = $2, code = $3, schedule = $4, enabled = $5, next_run_at = $6
-		WHERE id = $7 AND user_id = $8
-		RETURNING `+scriptColumns,
-		t.sc.Title, t.sc.Description, t.sc.Code, t.sc.Schedule, t.sc.Enabled, next, t.sc.ID, t.userID))
 	if err != nil {
 		return err
 	}
 	*t.sc = *saved
-	return syncScriptDatabases(ctx, t.s.db, t.userID, t.sc.ID, t.sc.Code)
+	return nil
 }
 
 func (t *scriptTarget) execute(ctx context.Context, call ChatToolCall) (string, bool) {
@@ -361,9 +346,9 @@ func (t *scriptTarget) executeBatch(ctx context.Context, calls []ChatToolCall) (
 	return sameResult(len(calls), "ok"), true
 }
 
-// runApproved runs the saved code (interactive limits) as a recorded manual
-// run, so it shows up in the script's history like any other, and renders
-// the outcome for the model.
+// runApproved runs the saved code as a recorded manual run (see
+// runScriptForAgent), persisting the script first if the agent asked to run
+// before anything was saved.
 func (t *scriptTarget) runApproved(ctx context.Context, call ChatToolCall) string {
 	if t.sc.ID == 0 {
 		// Nothing persisted yet — the agent asked to run before writing code.
@@ -374,14 +359,21 @@ func (t *scriptTarget) runApproved(ctx context.Context, call ChatToolCall) strin
 			return "error: " + err.Error()
 		}
 	}
-	run, err := t.s.startScriptRun(ctx, t.sc.ID, "manual")
+	return t.s.runScriptForAgent(ctx, t.userID, t.sc)
+}
+
+// runScriptForAgent runs a saved script's code now (interactive limits) as a
+// recorded manual run, so it shows up in the script's history like any
+// other, and renders the outcome for the model: status, duration, log tail.
+func (s *Server) runScriptForAgent(ctx context.Context, userID int64, sc *Script) string {
+	run, err := s.startScriptRun(ctx, sc.ID, "manual")
 	if err != nil {
 		return "error: " + err.Error()
 	}
 	lim := jsrun.DefaultLimits
 	lim.Timeout = scriptTestTimeout
-	res := jsrun.RunScript(ctx, t.sc.Code, t.s.scriptOptions(t.userID, t.sc.ID, lim, &jsrun.Event{Type: "manual"}))
-	t.s.recordScriptRun(run, res)
+	res := jsrun.RunScript(ctx, sc.Code, s.scriptOptions(userID, sc.ID, lim, &jsrun.Event{Type: "manual"}))
+	s.recordScriptRun(run, res)
 
 	var b strings.Builder
 	if res.Err != nil {

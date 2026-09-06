@@ -29,8 +29,8 @@ func TestDatabaseTargetNoDB(t *testing.T) {
 	if err := tg.persist(ctx); err != nil {
 		t.Fatalf("persist is a no-op: %v", err)
 	}
-	if tg.batchTool() != "" || tg.approvalTool() != toolExecuteSQL || tg.idKey() != "databaseId" || tg.id() != 7 {
-		t.Fatalf("target wiring: %q %q %q %d", tg.batchTool(), tg.approvalTool(), tg.idKey(), tg.id())
+	if tg.batchTool() != "" || !tg.needsApproval(toolExecuteSQL) || tg.needsApproval(toolGetTableSchema) || tg.idKey() != "databaseId" || tg.id() != 7 {
+		t.Fatalf("target wiring: %q %q %d", tg.batchTool(), tg.idKey(), tg.id())
 	}
 	if bs, _ := json.Marshal(tg.form()); string(bs) != "{}" {
 		t.Fatalf("form should be empty: %s", bs)

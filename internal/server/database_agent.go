@@ -96,13 +96,13 @@ type databaseTarget struct {
 	d      *Database
 }
 
-func (t *databaseTarget) systemPrompt() string { return databaseSystemPrompt() }
-func (t *databaseTarget) tools() []chatTool    { return databaseAgentTools() }
-func (t *databaseTarget) approvalTool() string { return toolExecuteSQL }
-func (t *databaseTarget) batchTool() string    { return "" }
-func (t *databaseTarget) idKey() string        { return "databaseId" }
-func (t *databaseTarget) id() int64            { return t.d.ID }
-func (t *databaseTarget) form() any            { return struct{}{} }
+func (t *databaseTarget) systemPrompt() string           { return databaseSystemPrompt() }
+func (t *databaseTarget) tools() []chatTool              { return databaseAgentTools() }
+func (t *databaseTarget) needsApproval(tool string) bool { return tool == toolExecuteSQL }
+func (t *databaseTarget) batchTool() string              { return "" }
+func (t *databaseTarget) idKey() string                  { return "databaseId" }
+func (t *databaseTarget) id() int64                      { return t.d.ID }
+func (t *databaseTarget) form() any                      { return struct{}{} }
 func (t *databaseTarget) describePending(call ChatToolCall) agentPendingQuery {
 	return agentPendingQuery{ToolCallID: call.ID, SQL: toolArgString(call, "sql")}
 }

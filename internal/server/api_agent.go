@@ -138,12 +138,12 @@ type apiTarget struct {
 	a      *Api
 }
 
-func (t *apiTarget) systemPrompt() string { return apiSystemPrompt() }
-func (t *apiTarget) tools() []chatTool    { return apiAgentTools() }
-func (t *apiTarget) approvalTool() string { return toolExecuteSQL }
-func (t *apiTarget) batchTool() string    { return "replace_in_sql" }
-func (t *apiTarget) idKey() string        { return "apiId" }
-func (t *apiTarget) id() int64            { return t.a.ID }
+func (t *apiTarget) systemPrompt() string           { return apiSystemPrompt() }
+func (t *apiTarget) tools() []chatTool              { return apiAgentTools() }
+func (t *apiTarget) needsApproval(tool string) bool { return tool == toolExecuteSQL }
+func (t *apiTarget) batchTool() string              { return "replace_in_sql" }
+func (t *apiTarget) idKey() string                  { return "apiId" }
+func (t *apiTarget) id() int64                      { return t.a.ID }
 func (t *apiTarget) form() any {
 	f := apiAgentForm{
 		Name:        t.a.Name,

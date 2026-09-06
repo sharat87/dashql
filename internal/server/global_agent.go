@@ -1,0 +1,1261 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"dashql/internal/jsrun"
+)
+
+// The global agent: one assistant for the whole workspace, reached from the
+// Agents page rather than from an entity's edit page. It runs the same loop
+// as the per-entity agents (agent_loop.go) but its tools span everything —
+// it reads, creates, edits and deletes dashboards, scripts and APIs, reads
+// schemas, runs SQL and runs scripts — so a conversation can cross entities
+// ("make a script that fills this table and a dashboard over it"). Every
+// tool works directly on the rows through the same verify-then-persist
+// functions the forms use: a code edit that doesn't verify is not applied.
+//
+// There is no form and nothing the loop persists on the target's behalf:
+// each tool persists its own effect, so `execute` never reports a change and
+// `persist` is a no-op. Consent is per tool, not per one tool: SQL, script
+// runs and every delete pause for the user's verdict; reads, creates and
+// edits run on their own (an edit is verified, and reversible by another
+// edit; a delete is not).
+//
+// Transcripts are threads (threads.go): a user has many, each titled from
+// its first message, stored in llm_messages under thread_id.
+
+const (
+	// threadMaxRounds caps the LLM rounds one message may run. Higher than
+	// the per-entity agents' cap: a cross-entity task legitimately takes a
+	// dozen steps (inspect, create, run, fix, create the next thing).
+	threadMaxRounds = 24
+	// threadRunsDefault/threadRunsMax bound get_script_runs.
+	threadRunsDefault = 5
+	threadRunsMax     = scriptRunsRetained
+	// threadRunLogMax bounds each run's log in a get_script_runs result.
+	threadRunLogMax = 1500
+	// threadDescriptionMax bounds a description in the workspace catalog.
+	threadDescriptionMax = 120
+
+	toolReplaceInCode = "replace_in_code"
+)
+
+// threadTarget adapts the whole workspace of one user to the agent loop.
+type threadTarget struct {
+	s      *Server
+	userID int64
+	// clientTZ is the browser's IANA zone (may be ""), so the agent can
+	// convert the user's local times to UTC schedules.
+	clientTZ string
+	// titles caches "kind#id" → title from the last catalog render, for
+	// progress labels ("Updating dashboard “Sales”") — labels are best
+	// effort, so a miss falls back to the id.
+	titles map[string]string
+}
+
+func (t *threadTarget) systemPrompt() string              { return threadSystemPrompt() }
+func (t *threadTarget) tools() []chatTool                 { return threadTools() }
+func (t *threadTarget) batchTool() string                 { return toolReplaceInCode }
+func (t *threadTarget) persist(ctx context.Context) error { return nil }
+func (t *threadTarget) idKey() string                     { return "threadId" }
+func (t *threadTarget) id() int64                         { return 0 }
+func (t *threadTarget) form() any                         { return struct{}{} }
+
+// needsApproval: anything that runs user-visible code or SQL, and anything
+// that can't be undone by another tool call.
+func (t *threadTarget) needsApproval(tool string) bool {
+	switch tool {
+	case toolExecuteSQL, toolRunScript,
+		"delete_dashboard", "delete_script", "delete_api", "delete_database":
+		return true
+	}
+	return false
+}
+
+// --- prompt -----------------------------------------------------------------
+
+// threadSystemPrompt is the union of what the per-entity agents know, plus
+// how to work across entities: reference things by id in tool calls, link
+// them by path in replies, and never claim an effect a tool didn't report.
+func threadSystemPrompt() string {
+	var b strings.Builder
+
+	b.WriteString("You are the dashql assistant. dashql is a personal data workbench: the user connects Postgres ")
+	b.WriteString("DATABASES, then builds DASHBOARDS (JavaScript that describes tables and notes), SCRIPTS (scheduled ")
+	b.WriteString("JavaScript that runs on the server) and APIs (a public write endpoint wrapping one SQL statement). ")
+	b.WriteString("You manage all of them through tool calls: answer questions about them, create and edit them, run ")
+	b.WriteString("SQL and scripts, and delete what the user asks to delete. Be concise.\n\n")
+
+	b.WriteString("WORKSPACE\n")
+	b.WriteString("- Every message carries the live workspace under # WORKSPACE: each database with its schema index, ")
+	b.WriteString("and every dashboard, script and API with its id. It is refreshed after every tool call, so what you ")
+	b.WriteString("created or changed earlier in the turn is already there. Use those ids in tool calls; call ")
+	b.WriteString("get_dashboard / get_script / get_api for an entity's full contents (its code or SQL) before editing it ")
+	b.WriteString("or answering a question about it.\n")
+	b.WriteString("- Link an entity when you mention it, as a markdown link to its path: a dashboard is [Title](/d/ID), a ")
+	b.WriteString("script [Title](/scripts/ID), an API [Title](/apis/ID), a database [Title](/databases/ID/edit). Always ")
+	b.WriteString("link what you just created or changed.\n")
+	b.WriteString("- Never say something was created, changed, run or deleted unless the tool reported it. If a tool ")
+	b.WriteString("reports an error, fix the cause and retry, or tell the user what went wrong.\n")
+	b.WriteString("- Never invent a table or column that isn't in a database's schema index; call get_table_schema (with ")
+	b.WriteString("the database's title) for the full DDL of the tables you use when types or constraints matter. If the ")
+	b.WriteString("user names a database you can't see, say so instead of guessing. When it is unclear which database ")
+	b.WriteString("or which entity the user means, ask.\n")
+	b.WriteString("- Credentials must come from the user (ask); never invent API keys or URLs. An API's key is shown ")
+	b.WriteString("on its page; you never see it and never make one up.\n")
+	b.WriteString("- Time: the workspace shows the current time in UTC and in the user's zone. Schedules are ALWAYS ")
+	b.WriteString("UTC — convert what the user says (\"7pm my time\") yourself, and confirm schedules to the user in ")
+	b.WriteString("THEIR zone using the next run times the tool reports.\n\n")
+
+	b.WriteString("DASHBOARDS (create_dashboard, update_dashboard, replace_in_code with kind \"dashboard\")\n")
+	b.WriteString("- A dashboard's code defines function main() — async allowed — and returns its widgets: one widget, ")
+	b.WriteString("or an array of them, rendered top to bottom. The code runs server-side on every view (and to verify ")
+	b.WriteString("every edit), so keep it fast and side-effect free; the whole run is capped at 30s.\n")
+	b.WriteString("- sqlToTable(db`Title`, sql) is a table the SERVER runs, with paging and sorting: db`Title` names one ")
+	b.WriteString("of the user's databases BY TITLE — a template tag with a literal title, exactly as headed under ")
+	b.WriteString("# WORKSPACE (no ${} interpolation, no db(\"Title\")). The SQL must be a read-only Postgres SELECT or ")
+	b.WriteString("WITH query. Different tables may use different databases. Prefer this for anything that is one ")
+	b.WriteString("query — it stays pageable and cheap.\n")
+	b.WriteString("- rowsToTable(rows) is a table of rows the CODE computed — an array of plain objects (up to 1000; ")
+	b.WriteString("column order follows key order). Use it when the data is not one SQL query: fetched from an HTTP ")
+	b.WriteString("API, combined from several sources, or post-processed in JS.\n")
+	b.WriteString("- markdown(text) is a block of markdown: headings, short explanations and notes between tables. A ")
+	b.WriteString("single-table dashboard needs no markdown — the page already shows the title and description.\n")
+	b.WriteString("- The code may use await, fetch(url, {method, headers, body}) (10s per request, 10 MB per response), ")
+	b.WriteString("sleep(ms), and db`Title`.query(sql, ...$args) for read-only rows as plain objects — writes are ")
+	b.WriteString("refused; there is no exec.\n")
+	b.WriteString("- Bind parameters in table SQL use $name placeholders (name matches [A-Za-z_][A-Za-z0-9_]*), NOT $1 ")
+	b.WriteString("positional arguments. The dashboard's params are the union of every table's $placeholders, one input ")
+	b.WriteString("per name shared by every table that uses it, so a name must mean the same type in every table.\n")
+	b.WriteString("- Write standard Postgres. Round money columns to 2 decimals in the SELECT (ROUND(...::numeric, 2)) ")
+	b.WriteString("unless the user asks otherwise.\n")
+	b.WriteString("- Every code change is verified before it is applied: the code is RUN (fetches and queries included) ")
+	b.WriteString("and every table's SQL is checked against the database it names. On failure nothing is applied and the ")
+	b.WriteString("tool reports the error.\n\n")
+
+	b.WriteString("SCRIPTS (create_script, update_script, replace_in_code with kind \"script\", run_script, get_script_runs)\n")
+	b.WriteString("- A script runs in goja: plain ECMAScript, no Node, no browser. The code must define ")
+	b.WriteString("`function main(event) {}` (async allowed), called with the event that triggered the run; the return ")
+	b.WriteString("value is ignored — a script's outcome is its side effects. `event.type` is \"schedule\", \"manual\" or ")
+	b.WriteString("\"email\"; an `email` event also has `from` (string), `to` (string[]), `subject`, `text` and `html` ")
+	b.WriteString("(the body), and `attachments` ([{filename, contentType}] — names only).\n")
+	b.WriteString("- Globals: console.log/info/warn/error, fetch, sleep, btoa, atob. No require/import, no filesystem, ")
+	b.WriteString("no process/env, no setTimeout/setInterval (use `await sleep(ms)`). Top-level `await` works. ")
+	b.WriteString("`await fetch(url, {method, headers, body})` returns {status, ok, statusText, url, headers} with ")
+	b.WriteString("`await res.text()` / `await res.json()`; the body must be a string (JSON.stringify it). Limits: 60s ")
+	b.WriteString("per request, 10 MB response. console output is the run's log (objects print as JSON); an uncaught ")
+	b.WriteString("throw fails the run. Runs are capped at 5 minutes.\n")
+	b.WriteString("- db`Title` opens a database BY TITLE (a template tag with a literal title, never db(\"Title\"), never ")
+	b.WriteString("`${...}`). It returns {query, exec}: `await d.query(sql, ...args)` → an array of plain row objects, ")
+	b.WriteString("`await d.exec(sql, ...args)` → rows affected. Parameters are $1, $2, … and are always bound. Reads ")
+	b.WriteString("and writes are both allowed. Failures throw a normal Error. Limits: 30s per statement; a query ")
+	b.WriteString("returning more than 10000 rows is an error.\n")
+	b.WriteString("- $storage is the script's private key/value store across runs: `await $storage.set({name: value, …})` ")
+	b.WriteString("writes keys atomically (any JSON value; null clears a key), `await $storage.get(name)` reads one ")
+	b.WriteString("(null when absent). For cursors, last-seen ids, counters — not for data that belongs in a database.\n")
+	b.WriteString("- The schedule is a 5-field cron expression (minute hour day-of-month month day-of-week) or ")
+	b.WriteString("@hourly/@daily/@weekly, IN UTC; empty means run by hand only. A script's title and description must ")
+	b.WriteString("match what its code does: fix them whenever you write or change code.\n")
+	b.WriteString("- Log something useful with console.log so a run's outcome is readable from its log. After writing ")
+	b.WriteString("or changing a script, call run_script to verify it works, then fix what the log shows. A script ")
+	b.WriteString("triggered by email has an inbound address (get_script shows it).\n\n")
+
+	b.WriteString("APIS (create_api, update_api, replace_in_code with kind \"api\")\n")
+	b.WriteString("- An API is ONE write statement — INSERT, UPDATE or DELETE — exposed at POST /api/q/{name}, ")
+	b.WriteString("authenticated by a Bearer key, against one database. A SELECT is not an API; that is a dashboard.\n")
+	b.WriteString("- Bind parameters use $name placeholders (not $1). Each $placeholder becomes a field of the request's ")
+	b.WriteString("JSON body, so name them the way the caller should send them. Params are derived from the SQL; you ")
+	b.WriteString("never declare them. RETURNING is pointless: the endpoint answers with the rows affected.\n")
+	b.WriteString("- `name` is the URL path: a lowercase hyphenated slug (^[a-z0-9][a-z0-9-]*$, no underscores) named ")
+	b.WriteString("for what it records, e.g. report-error. Renaming moves a live URL, so never rename one unless asked.\n")
+	b.WriteString("- Every SQL change is verified by preparing it against the database — never executed, so verifying ")
+	b.WriteString("writes nothing — and there is no way to test the write by running it. Keep the title and ")
+	b.WriteString("description accurate for what the SQL does.\n\n")
+
+	b.WriteString("SQL AND DATABASES (execute_sql, get_table_schema, delete_database)\n")
+	b.WriteString("- execute_sql runs any SQL against one database, by title: a SELECT to inspect data, DML, or DDL ")
+	b.WriteString("(ALTER TABLE, CREATE INDEX, CREATE TRIGGER, CREATE OR REPLACE FUNCTION, DROP …). A call may hold ")
+	b.WriteString("several statements; they run in ONE transaction, all or nothing, so a multi-step change (add a ")
+	b.WriteString("column, backfill it, set it NOT NULL) is one call. Never write BEGIN, COMMIT or ROLLBACK. Statements ")
+	b.WriteString("that can't run inside a transaction (CREATE INDEX CONCURRENTLY, ALTER TYPE … ADD VALUE, VACUUM) ")
+	b.WriteString("aren't possible here — say so and give the user the statement.\n")
+	b.WriteString("- Inspect data with small SELECTs: distinct values, a few sample rows, key formats. Always LIMIT.\n")
+	b.WriteString("- These are real databases that dashboards, APIs and scripts read and write. Prefer changes that ")
+	b.WriteString("keep existing data and queries working; spell out the consequence before anything destructive ")
+	b.WriteString("(DROP, TRUNCATE, DELETE or UPDATE without WHERE, changing a column's type). Never run a destructive ")
+	b.WriteString("statement the user has not explicitly asked for. Adding or reconfiguring a database connection is ")
+	b.WriteString("done by the user on the Databases page, not by you.\n\n")
+
+	b.WriteString("TOOL GUIDANCE\n")
+	b.WriteString("- Prefer replace_in_code for small, targeted edits: `old` must be an exact substring of the entity's ")
+	b.WriteString("current code (or SQL, for an API) occurring exactly once. Several replace_in_code calls on the same ")
+	b.WriteString("entity in one message are applied together and verified as one change. Use update_* with the full ")
+	b.WriteString("code for rewrites, and create_* for something new (a title is required; also give a short ")
+	b.WriteString("description).\n")
+	b.WriteString("- execute_sql, run_script and every delete_* need the user's approval before they run: the turn ")
+	b.WriteString("pauses and they decide. Issue all the calls you need in a single message so they are approved as one ")
+	b.WriteString("list. If the user denies a call (they may give a reason), adjust and do not retry the same call. ")
+	b.WriteString("Deleting a database only works when nothing uses it; deleting a dashboard, script or API also ")
+	b.WriteString("deletes its history.\n")
+	b.WriteString("- When a question can be answered from the workspace listing alone (what exists, when a script last ")
+	b.WriteString("ran), answer it without tool calls.\n")
+
+	return b.String()
+}
+
+// --- tools ------------------------------------------------------------------
+
+func threadTool(name, desc, params string) chatTool {
+	return chatTool{Type: "function", Function: chatToolFunc{Name: name, Description: desc, Parameters: rawJSON(params)}}
+}
+
+const threadIDParam = `"id":{"type":"integer","description":"The entity's id, as listed under # WORKSPACE."}`
+
+func threadTools() []chatTool {
+	return []chatTool{
+		threadTool("get_dashboard", "Read a dashboard in full: title, description, code, params and the databases its code names.",
+			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
+		threadTool("get_script", "Read a script in full: title, description, schedule with its next runs, enabled flag, inbound email address, code, and a summary of its last run.",
+			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
+		threadTool("get_script_runs", "Read a script's recent runs, newest first: trigger, status, when, duration, error and the tail of each log.",
+			`{"type":"object","properties":{`+threadIDParam+`,"limit":{"type":"integer","description":"How many runs (default 5, at most 20)."}},"required":["id"]}`),
+		threadTool("get_api", "Read an API in full: name (URL path), title, description, database, SQL and params. The key is not included (the user sees it on the API's page).",
+			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
+		getTableSchemaTool(true),
+
+		threadTool("create_dashboard", "Create a dashboard from complete JavaScript code. The code is run and every table's SQL verified before the dashboard is saved; on failure nothing is created and the error is reported.",
+			`{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string","description":"One or two sentences on what the dashboard shows."},"code":{"type":"string","description":"The complete dashboard JavaScript source."}},"required":["title","code"]}`),
+		threadTool("update_dashboard", "Change a dashboard's title, description and/or code (any subset). New code replaces the whole source and is verified before it is applied.",
+			`{"type":"object","properties":{`+threadIDParam+`,"title":{"type":"string"},"description":{"type":"string"},"code":{"type":"string","description":"The complete new dashboard JavaScript source."}},"required":["id"]}`),
+		threadTool("create_script", "Create a script from complete JavaScript code. The code is syntax-checked and the schedule validated; the result reports the next run times.",
+			`{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string","description":"One or two sentences on what the script does and why."},"code":{"type":"string","description":"The complete JavaScript source defining main(event)."},"schedule":{"type":"string","description":"UTC cron (5 fields or @hourly/@daily/@weekly); empty or omitted = run by hand only."}},"required":["title","code"]}`),
+		threadTool("update_script", "Change a script's title, description, code, schedule and/or enabled flag (any subset). New code replaces the whole source and is syntax-checked; a schedule is validated and the next runs reported.",
+			`{"type":"object","properties":{`+threadIDParam+`,"title":{"type":"string"},"description":{"type":"string"},"code":{"type":"string","description":"The complete new JavaScript source."},"schedule":{"type":"string","description":"UTC cron; empty = run by hand only."},"enabled":{"type":"boolean","description":"false pauses the schedule (the script stays runnable by hand)."}},"required":["id"]}`),
+		threadTool("create_api", "Create an API: a public write endpoint at POST /api/q/{name} running one INSERT/UPDATE/DELETE against a database. The SQL is prepared against the database (never executed) before the API is saved.",
+			`{"type":"object","properties":{"name":{"type":"string","description":"URL path slug matching ^[a-z0-9][a-z0-9-]*$, e.g. report-error."},"title":{"type":"string"},"description":{"type":"string","description":"What the endpoint records and what its fields mean."},"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},"sql":{"type":"string","description":"One Postgres write statement using $name bind parameters."}},"required":["name","title","database","sql"]}`),
+		threadTool("update_api", "Change an API's name, title, description, database and/or SQL (any subset). New SQL replaces the statement and is prepared against the database before it is applied.",
+			`{"type":"object","properties":{`+threadIDParam+`,"name":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"database":{"type":"string","description":"The database's title."},"sql":{"type":"string","description":"The complete new write statement."}},"required":["id"]}`),
+		threadTool(toolReplaceInCode, "Replace the single exact occurrence of `old` in an entity's current code (a dashboard's or script's JavaScript, an API's SQL) with `new`. `old` must occur exactly once; it fails otherwise. Consecutive calls on the same entity in one message are applied and verified together.",
+			`{"type":"object","properties":{"kind":{"type":"string","enum":["dashboard","script","api"]},`+threadIDParam+`,"old":{"type":"string","description":"Exact substring of the current code to replace (must occur exactly once)."},"new":{"type":"string","description":"The replacement text."}},"required":["kind","id","old","new"]}`),
+
+		threadTool(toolExecuteSQL, "Run SQL against one of the user's databases, by title: a SELECT to inspect data (first 20 rows returned), DML, or DDL. May hold several statements; they run in one transaction, all or nothing. Never runs without the user's approval; if they deny it, adjust and do not retry the same SQL.",
+			`{"type":"object","properties":{"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},"sql":{"type":"string","description":"One or more Postgres statements, without BEGIN/COMMIT. LIMIT any SELECT."}},"required":["database","sql"]}`),
+		threadTool(toolRunScript, "Run a script's saved code now (recorded as a manual run) and return its log and outcome. Use it to verify code you wrote or changed. Never runs without the user's approval.",
+			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
+		threadTool("delete_dashboard", "Delete a dashboard, permanently. Never runs without the user's approval.",
+			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
+		threadTool("delete_script", "Delete a script and its run history, permanently. Never runs without the user's approval.",
+			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
+		threadTool("delete_api", "Delete an API, permanently; its key stops working at once. Never runs without the user's approval.",
+			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
+		threadTool("delete_database", "Remove a database connection (the database itself is untouched). Only possible when no dashboard, script or API uses it. Never runs without the user's approval.",
+			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
+	}
+}
+
+// --- workspace context ------------------------------------------------------
+
+// catalogEntry is one row of the workspace listing, enough to reference an
+// entity and to label a tool call on it.
+type catalogEntry struct {
+	ID    int64
+	Title string
+	Line  string
+}
+
+func (t *threadTarget) remember(kind string, id int64, title string) {
+	if t.titles == nil {
+		t.titles = map[string]string{}
+	}
+	t.titles[kind+"#"+strconv.FormatInt(id, 10)] = title
+}
+
+// entityLabel renders `kind “Title”`, or `kind #id` when the title isn't
+// known.
+func (t *threadTarget) entityLabel(kind string, id int64) string {
+	if title, ok := t.titles[kind+"#"+strconv.FormatInt(id, 10)]; ok && title != "" {
+		return kind + " “" + title + "”"
+	}
+	return kind + " #" + strconv.FormatInt(id, 10)
+}
+
+func (t *threadTarget) describeTime(at time.Time) string {
+	s := at.UTC().Format("2006-01-02 15:04 UTC")
+	if loc, err := time.LoadLocation(t.clientTZ); err == nil && t.clientTZ != "" {
+		s += " = " + at.In(loc).Format("2006-01-02 15:04 MST") + " (" + t.clientTZ + ")"
+	}
+	return s
+}
+
+func (t *threadTarget) describeRuns(runs []time.Time) string {
+	parts := make([]string, len(runs))
+	for i, r := range runs {
+		parts[i] = t.describeTime(r)
+	}
+	return strings.Join(parts, "; ")
+}
+
+func clip(s string, max int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
+	if n := len([]rune(s)); n > max {
+		return string([]rune(s)[:max]) + "…"
+	}
+	return s
+}
+
+// ephemeral renders the live workspace: the time, every database with its
+// schema index, and one line per dashboard, script and API. It also
+// refreshes the title cache the progress labels use.
+func (t *threadTarget) ephemeral(ctx context.Context) string {
+	var b strings.Builder
+	b.WriteString("\n\n# WORKSPACE\n")
+	b.WriteString("Live, as of this message: everything your earlier tool calls did is already reflected. ")
+	b.WriteString("Reference entities by id in tool calls and link them by path in replies.\n")
+	b.WriteString("Time now: " + t.describeTime(time.Now()) + "\n")
+
+	b.WriteString("\n## Databases\n")
+	dbs, err := t.s.databaseTitles(ctx, t.userID)
+	switch {
+	case err != nil:
+		b.WriteString("(lookup failed: " + err.Error() + ")\n")
+	case len(dbs) == 0:
+		b.WriteString("(none configured — the user adds one on the Databases page; there is no SQL to write until then)\n")
+	default:
+		b.WriteString("Each with its schema index. Code names one with db`Title` exactly as headed; tools take the title. ")
+		b.WriteString(schemaIndexGuide)
+		for _, db := range dbs {
+			t.remember("database", db.ID, db.Title)
+			fmt.Fprintf(&b, "\n### db`%s` (id %d, path /databases/%d/edit)\n", db.Title, db.ID, db.ID)
+			b.WriteString(t.s.schemaIndexText(ctx, t.userID, db.ID))
+		}
+	}
+
+	section := func(title string, entries []catalogEntry, err error) {
+		b.WriteString("\n## " + title + "\n")
+		switch {
+		case err != nil:
+			b.WriteString("(lookup failed: " + err.Error() + ")\n")
+		case len(entries) == 0:
+			b.WriteString("(none)\n")
+		default:
+			for _, e := range entries {
+				b.WriteString(e.Line + "\n")
+			}
+		}
+	}
+	dashes, err := t.catalogDashboards(ctx)
+	section("Dashboards (path /d/ID)", dashes, err)
+	scripts, err := t.catalogScripts(ctx)
+	section("Scripts (path /scripts/ID)", scripts, err)
+	apis, err := t.catalogApis(ctx)
+	section("APIs (path /apis/ID; endpoint POST /api/q/NAME)", apis, err)
+	return b.String()
+}
+
+func (t *threadTarget) catalogDashboards(ctx context.Context) ([]catalogEntry, error) {
+	rows, err := t.s.db.Query(ctx, `SELECT id, title, description FROM dashboards WHERE user_id = $1 ORDER BY title`, t.userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []catalogEntry
+	for rows.Next() {
+		var e catalogEntry
+		var desc string
+		if err := rows.Scan(&e.ID, &e.Title, &desc); err != nil {
+			return nil, err
+		}
+		t.remember("dashboard", e.ID, e.Title)
+		e.Line = fmt.Sprintf("- %d %q", e.ID, e.Title)
+		if d := clip(desc, threadDescriptionMax); d != "" {
+			e.Line += " — " + d
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (t *threadTarget) catalogScripts(ctx context.Context) ([]catalogEntry, error) {
+	rows, err := t.s.db.Query(ctx, `
+		SELECT sc.id, sc.title, sc.description, sc.schedule, sc.enabled, lr.status, lr.started_at
+		FROM scripts sc
+		LEFT JOIN LATERAL (
+			SELECT status, started_at FROM script_runs WHERE script_id = sc.id ORDER BY id DESC LIMIT 1
+		) lr ON true
+		WHERE sc.user_id = $1
+		ORDER BY sc.title`, t.userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []catalogEntry
+	for rows.Next() {
+		var e catalogEntry
+		var desc, schedule string
+		var enabled bool
+		var status *string
+		var started *time.Time
+		if err := rows.Scan(&e.ID, &e.Title, &desc, &schedule, &enabled, &status, &started); err != nil {
+			return nil, err
+		}
+		t.remember("script", e.ID, e.Title)
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "- %d %q", e.ID, e.Title)
+		if schedule == "" {
+			sb.WriteString(" — manual only")
+		} else {
+			fmt.Fprintf(&sb, " — schedule %q UTC", schedule)
+		}
+		if !enabled {
+			sb.WriteString(", disabled")
+		}
+		if status != nil && started != nil {
+			fmt.Fprintf(&sb, "; last run %s at %s", *status, started.UTC().Format(time.RFC3339))
+		} else {
+			sb.WriteString("; never run")
+		}
+		if d := clip(desc, threadDescriptionMax); d != "" {
+			sb.WriteString(" — " + d)
+		}
+		e.Line = sb.String()
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (t *threadTarget) catalogApis(ctx context.Context) ([]catalogEntry, error) {
+	rows, err := t.s.db.Query(ctx, `
+		SELECT a.id, a.name, a.title, a.description, coalesce(db.title, '')
+		FROM apis a LEFT JOIN databases db ON db.id = a.database_id
+		WHERE a.user_id = $1
+		ORDER BY a.title`, t.userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []catalogEntry
+	for rows.Next() {
+		var e catalogEntry
+		var name, desc, dbTitle string
+		if err := rows.Scan(&e.ID, &name, &e.Title, &desc, &dbTitle); err != nil {
+			return nil, err
+		}
+		t.remember("api", e.ID, e.Title)
+		e.Line = fmt.Sprintf("- %d %q name %s on db`%s`", e.ID, e.Title, name, dbTitle)
+		if d := clip(desc, threadDescriptionMax); d != "" {
+			e.Line += " — " + d
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// --- tool arguments -----------------------------------------------------------
+
+// threadArgs is a parsed tool-call argument object with typed accessors; a
+// missing or mistyped key reads as absent.
+type threadArgs map[string]any
+
+func parseThreadArgs(call ChatToolCall) (threadArgs, bool) {
+	var args map[string]any
+	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
+		return nil, false
+	}
+	return args, true
+}
+
+func (a threadArgs) str(key string) (string, bool) {
+	v, ok := a[key].(string)
+	return v, ok
+}
+
+func (a threadArgs) boolean(key string) (bool, bool) {
+	v, ok := a[key].(bool)
+	return v, ok
+}
+
+// integer reads a number (a JSON number, or a numeric string — models do
+// both).
+func (a threadArgs) integer(key string) (int64, bool) {
+	switch v := a[key].(type) {
+	case float64:
+		return int64(v), true
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		return n, err == nil
+	}
+	return 0, false
+}
+
+func (a threadArgs) id() (int64, bool) {
+	id, ok := a.integer("id")
+	return id, ok && id > 0
+}
+
+// toolArgID is the id argument of a call, 0 when absent.
+func toolArgID(call ChatToolCall) int64 {
+	args, ok := parseThreadArgs(call)
+	if !ok {
+		return 0
+	}
+	id, _ := args.id()
+	return id
+}
+
+// --- execution --------------------------------------------------------------
+
+// execute runs one tool call. Every write persists itself (and returns
+// changed=false — there is nothing for the loop to persist); the result is
+// what the model reads.
+func (t *threadTarget) execute(ctx context.Context, call ChatToolCall) (string, bool) {
+	args, ok := parseThreadArgs(call)
+	if !ok {
+		return "error: invalid arguments", false
+	}
+	switch call.Function.Name {
+	case "get_dashboard":
+		return t.getDashboard(ctx, args), false
+	case "get_script":
+		return t.getScript(ctx, args), false
+	case "get_script_runs":
+		return t.getScriptRuns(ctx, args), false
+	case "get_api":
+		return t.getApi(ctx, args), false
+	case toolGetTableSchema:
+		title, _ := args.str("database")
+		dbID, err := t.resolveDatabase(ctx, title)
+		if err != nil {
+			return "error: " + err.Error(), false
+		}
+		return t.s.getTableSchemaResult(ctx, t.userID, dbID, toolArgStrings(call, "tables")), false
+	case "create_dashboard":
+		return t.createDashboard(ctx, args), false
+	case "update_dashboard":
+		return t.updateDashboard(ctx, args), false
+	case "create_script":
+		return t.createScript(ctx, args), false
+	case "update_script":
+		return t.updateScript(ctx, args), false
+	case "create_api":
+		return t.createApi(ctx, args), false
+	case "update_api":
+		return t.updateApi(ctx, args), false
+	case toolReplaceInCode:
+		results, _ := t.executeBatch(ctx, []ChatToolCall{call})
+		return results[0], false
+	default:
+		if t.needsApproval(call.Function.Name) {
+			// Never run here — the loop pauses before reaching execute and
+			// the only resolution is an explicit user approval.
+			return "error: this tool requires user approval and cannot run autonomously", false
+		}
+		return "error: unknown tool", false
+	}
+}
+
+func (t *threadTarget) resolveDatabase(ctx context.Context, title string) (int64, error) {
+	return scriptDBProvider{s: t.s, userID: t.userID}.resolve(ctx, title)
+}
+
+func jsonResult(v any) string {
+	bs, err := json.Marshal(v)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	return string(bs)
+}
+
+func notFoundOr(err error, kind string) string {
+	if errors.Is(err, errNotFound) {
+		return "error: no " + kind + " with that id (see # WORKSPACE)"
+	}
+	return "error: " + err.Error()
+}
+
+// --- reads --
+
+func (t *threadTarget) getDashboard(ctx context.Context, args threadArgs) string {
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	d, err := t.s.fetchDashboard(ctx, t.userID, id)
+	if err != nil {
+		return notFoundOr(err, "dashboard")
+	}
+	return jsonResult(map[string]any{
+		"id": d.ID, "title": d.Title, "description": d.Description, "code": d.Code,
+		"params": d.Params, "databases": d.Databases, "path": fmt.Sprintf("/d/%d", d.ID),
+	})
+}
+
+func (t *threadTarget) getScript(ctx context.Context, args threadArgs) string {
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	sc, err := t.s.fetchScript(ctx, t.userID, id)
+	if err != nil {
+		return notFoundOr(err, "script")
+	}
+	databases := []string{}
+	if rows, err := t.s.db.Query(ctx, `
+		SELECT db.title FROM script_databases sd JOIN databases db ON db.id = sd.database_id
+		WHERE sd.script_id = $1 ORDER BY db.title`, sc.ID); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var title string
+			if err := rows.Scan(&title); err == nil {
+				databases = append(databases, title)
+			}
+		}
+	}
+	out := map[string]any{
+		"id": sc.ID, "title": sc.Title, "description": sc.Description,
+		"schedule": sc.Schedule + " (UTC)", "enabled": sc.Enabled, "code": sc.Code,
+		"databases": databases, "path": fmt.Sprintf("/scripts/%d", sc.ID),
+	}
+	if sc.Schedule == "" {
+		out["schedule"] = "(manual only)"
+	}
+	if len(sc.NextRuns) > 0 {
+		out["nextRuns"] = t.describeRuns(sc.NextRuns)
+	}
+	if sc.EmailAddress != "" {
+		out["inboundEmail"] = sc.EmailAddress + " (mail here runs the script with an `email` event)"
+	}
+	last, err := scanScriptRun(t.s.db.QueryRow(ctx,
+		`SELECT `+scriptRunColumns+` FROM script_runs WHERE script_id = $1 ORDER BY id DESC LIMIT 1`, sc.ID))
+	if err == nil {
+		out["lastRun"] = runSummary(last, threadRunLogMax)
+	}
+	return jsonResult(out)
+}
+
+func runSummary(run *ScriptRun, logMax int) map[string]any {
+	m := map[string]any{
+		"trigger": run.Trigger, "status": run.Status,
+		"startedAt": run.StartedAt.UTC().Format(time.RFC3339),
+	}
+	if run.DurationMs != nil {
+		m["duration"] = (time.Duration(*run.DurationMs) * time.Millisecond).String()
+	}
+	if run.Error != "" {
+		m["error"] = run.Error
+	}
+	if run.Log != "" {
+		m["log"] = tailString(run.Log, logMax)
+	}
+	return m
+}
+
+func (t *threadTarget) getScriptRuns(ctx context.Context, args threadArgs) string {
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	if _, err := t.s.fetchScript(ctx, t.userID, id); err != nil {
+		return notFoundOr(err, "script")
+	}
+	limit, ok := args.integer("limit")
+	if !ok || limit <= 0 {
+		limit = threadRunsDefault
+	}
+	if limit > threadRunsMax {
+		limit = threadRunsMax
+	}
+	rows, err := t.s.db.Query(ctx,
+		`SELECT `+scriptRunColumns+` FROM script_runs WHERE script_id = $1 ORDER BY id DESC LIMIT $2`, id, limit)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	defer rows.Close()
+	runs := []map[string]any{}
+	for rows.Next() {
+		run, err := scanScriptRun(rows)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		runs = append(runs, runSummary(run, threadRunLogMax))
+	}
+	if err := rows.Err(); err != nil {
+		return "error: " + err.Error()
+	}
+	if len(runs) == 0 {
+		return "no runs yet"
+	}
+	return jsonResult(runs)
+}
+
+func (t *threadTarget) getApi(ctx context.Context, args threadArgs) string {
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	a, err := t.s.fetchApi(ctx, t.userID, id)
+	if err != nil {
+		return notFoundOr(err, "api")
+	}
+	out := map[string]any{
+		"id": a.ID, "name": a.Name, "endpoint": "POST /api/q/" + a.Name,
+		"title": a.Title, "description": a.Description, "sql": a.SQL, "params": a.Params,
+		"path": fmt.Sprintf("/apis/%d", a.ID),
+	}
+	if a.DatabaseID != nil {
+		if row, err := t.s.fetchDatabase(ctx, t.userID, *a.DatabaseID); err == nil {
+			out["database"] = row.Title
+		}
+	}
+	return jsonResult(out)
+}
+
+// --- dashboards --
+
+func (t *threadTarget) createDashboard(ctx context.Context, args threadArgs) string {
+	title, _ := args.str("title")
+	code, _ := args.str("code")
+	desc, _ := args.str("description")
+	if strings.TrimSpace(title) == "" {
+		return "error: missing title"
+	}
+	if strings.TrimSpace(code) == "" {
+		return "error: missing code"
+	}
+	params, msg := t.s.verifyDashboardCode(ctx, t.userID, code)
+	if msg != "" {
+		return "error: verification failed: " + msg
+	}
+	d := &Dashboard{Title: strings.TrimSpace(title), Description: strings.TrimSpace(desc), Code: code, Params: params}
+	if err := t.s.createDashboardRow(ctx, t.userID, d); err != nil {
+		return "error: " + err.Error()
+	}
+	t.remember("dashboard", d.ID, d.Title)
+	return fmt.Sprintf("ok: created dashboard %d %q (path /d/%d)", d.ID, d.Title, d.ID)
+}
+
+func (t *threadTarget) updateDashboard(ctx context.Context, args threadArgs) string {
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	d, err := t.s.fetchDashboard(ctx, t.userID, id)
+	if err != nil {
+		return notFoundOr(err, "dashboard")
+	}
+	changed := false
+	if v, ok := args.str("title"); ok {
+		if strings.TrimSpace(v) == "" {
+			return "error: title must not be empty"
+		}
+		d.Title = strings.TrimSpace(v)
+		changed = true
+	}
+	if v, ok := args.str("description"); ok {
+		d.Description = strings.TrimSpace(v)
+		changed = true
+	}
+	if code, ok := args.str("code"); ok {
+		if strings.TrimSpace(code) == "" {
+			return "error: code must not be empty"
+		}
+		params, msg := t.s.verifyDashboardCode(ctx, t.userID, code)
+		if msg != "" {
+			return "error: verification failed: " + msg
+		}
+		d.Code = code
+		d.Params = params
+		changed = true
+	}
+	if !changed {
+		return "error: nothing to change (give title, description and/or code)"
+	}
+	if err := t.s.updateDashboardRow(ctx, t.userID, d); err != nil {
+		return "error: " + err.Error()
+	}
+	t.remember("dashboard", d.ID, d.Title)
+	return fmt.Sprintf("ok: updated dashboard %d %q (path /d/%d)", d.ID, d.Title, d.ID)
+}
+
+// --- scripts --
+
+// scheduleResult validates a schedule and describes its next runs.
+func (t *threadTarget) scheduleResult(schedule string) (string, error) {
+	runs, err := nextRuns(schedule, time.Now(), nextRunsShown)
+	if err != nil {
+		return "", err
+	}
+	if len(runs) == 0 {
+		return "manual only", nil
+	}
+	return "next runs: " + t.describeRuns(runs), nil
+}
+
+func (t *threadTarget) createScript(ctx context.Context, args threadArgs) string {
+	title, _ := args.str("title")
+	code, _ := args.str("code")
+	desc, _ := args.str("description")
+	schedule, _ := args.str("schedule")
+	if strings.TrimSpace(title) == "" {
+		return "error: missing title"
+	}
+	if strings.TrimSpace(code) == "" {
+		return "error: missing code"
+	}
+	if err := jsrun.Check(code); err != nil {
+		return "error: " + err.Error()
+	}
+	schedule = strings.TrimSpace(schedule)
+	when, err := t.scheduleResult(schedule)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	sc := &Script{Title: strings.TrimSpace(title), Description: strings.TrimSpace(desc), Code: code, Schedule: schedule, Enabled: true}
+	saved, err := t.s.insertScriptRow(ctx, t.userID, sc)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	t.remember("script", saved.ID, saved.Title)
+	return fmt.Sprintf("ok: created script %d %q (path /scripts/%d), %s", saved.ID, saved.Title, saved.ID, when)
+}
+
+func (t *threadTarget) updateScript(ctx context.Context, args threadArgs) string {
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	sc, err := t.s.fetchScript(ctx, t.userID, id)
+	if err != nil {
+		return notFoundOr(err, "script")
+	}
+	changed := false
+	if v, ok := args.str("title"); ok {
+		if strings.TrimSpace(v) == "" {
+			return "error: title must not be empty"
+		}
+		sc.Title = strings.TrimSpace(v)
+		changed = true
+	}
+	if v, ok := args.str("description"); ok {
+		sc.Description = strings.TrimSpace(v)
+		changed = true
+	}
+	if code, ok := args.str("code"); ok {
+		if strings.TrimSpace(code) == "" {
+			return "error: code must not be empty"
+		}
+		if err := jsrun.Check(code); err != nil {
+			return "error: " + err.Error()
+		}
+		sc.Code = code
+		changed = true
+	}
+	if v, ok := args.str("schedule"); ok {
+		sc.Schedule = strings.TrimSpace(v)
+		changed = true
+	}
+	if v, ok := args.boolean("enabled"); ok {
+		sc.Enabled = v
+		changed = true
+	}
+	if !changed {
+		return "error: nothing to change (give title, description, code, schedule and/or enabled)"
+	}
+	when, err := t.scheduleResult(sc.Schedule)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	saved, err := t.s.updateScriptRow(ctx, t.userID, sc)
+	if err != nil {
+		return notFoundOr(err, "script")
+	}
+	t.remember("script", saved.ID, saved.Title)
+	if !saved.Enabled {
+		when = "disabled"
+	}
+	return fmt.Sprintf("ok: updated script %d %q (path /scripts/%d), %s", saved.ID, saved.Title, saved.ID, when)
+}
+
+// --- apis --
+
+// verifyApiSQL checks a would-be statement is a single write that prepares
+// cleanly against database dbID, and returns the inferred params.
+func (t *threadTarget) verifyApiSQL(ctx context.Context, dbID int64, sql string) ([]BindParam, string) {
+	if strings.TrimSpace(sql) == "" {
+		return nil, "sql must not be empty"
+	}
+	if !isWriteStatement(sql) {
+		return nil, "an API's SQL must be an INSERT, UPDATE, or DELETE"
+	}
+	params, err := t.s.inferParamsForDB(ctx, t.userID, dbID, sql)
+	if err != nil {
+		return nil, userQueryError(err)
+	}
+	return params, ""
+}
+
+var apiNameRe = regexp.MustCompile(queryNamePattern)
+
+func (t *threadTarget) createApi(ctx context.Context, args threadArgs) string {
+	name, _ := args.str("name")
+	title, _ := args.str("title")
+	desc, _ := args.str("description")
+	dbTitle, _ := args.str("database")
+	sql, _ := args.str("sql")
+	name = strings.TrimSpace(strings.ToLower(name))
+	if !apiNameRe.MatchString(name) {
+		return "error: name must match " + queryNamePattern + " — hyphens, not underscores"
+	}
+	if strings.TrimSpace(title) == "" {
+		return "error: missing title"
+	}
+	dbID, err := t.resolveDatabase(ctx, dbTitle)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	params, msg := t.verifyApiSQL(ctx, dbID, sql)
+	if msg != "" {
+		return "error: verification failed: " + msg
+	}
+	a := &Api{Name: name, Title: strings.TrimSpace(title), Description: strings.TrimSpace(desc), SQL: sql, Params: params, DatabaseID: &dbID}
+	if err := t.s.insertApiRow(ctx, t.userID, a); err != nil {
+		if isUniqueViolation(err) {
+			return "error: an api with this name already exists"
+		}
+		return "error: " + err.Error()
+	}
+	t.remember("api", a.ID, a.Title)
+	return fmt.Sprintf("ok: created api %d %q at POST /api/q/%s (path /apis/%d); its key is shown on that page", a.ID, a.Title, a.Name, a.ID)
+}
+
+func (t *threadTarget) updateApi(ctx context.Context, args threadArgs) string {
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	a, err := t.s.fetchApi(ctx, t.userID, id)
+	if err != nil {
+		return notFoundOr(err, "api")
+	}
+	changed := false
+	if v, ok := args.str("name"); ok {
+		v = strings.TrimSpace(strings.ToLower(v))
+		if !apiNameRe.MatchString(v) {
+			return "error: name must match " + queryNamePattern + " — hyphens, not underscores"
+		}
+		a.Name = v
+		changed = true
+	}
+	if v, ok := args.str("title"); ok {
+		if strings.TrimSpace(v) == "" {
+			return "error: title must not be empty"
+		}
+		a.Title = strings.TrimSpace(v)
+		changed = true
+	}
+	if v, ok := args.str("description"); ok {
+		a.Description = strings.TrimSpace(v)
+		changed = true
+	}
+	if v, ok := args.str("database"); ok {
+		dbID, err := t.resolveDatabase(ctx, v)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		a.DatabaseID = &dbID
+		changed = true
+	}
+	sql := a.SQL
+	if v, ok := args.str("sql"); ok {
+		sql = v
+		changed = true
+	}
+	if !changed {
+		return "error: nothing to change (give name, title, description, database and/or sql)"
+	}
+	if a.DatabaseID == nil {
+		return "error: the api has no database; give one"
+	}
+	// The SQL is re-verified whenever it or the database changed.
+	params, msg := t.verifyApiSQL(ctx, *a.DatabaseID, sql)
+	if msg != "" {
+		return "error: verification failed: " + msg
+	}
+	a.SQL = sql
+	a.Params = params
+	if err := t.s.updateApiRow(ctx, t.userID, a); err != nil {
+		if isUniqueViolation(err) {
+			return "error: an api with this name already exists"
+		}
+		return notFoundOr(err, "api")
+	}
+	t.remember("api", a.ID, a.Title)
+	return fmt.Sprintf("ok: updated api %d %q at POST /api/q/%s (path /apis/%d)", a.ID, a.Title, a.Name, a.ID)
+}
+
+// --- replace_in_code --
+
+// replaceKey identifies the entity a replace_in_code call targets.
+func replaceKey(call ChatToolCall) (kind string, id int64) {
+	args, ok := parseThreadArgs(call)
+	if !ok {
+		return "", 0
+	}
+	kind, _ = args.str("kind")
+	id, _ = args.id()
+	return strings.ToLower(strings.TrimSpace(kind)), id
+}
+
+// executeBatch applies consecutive replace_in_code calls. Calls on the same
+// entity (consecutive, same kind and id) are one all-or-nothing change:
+// applied to a working copy in order, verified once, persisted once. A run
+// on a different entity is its own change.
+func (t *threadTarget) executeBatch(ctx context.Context, calls []ChatToolCall) ([]string, bool) {
+	results := make([]string, len(calls))
+	for i := 0; i < len(calls); {
+		kind, id := replaceKey(calls[i])
+		j := i + 1
+		for j < len(calls) {
+			k, d := replaceKey(calls[j])
+			if k != kind || d != id {
+				break
+			}
+			j++
+		}
+		copy(results[i:j], t.replaceIn(ctx, kind, id, calls[i:j]))
+		i = j
+	}
+	return results, false
+}
+
+func (t *threadTarget) replaceIn(ctx context.Context, kind string, id int64, calls []ChatToolCall) []string {
+	if id <= 0 {
+		return sameResult(len(calls), "error: missing id")
+	}
+	switch kind {
+	case "dashboard":
+		d, err := t.s.fetchDashboard(ctx, t.userID, id)
+		if err != nil {
+			return sameResult(len(calls), notFoundOr(err, "dashboard"))
+		}
+		work, failures, ok := applyReplacements(d.Code, calls)
+		if !ok {
+			return failures
+		}
+		params, msg := t.s.verifyDashboardCode(ctx, t.userID, work)
+		if msg != "" {
+			return sameResult(len(calls), "error: verification failed: "+msg)
+		}
+		d.Code, d.Params = work, params
+		if err := t.s.updateDashboardRow(ctx, t.userID, d); err != nil {
+			return sameResult(len(calls), "error: "+err.Error())
+		}
+		return sameResult(len(calls), "ok")
+	case "script":
+		sc, err := t.s.fetchScript(ctx, t.userID, id)
+		if err != nil {
+			return sameResult(len(calls), notFoundOr(err, "script"))
+		}
+		work, failures, ok := applyReplacements(sc.Code, calls)
+		if !ok {
+			return failures
+		}
+		if err := jsrun.Check(work); err != nil {
+			return sameResult(len(calls), "error: "+err.Error())
+		}
+		sc.Code = work
+		if _, err := t.s.updateScriptRow(ctx, t.userID, sc); err != nil {
+			return sameResult(len(calls), "error: "+err.Error())
+		}
+		return sameResult(len(calls), "ok")
+	case "api":
+		a, err := t.s.fetchApi(ctx, t.userID, id)
+		if err != nil {
+			return sameResult(len(calls), notFoundOr(err, "api"))
+		}
+		if a.DatabaseID == nil {
+			return sameResult(len(calls), "error: the api has no database")
+		}
+		work, failures, ok := applyReplacements(a.SQL, calls)
+		if !ok {
+			return failures
+		}
+		params, msg := t.verifyApiSQL(ctx, *a.DatabaseID, work)
+		if msg != "" {
+			return sameResult(len(calls), "error: verification failed: "+msg)
+		}
+		a.SQL, a.Params = work, params
+		if err := t.s.updateApiRow(ctx, t.userID, a); err != nil {
+			return sameResult(len(calls), "error: "+err.Error())
+		}
+		return sameResult(len(calls), "ok")
+	default:
+		return sameResult(len(calls), `error: kind must be "dashboard", "script" or "api"`)
+	}
+}
+
+// --- consent-gated tools ------------------------------------------------------
+
+// runApproved runs a call the user approved — the only place these run.
+func (t *threadTarget) runApproved(ctx context.Context, call ChatToolCall) string {
+	args, ok := parseThreadArgs(call)
+	if !ok {
+		return "error: invalid arguments"
+	}
+	switch call.Function.Name {
+	case toolExecuteSQL:
+		title, _ := args.str("database")
+		dbID, err := t.resolveDatabase(ctx, title)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		sql, _ := args.str("sql")
+		return t.s.executeDatabaseSQL(ctx, t.userID, dbID, sql)
+	case toolRunScript:
+		id, ok := args.id()
+		if !ok {
+			return "error: missing id"
+		}
+		sc, err := t.s.fetchScript(ctx, t.userID, id)
+		if err != nil {
+			return notFoundOr(err, "script")
+		}
+		return t.s.runScriptForAgent(ctx, t.userID, sc)
+	case "delete_dashboard":
+		return t.deleteRow(ctx, args, "dashboard", "dashboards")
+	case "delete_script":
+		return t.deleteRow(ctx, args, "script", "scripts")
+	case "delete_api":
+		return t.deleteRow(ctx, args, "api", "apis")
+	case "delete_database":
+		id, ok := args.id()
+		if !ok {
+			return "error: missing id"
+		}
+		n, err := t.s.databaseInUse(ctx, t.userID, id)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		if n > 0 {
+			return fmt.Sprintf("error: this database is still used by %d dashboard(s), api(s) or script(s); move or delete them first", n)
+		}
+		return t.deleteRow(ctx, args, "database", "databases")
+	default:
+		return "error: unknown tool"
+	}
+}
+
+// deleteRow deletes the user's row id from table, reporting a miss as such.
+func (t *threadTarget) deleteRow(ctx context.Context, args threadArgs, kind, table string) string {
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	tag, err := t.s.db.Exec(ctx, `DELETE FROM `+table+` WHERE id = $1 AND user_id = $2`, id, t.userID)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if tag.RowsAffected() == 0 {
+		return "error: no " + kind + " with that id (see # WORKSPACE)"
+	}
+	return fmt.Sprintf("ok: deleted %s %d", kind, id)
+}
+
+// describePending renders a consent-gated call for the approval list: the
+// SQL and its database, or a label for a run or a delete.
+func (t *threadTarget) describePending(call ChatToolCall) agentPendingQuery {
+	switch call.Function.Name {
+	case toolExecuteSQL:
+		return agentPendingQuery{ToolCallID: call.ID, SQL: toolArgString(call, "sql"), Database: toolArgString(call, "database")}
+	case toolRunScript:
+		return agentPendingQuery{ToolCallID: call.ID, Label: "Run " + t.entityLabel("script", toolArgID(call))}
+	default:
+		return agentPendingQuery{ToolCallID: call.ID, Label: t.describeCall(call)}
+	}
+}
+
+// describeCall labels a tool call for the progress stream and the rendered
+// transcript, naming the entity when the title is known.
+func (t *threadTarget) describeCall(call ChatToolCall) string {
+	name := call.Function.Name
+	id := toolArgID(call)
+	switch name {
+	case "get_dashboard":
+		return "Reading " + t.entityLabel("dashboard", id)
+	case "get_script":
+		return "Reading " + t.entityLabel("script", id)
+	case "get_script_runs":
+		return "Reading runs of " + t.entityLabel("script", id)
+	case "get_api":
+		return "Reading " + t.entityLabel("api", id)
+	case toolGetTableSchema:
+		return "Reading schema of " + toolArgString(call, "database")
+	case "create_dashboard":
+		return "Creating dashboard “" + toolArgString(call, "title") + "”"
+	case "create_script":
+		return "Creating script “" + toolArgString(call, "title") + "”"
+	case "create_api":
+		return "Creating API “" + toolArgString(call, "title") + "”"
+	case "update_dashboard":
+		return "Updating " + t.entityLabel("dashboard", id)
+	case "update_script":
+		return "Updating " + t.entityLabel("script", id)
+	case "update_api":
+		return "Updating " + t.entityLabel("api", id)
+	case toolReplaceInCode:
+		kind, id := replaceKey(call)
+		return "Editing " + t.entityLabel(kind, id)
+	case toolExecuteSQL:
+		return "Running SQL on " + toolArgString(call, "database")
+	case toolRunScript:
+		return "Running " + t.entityLabel("script", id)
+	case "delete_dashboard":
+		return "Deleting " + t.entityLabel("dashboard", id)
+	case "delete_script":
+		return "Deleting " + t.entityLabel("script", id)
+	case "delete_api":
+		return "Deleting " + t.entityLabel("api", id)
+	case "delete_database":
+		return "Deleting " + t.entityLabel("database", id)
+	}
+	return ""
+}
+
+// callLabels labels every tool call in a transcript (see describeCall), for
+// the client to show against the assistant's messages. The title cache is
+// filled from the catalog first so labels can name entities.
+func (t *threadTarget) callLabels(ctx context.Context, transcript []ChatMessage) map[string]string {
+	t.loadTitles(ctx)
+	labels := map[string]string{}
+	for _, m := range transcript {
+		if m.Role != "assistant" {
+			continue
+		}
+		for _, c := range m.ToolCalls {
+			if l := t.describeCall(c); l != "" {
+				labels[c.ID] = l
+			}
+		}
+	}
+	return labels
+}
+
+// loadTitles fills the title cache from the catalog (what ephemeral does as
+// a side effect), for labelling outside a turn.
+func (t *threadTarget) loadTitles(ctx context.Context) {
+	if dbs, err := t.s.databaseTitles(ctx, t.userID); err == nil {
+		for _, db := range dbs {
+			t.remember("database", db.ID, db.Title)
+		}
+	}
+	t.catalogDashboards(ctx)
+	t.catalogScripts(ctx)
+	t.catalogApis(ctx)
+}

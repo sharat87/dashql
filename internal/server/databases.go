@@ -371,14 +371,7 @@ func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid := currentUser(r).ID
-	var refCount int
-	err := s.db.QueryRow(r.Context(), `
-		SELECT (SELECT count(*) FROM dashboard_databases dd JOIN dashboards da ON da.id = dd.dashboard_id
-		        WHERE dd.database_id = $1 AND da.user_id = $2)
-		     + (SELECT count(*) FROM apis WHERE database_id = $1 AND user_id = $2)
-		     + (SELECT count(*) FROM script_databases sd JOIN scripts sc ON sc.id = sd.script_id
-		        WHERE sd.database_id = $1 AND sc.user_id = $2)
-	`, id, uid).Scan(&refCount)
+	refCount, err := s.databaseInUse(r.Context(), uid, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -397,6 +390,20 @@ func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// databaseInUse counts the user's dashboards, apis and scripts that use
+// database id — the delete guard: a database still referenced can't go.
+func (s *Server) databaseInUse(ctx context.Context, userID, id int64) (int, error) {
+	var refCount int
+	err := s.db.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM dashboard_databases dd JOIN dashboards da ON da.id = dd.dashboard_id
+		        WHERE dd.database_id = $1 AND da.user_id = $2)
+		     + (SELECT count(*) FROM apis WHERE database_id = $1 AND user_id = $2)
+		     + (SELECT count(*) FROM script_databases sd JOIN scripts sc ON sc.id = sd.script_id
+		        WHERE sd.database_id = $1 AND sc.user_id = $2)
+	`, id, userID).Scan(&refCount)
+	return refCount, err
 }
 
 // --- small helpers ---------------------------------------------------------

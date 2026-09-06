@@ -198,19 +198,7 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 	}
 	a.Params = params
 
-	key, err := newApiKey()
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	err = s.db.QueryRow(r.Context(), `
-		INSERT INTO apis (name, title, description, sql, params, database_id, api_key, user_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id, created_at, updated_at
-	`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params),
-		a.DatabaseID, key, uid,
-	).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
-	if err != nil {
+	if err := s.insertApiRow(r.Context(), uid, &a); err != nil {
 		if isUniqueViolation(err) {
 			http.Error(w, `{"error":"an api with this name already exists"}`, http.StatusConflict)
 			return
@@ -218,8 +206,46 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"api": a, "created": true, "apiKey": a.ApiKey})
+}
+
+// insertApiRow creates an API for userID from a (validated, params already
+// inferred), minting its key. It fills in a.ID, a.ApiKey and the timestamps.
+// A duplicate name surfaces as the unique violation for the caller to map.
+func (s *Server) insertApiRow(ctx context.Context, userID int64, a *Api) error {
+	key, err := newApiKey()
+	if err != nil {
+		return err
+	}
+	err = s.db.QueryRow(ctx, `
+		INSERT INTO apis (name, title, description, sql, params, database_id, api_key, user_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		RETURNING id, created_at, updated_at
+	`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params),
+		a.DatabaseID, key, userID,
+	).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
+	if err != nil {
+		return err
+	}
 	a.ApiKey = key
-	writeJSON(w, http.StatusOK, map[string]any{"api": a, "created": true, "apiKey": key})
+	return nil
+}
+
+// updateApiRow writes every editable field of a (by a.ID, scoped to
+// userID); the key is untouched. A duplicate name surfaces as the unique
+// violation, another user's row as errNotFound.
+func (s *Server) updateApiRow(ctx context.Context, userID int64, a *Api) error {
+	err := s.db.QueryRow(ctx, `
+		UPDATE apis
+		SET name = $1, title = $2, description = $3, sql = $4, params = $5, database_id = $6
+		WHERE id = $7 AND user_id = $8
+		RETURNING created_at, updated_at
+	`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, a.ID, userID,
+	).Scan(&a.CreatedAt, &a.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errNotFound
+	}
+	return err
 }
 
 // getApi handles GET /api/apis/{id}.
@@ -284,14 +310,7 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 	}
 	a.Params = params
 
-	err = s.db.QueryRow(r.Context(), `
-		UPDATE apis
-		SET name = $1, title = $2, description = $3, sql = $4, params = $5, database_id = $6
-		WHERE id = $7 AND user_id = $8
-		RETURNING created_at, updated_at
-	`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, a.ID, uid,
-	).Scan(&a.CreatedAt, &a.UpdatedAt)
-	if err != nil {
+	if err := s.updateApiRow(r.Context(), uid, a); err != nil {
 		if isUniqueViolation(err) {
 			http.Error(w, `{"error":"an api with this name already exists"}`, http.StatusConflict)
 			return
