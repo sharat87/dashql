@@ -188,7 +188,11 @@ func verifySvixSignature(raw []byte, id, timestamp, signature string) bool {
 		return false
 	}
 	signed := id + "." + timestamp + "." + string(raw)
-	mac := hmac.New(sha256.New, []byte(strings.TrimPrefix(secret, "whsec_")))
+	key, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(secret, "whsec_"))
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(signed))
 	expected := base64.StdEncoding.EncodeToString(mac.Sum(nil))
 	for _, part := range strings.Split(signature, " ") {
