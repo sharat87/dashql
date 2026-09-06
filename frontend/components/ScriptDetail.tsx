@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact"
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { Script, ScriptRun } from "../types"
 import {
@@ -151,22 +152,6 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 					</a>
 					<DeleteButton id={script.id} />
 				</div>
-				<div class="d-flex flex-wrap gap-3 small text-body-secondary">
-					<span>
-						Schedule:{" "}
-						<code class="text-reset">{script.schedule || "manual only"}</code>
-						{script.schedule && <> UTC</>}
-					</span>
-					{!script.enabled ? (
-						<span class="text-warning-emphasis">Disabled</span>
-					) : script.nextRuns && script.nextRuns.length > 0 ? (
-						<span>
-							Next runs {relativeTime(script.nextRuns[0])}:{" "}
-							{script.nextRuns.map((r) => formatDateTime(r)).join(", ")}{" "}
-							<span class="text-body-tertiary">(your time)</span>
-						</span>
-					) : null}
-				</div>
 				{script.description && (
 					<p class="text-body-secondary mb-0 text-break">
 						{script.description}
@@ -188,7 +173,9 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 				)}
 			</header>
 
-			<InboundEmailSection
+			<ScheduleTriggerSection script={script} />
+
+			<EmailTriggerSection
 				address={emailAddress ?? script.emailAddress}
 				regenerating={regenerating}
 				onRegenerate={() => void handleRegenerate()}
@@ -212,10 +199,86 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 	)
 }
 
-// InboundEmailSection shows the script's email address and how mail to it
+// Every trigger reads the same way: a heading with its glyph, its current
+// state beneath, and help that stays out of the way until asked for. The
+// question mark is a one-shot — once the help is out, it stays out for the
+// life of the page and the button is gone.
+function TriggerSection({
+	title,
+	icon,
+	help,
+	children,
+}: {
+	title: string
+	icon: string
+	help: ComponentChildren
+	children: ComponentChildren
+}) {
+	const [helpShown, setHelpShown] = useState(false)
+	return (
+		<section class="vstack gap-2">
+			<div class="d-flex align-items-center gap-2">
+				<h2 class="h5 mb-0 d-flex align-items-center gap-2">
+					<i class={`bi ${icon} text-body-tertiary`} />
+					{title}
+				</h2>
+				{!helpShown && (
+					<button
+						type="button"
+						class="btn btn-link small text-decoration-none text-body-tertiary"
+						aria-label={`What is the ${title.toLowerCase()}?`}
+						title={`What is the ${title.toLowerCase()}?`}
+						onClick={() => setHelpShown(true)}
+					>
+						<i class="bi bi-question-circle" />
+					</button>
+				)}
+			</div>
+			{helpShown && <p class="text-body-secondary small mb-0">{help}</p>}
+			{children}
+		</section>
+	)
+}
+
+// ScheduleTriggerSection: the cron the scheduler fires on, and when it next
+// fires in the reader's own zone.
+function ScheduleTriggerSection({ script }: { script: Script }) {
+	return (
+		<TriggerSection
+			title="Schedule trigger"
+			icon="bi-clock"
+			help={
+				<>
+					A 5-field cron expression, always in UTC, run by the scheduler. Ask
+					the agent for the timing in your own words ("every weekday at 7pm my
+					time") and it writes the cron. Without one the script runs only when
+					another trigger fires it, or from "Run now".
+				</>
+			}
+		>
+			<div class="d-flex flex-wrap gap-3 small text-body-secondary">
+				<span>
+					<code class="text-reset">{script.schedule || "manual only"}</code>
+					{script.schedule && <> UTC</>}
+				</span>
+				{!script.enabled ? (
+					<span class="text-warning-emphasis">Disabled</span>
+				) : script.nextRuns && script.nextRuns.length > 0 ? (
+					<span>
+						Next runs {relativeTime(script.nextRuns[0])}:{" "}
+						{script.nextRuns.map((r) => formatDateTime(r)).join(", ")}{" "}
+						<span class="text-body-tertiary">(your time)</span>
+					</span>
+				) : null}
+			</div>
+		</TriggerSection>
+	)
+}
+
+// EmailTriggerSection shows the script's email address and how mail to it
 // behaves: one run per received message, with the message passed to
 // main(event) as an `email` event (`event.from`, `event.subject`, …).
-function InboundEmailSection({
+function EmailTriggerSection({
 	address,
 	regenerating,
 	onRegenerate,
@@ -225,15 +288,20 @@ function InboundEmailSection({
 	onRegenerate: () => void
 }) {
 	return (
-		<section class="vstack gap-2">
-			<h2 class="h5 mb-0">Email trigger</h2>
-			<p class="text-body-secondary small mb-0">
-				An email to this address runs the script, with the message passed to{" "}
-				<code>main(event)</code> as an <code>event</code> of type{" "}
-				<code>email</code>: <code>event.from</code>, <code>event.subject</code>,{" "}
-				<code>event.text</code>, <code>event.html</code>, and{" "}
-				<code>event.attachments</code> (names only).
-			</p>
+		<TriggerSection
+			title="Email trigger"
+			icon="bi-envelope"
+			help={
+				<>
+					An email to this address runs the script, with the message passed to{" "}
+					<code>main(event)</code> as an <code>event</code> of type{" "}
+					<code>email</code>: <code>event.from</code>,{" "}
+					<code>event.subject</code>, <code>event.text</code>,{" "}
+					<code>event.html</code>, and <code>event.attachments</code> (names
+					only).
+				</>
+			}
+		>
 			{address ? (
 				<div class="d-flex align-items-center gap-2">
 					<code class="text-break flex-grow-1">{address}</code>
@@ -259,7 +327,7 @@ function InboundEmailSection({
 							: "Create address"}
 				</button>
 			</div>
-		</section>
+		</TriggerSection>
 	)
 }
 
