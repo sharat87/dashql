@@ -498,6 +498,8 @@ export interface ThreadDetail {
 	pendingQueries: AgentPendingQuery[] | null
 	// A human label per tool call, by tool_call id.
 	labels: Record<string, string>
+	// What a running turn is doing right now, when this server runs it.
+	progress?: string
 }
 
 export function getThread(id: number | string): Promise<ThreadDetail> {
@@ -506,6 +508,19 @@ export function getThread(id: number | string): Promise<ThreadDetail> {
 
 export async function deleteThread(id: number | string): Promise<void> {
 	await request(`/api/agent/threads/${id}`, { method: "DELETE" })
+}
+
+// stopThread cancels the thread's running turn. It ends after its current
+// step and the transcript is saved as it stands.
+export async function stopThread(id: number | string): Promise<void> {
+	await request(`/api/agent/threads/${id}/stop`, { method: "POST" })
+}
+
+// changed tells the rest of the app (the sidebar) that entities may have
+// been created, renamed or deleted — after every agent turn.
+export const CHANGED_EVENT = "dashql:changed"
+export function announceChanged() {
+	window.dispatchEvent(new Event(CHANGED_EVENT))
 }
 
 // threadChat runs one turn of the global agent and reports the stream's

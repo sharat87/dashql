@@ -129,6 +129,7 @@ export function EntityAgentPane({
 					onDenyAll={chat.denyAll}
 					progress={chat.progress}
 					labels={chat.labels}
+					onStop={chat.stop}
 					intro={intro}
 					placeholder={placeholder}
 				/>

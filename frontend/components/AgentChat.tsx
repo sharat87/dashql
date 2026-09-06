@@ -26,6 +26,8 @@ interface AgentChatProps {
 	// A label per tool call (by tool_call id) from the server, preferred over
 	// the client's name-based guess when present.
 	labels?: Record<string, string>
+	// Cancels the in-flight turn; shown as a Stop button while sending.
+	onStop?: () => void
 }
 
 export interface ProgressStep {
@@ -50,6 +52,7 @@ export function AgentChat({
 	placeholder,
 	progress,
 	labels,
+	onStop,
 }: AgentChatProps) {
 	const textareaRef = useRef<HTMLTextAreaElement>(null)
 	const threadRef = useRef<HTMLDivElement>(null)
@@ -66,6 +69,13 @@ export function AgentChat({
 		const el = threadRef.current
 		if (el) el.scrollTop = el.scrollHeight
 	}, [messages, sending, pendingApproval, progress])
+
+	// Tool results by the call they answer, so an activity line can show what
+	// the tool actually returned.
+	const results: Record<string, string> = {}
+	for (const m of messages) {
+		if (m.role === "tool" && m.tool_call_id) results[m.tool_call_id] = m.content
+	}
 
 	function submit() {
 		const ta = textareaRef.current
@@ -93,7 +103,7 @@ export function AgentChat({
 					<p class="text-body-secondary small mb-0">{intro}</p>
 				) : (
 					messages.map((m, i) => (
-						<MessageBubble key={i} msg={m} labels={labels} />
+						<MessageBubble key={i} msg={m} labels={labels} results={results} />
 					))
 				)}
 				{sending && !pendingApproval && (
@@ -103,6 +113,7 @@ export function AgentChat({
 								? progress
 								: [{ kind: "thinking", text: "" }]
 						}
+						onStop={onStop}
 					/>
 				)}
 				{pendingApproval && (
@@ -158,8 +169,14 @@ export function AgentChat({
 
 // The in-flight turn: every step so far, the current one with a spinner and
 // the finished ones ticked, so a long multi-step turn reads as progress
-// rather than a stalled spinner.
-function Progress({ steps }: { steps: ProgressStep[] }) {
+// rather than a stalled spinner — and a Stop button.
+function Progress({
+	steps,
+	onStop,
+}: {
+	steps: ProgressStep[]
+	onStop?: () => void
+}) {
 	return (
 		<div class="vstack gap-1 text-body-secondary small">
 			{steps.map((step, i) => {
@@ -179,6 +196,18 @@ function Progress({ steps }: { steps: ProgressStep[] }) {
 					</div>
 				)
 			})}
+			{onStop && (
+				<div>
+					<button
+						type="button"
+						class="btn btn-outline-secondary small"
+						onClick={onStop}
+					>
+						<i class="bi bi-stop-fill" />
+						Stop
+					</button>
+				</div>
+			)}
 		</div>
 	)
 }
@@ -444,9 +473,11 @@ function ApprovalList({
 function MessageBubble({
 	msg,
 	labels,
+	results,
 }: {
 	msg: ChatMessage
 	labels?: Record<string, string>
+	results: Record<string, string>
 }) {
 	// Tool-role results are not rendered as bubbles — the assistant's activity
 	// line already acknowledges the edit (and execute_sql results surface via
@@ -478,16 +509,47 @@ function MessageBubble({
 				style={{ maxWidth: "85%" }}
 			>
 				{msg.content && <Markdown text={msg.content} />}
-				{toolCalls.map((tc, i) => (
-					<div
-						key={i}
-						class="small text-body-secondary d-flex align-items-center gap-1"
-					>
-						<i class="bi bi-wrench-adjustable" />
-						{labels?.[tc.id] ??
-							toolActivityLabel(tc.function.name, tc.function.arguments)}
-					</div>
-				))}
+				{toolCalls.map((tc, i) => {
+					const label =
+						labels?.[tc.id] ??
+						toolActivityLabel(tc.function.name, tc.function.arguments)
+					const result = results[tc.id]
+					const failed =
+						result !== undefined &&
+						(result.startsWith("error") || result.startsWith("status: error"))
+					// A call with a result opens to show it; one still pending
+					// (awaiting approval, or cut short) has nothing to show yet.
+					if (result === undefined) {
+						return (
+							<div
+								key={i}
+								class="small text-body-secondary d-flex align-items-center gap-1"
+							>
+								<i class="bi bi-wrench-adjustable" />
+								{label}
+							</div>
+						)
+					}
+					return (
+						<details key={i} class="small text-body-secondary">
+							<summary
+								class={`d-flex align-items-center gap-1 ${failed ? "text-danger" : ""}`}
+								style={{ cursor: "pointer" }}
+							>
+								<i
+									class={`bi ${failed ? "bi-exclamation-circle" : "bi-wrench-adjustable"}`}
+								/>
+								{label}
+							</summary>
+							<pre
+								class="bg-body-secondary p-2 rounded mt-1 mb-0 overflow-auto"
+								style={{ whiteSpace: "pre-wrap", maxHeight: "16rem" }}
+							>
+								{result}
+							</pre>
+						</details>
+					)
+				})}
 			</div>
 		</div>
 	)

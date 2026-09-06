@@ -248,6 +248,9 @@ export interface AgentThread {
 	title: string
 	focusKind?: ThreadFocus["kind"]
 	focusId?: number
+	// True while a turn is in flight on the server (it runs on even when no
+	// client is watching; open the thread to follow it).
+	running: boolean
 	createdAt: string
 	updatedAt: string
 }
@@ -267,12 +270,15 @@ export type ThreadEvent =
 			messages: ChatMessage[]
 			stopped: boolean
 			awaitingApproval: boolean
+			// The turn was cut short: a stop, or the server's time cap.
+			interrupted: boolean
 			pendingQueries?: AgentPendingQuery[]
 			labels: Record<string, string>
 	  }
 	| {
 			type: "error"
 			error: string
+			thread?: AgentThread
 			messages?: ChatMessage[]
 			labels?: Record<string, string>
 	  }

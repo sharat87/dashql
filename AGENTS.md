@@ -124,8 +124,16 @@ owner has built software this way for 20+ years; follow it, don't fight it.
     newline-delimited JSON events: `thread` first, then `thinking` / `tool`
     (`text` is the label) as the turn progresses, and `done` (the thread,
     transcript, `awaitingApproval`, `pendingQueries`, `labels`) or `error`
-    last. A turn runs detached from the request (10 min cap) and is
-    serialised per thread (a second message while one runs is a `409`).
+    last, plus `POST /api/agent/threads/{id}/stop`. A turn runs detached
+    from the request (10 min cap), is serialised per thread (a second
+    message while one runs is a `409`), marks the thread `running`
+    (`running_since`) and checkpoints the transcript after every round, so
+    a reload mid-turn shows the turn so far (the GET carries `running` and
+    `progress`, the client polls until it ends), a stop cancels it (the
+    transcript is closed out: unanswered non-consent calls get a "stopped"
+    result), and `RepairThreads` at boot closes out whatever a restart
+    interrupted. Every turn's end raises the client-side `dashql:changed`
+    event, which the sidebar refetches on.
 
 ## Dashboards (JavaScript that describes widgets)
 

@@ -133,13 +133,21 @@ func (p agentProgress) tool(t agentTarget, call ChatToolCall) {
 
 // agentTurn is what one run of the loop produced: the transcript as it now
 // stands (also on error — every tool that ran is in it, so the caller can
-// persist it), whether the model finished on its own, and whether the turn
-// paused on a tool that needs the user's consent.
+// persist it), whether the model finished on its own, whether the turn
+// paused on a tool that needs the user's consent, and whether it was
+// interrupted (the context was cancelled: a stop, or the deadline).
 type agentTurn struct {
 	Transcript       []ChatMessage
 	Stopped          bool
 	AwaitingApproval bool
+	Interrupted      bool
 }
+
+// agentCheckpoint persists the transcript as it grows — after the verdicts
+// are resolved, after every assistant message, after every round's tool
+// results — so a reload, a stop or a crash mid-turn loses at most the step
+// in flight. nil means nobody is persisting.
+type agentCheckpoint func(transcript []ChatMessage) error
 
 // runAgentTurn drives one request against t: resolves any approvals carried
 // on it, then runs LLM rounds — executing tool calls as they come — until
@@ -147,10 +155,19 @@ type agentTurn struct {
 // progress (may be nil) hears each step as it starts. The returned
 // transcript is complete up to the point of failure (a verdict that matches
 // nothing, or an upstream failure).
-func (s *Server) runAgentTurn(ctx context.Context, apiKey string, t agentTarget, transcript []ChatMessage, approvals []agentApproval, maxRounds int, progress agentProgress) (agentTurn, error) {
+func (s *Server) runAgentTurn(ctx context.Context, apiKey string, t agentTarget, transcript []ChatMessage, approvals []agentApproval, maxRounds int, progress agentProgress, checkpoint agentCheckpoint) (agentTurn, error) {
+	save := func() error {
+		if checkpoint == nil {
+			return nil
+		}
+		return checkpoint(transcript)
+	}
 	if len(approvals) > 0 {
 		stillPending, err := resolveApprovalsFor(ctx, t, &transcript, approvals, progress)
 		if err != nil {
+			return agentTurn{Transcript: transcript}, err
+		}
+		if err := save(); err != nil {
 			return agentTurn{Transcript: transcript}, err
 		}
 		if stillPending {
@@ -168,15 +185,26 @@ func (s *Server) runAgentTurn(ctx context.Context, apiKey string, t agentTarget,
 	}
 
 	for i := 0; i < maxRounds; i++ {
+		if ctx.Err() != nil {
+			return agentTurn{Transcript: transcript, Interrupted: true}, nil
+		}
 		withSnapshot := appendEphemeralContext(transcript, t.ephemeral(ctx))
 		progress.thinking()
 		assistant, err := s.callDeepInfra(ctx, apiKey, t.systemPrompt(), t.tools(), withSnapshot)
 		if err != nil {
+			if ctx.Err() != nil {
+				return agentTurn{Transcript: transcript, Interrupted: true}, nil
+			}
 			return agentTurn{Transcript: transcript}, err
 		}
 		transcript = append(transcript, assistant)
 		if len(assistant.ToolCalls) == 0 {
-			return agentTurn{Transcript: transcript, Stopped: true}, nil
+			return agentTurn{Transcript: transcript, Stopped: true}, save()
+		}
+		// The assistant's calls are persisted before they run; a crash here
+		// leaves them unanswered, which repairThreads closes out at boot.
+		if err := save(); err != nil {
+			return agentTurn{Transcript: transcript}, err
 		}
 
 		// Approval-gated calls are set aside; everything else runs now. Runs
@@ -212,11 +240,31 @@ func (s *Server) runAgentTurn(ctx context.Context, apiKey string, t agentTarget,
 			appendToolResult(call, t.execute(ctx, call))
 			j++
 		}
+		if err := save(); err != nil {
+			return agentTurn{Transcript: transcript}, err
+		}
 		if needApproval {
 			return agentTurn{Transcript: transcript, AwaitingApproval: true}, nil
 		}
 	}
 	return agentTurn{Transcript: transcript}, nil
+}
+
+// closeOutInterrupted answers every unanswered tool call that is not waiting
+// for the user's consent with reason, so a transcript cut short — a stop, a
+// deadline, a restart — is still a valid conversation for the next turn.
+// Consent-gated calls stay pending: they are the user's to answer.
+func closeOutInterrupted(t agentTarget, transcript []ChatMessage, reason string) []ChatMessage {
+	for _, c := range pendingCalls(transcript, func(tool string) bool { return !t.needsApproval(tool) }) {
+		content := "error: " + reason
+		transcript = append(transcript, ChatMessage{
+			Role:       "tool",
+			ToolCallID: c.ID,
+			Name:       c.Function.Name,
+			Content:    &content,
+		})
+	}
+	return transcript
 }
 
 // applyReplacements applies a run of consecutive replace-tool calls (each an

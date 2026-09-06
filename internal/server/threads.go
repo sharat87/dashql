@@ -23,8 +23,15 @@ import (
 //
 //   GET    /api/agent/threads          → {threads}   (?focusKind=&focusId= filters)
 //   POST   /api/agent/threads/chat     → NDJSON stream (see threadChat)
-//   GET    /api/agent/threads/{id}     → {thread, messages, pendingQueries, labels}
+//   GET    /api/agent/threads/{id}     → {thread, messages, pendingQueries, labels, progress}
 //   DELETE /api/agent/threads/{id}
+//   POST   /api/agent/threads/{id}/stop
+//
+// A turn runs detached from the request that started it and checkpoints
+// the transcript after every round, with the thread marked running in the
+// database (running_since). So a reload shows the turn so far and can
+// follow it by polling; a stop cancels it; and a restart finds the threads
+// it interrupted (repairThreads) and closes them out.
 
 const (
 	// threadTitleMax bounds the title derived from the first message.
@@ -42,8 +49,10 @@ type agentThread struct {
 	// page's agent pane): "dashboard", "script", "api" or "database" and
 	// its id — 0 while it is a create page whose entity doesn't exist yet.
 	// Absent for a thread started on the Agents page.
-	FocusKind string    `json:"focusKind,omitempty"`
-	FocusID   *int64    `json:"focusId,omitempty"`
+	FocusKind string `json:"focusKind,omitempty"`
+	FocusID   *int64 `json:"focusId,omitempty"`
+	// Running is true while a turn is in flight (running_since is set).
+	Running   bool      `json:"running"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
@@ -75,26 +84,61 @@ type threadChatRequest struct {
 	ClientTimezone string `json:"clientTimezone,omitempty"`
 }
 
-// threadLocks serialises turns per thread: a turn runs detached from its
-// request, so a second message on the same thread (a reload, a double send)
-// must wait rather than interleave writes to one transcript.
-var threadLocks sync.Map
-
-func lockThread(id int64) (unlock func(), ok bool) {
-	v, _ := threadLocks.LoadOrStore(id, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
-	if !mu.TryLock() {
-		return nil, false
-	}
-	return mu.Unlock, true
+// runningTurn is a turn in flight in this process: how to stop it, and what
+// it is doing right now (the last progress label, for a client that
+// re-attaches by polling).
+type runningTurn struct {
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	progress string
 }
 
-const threadColumns = `id, title, focus_kind, focus_id, created_at, updated_at`
+func (rt *runningTurn) setProgress(kind, text string) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if kind == "thinking" {
+		rt.progress = "Thinking…"
+	} else {
+		rt.progress = text
+	}
+}
+
+func (rt *runningTurn) getProgress() string {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.progress
+}
+
+// runningTurns holds the turns in flight, by thread id. It serialises turns
+// per thread (a second message while one runs is refused) and is what a
+// stop request cancels. It is in-memory on purpose: a turn belongs to the
+// process running it, and the database's running_since marks what a
+// restart interrupted.
+var runningTurns sync.Map
+
+func startTurn(id int64, cancel context.CancelFunc) (*runningTurn, bool) {
+	rt := &runningTurn{cancel: cancel}
+	if _, loaded := runningTurns.LoadOrStore(id, rt); loaded {
+		return nil, false
+	}
+	return rt, true
+}
+
+func endTurn(id int64) { runningTurns.Delete(id) }
+
+func runningTurnFor(id int64) *runningTurn {
+	if v, ok := runningTurns.Load(id); ok {
+		return v.(*runningTurn)
+	}
+	return nil
+}
+
+const threadColumns = `id, title, focus_kind, focus_id, running_since IS NOT NULL, created_at, updated_at`
 
 func scanThread(row pgx.Row) (*agentThread, error) {
 	var th agentThread
 	var kind *string
-	err := row.Scan(&th.ID, &th.Title, &kind, &th.FocusID, &th.CreatedAt, &th.UpdatedAt)
+	err := row.Scan(&th.ID, &th.Title, &kind, &th.FocusID, &th.Running, &th.CreatedAt, &th.UpdatedAt)
 	if kind != nil {
 		th.FocusKind = *kind
 	}
@@ -133,15 +177,17 @@ func (s *Server) routeThreads(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/agent/threads/chat":
 		s.threadChat(w, r)
 	default:
-		id, ok := pathID(r.URL.Path, "/api/agent/threads/")
+		id, ok := pathID(strings.TrimSuffix(r.URL.Path, "/stop"), "/api/agent/threads/")
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		switch r.Method {
-		case http.MethodGet:
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/stop") && r.Method == http.MethodPost:
+			s.stopThread(w, r, id)
+		case r.Method == http.MethodGet:
 			s.getThread(w, r, id)
-		case http.MethodDelete:
+		case r.Method == http.MethodDelete:
 			s.deleteThread(w, r, id)
 		default:
 			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
@@ -187,8 +233,10 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"threads": threads})
 }
 
-// getThread handles GET /api/agent/threads/{id}: the thread, its transcript,
-// whatever is awaiting approval, and a label per tool call.
+// getThread handles GET /api/agent/threads/{id}: the thread, its transcript
+// (checkpointed mid-turn when running), whatever is awaiting approval, a
+// label per tool call, and — while a turn runs in this process — what it is
+// doing right now.
 func (s *Server) getThread(w http.ResponseWriter, r *http.Request, id int64) {
 	uid := currentUser(r).ID
 	th, err := s.fetchThread(r.Context(), uid, id)
@@ -202,12 +250,87 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	t := &threadTarget{s: s, userID: uid}
-	writeJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"thread":         th,
 		"messages":       messages,
 		"pendingQueries": pendingFor(t, messages),
 		"labels":         t.callLabels(r.Context(), messages),
-	})
+	}
+	if rt := runningTurnFor(id); rt != nil {
+		body["progress"] = rt.getProgress()
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// stopThread handles POST /api/agent/threads/{id}/stop: cancels the thread's
+// running turn, if this process has one. The turn ends after its current
+// step, closes out its transcript and clears the running mark; the reply
+// only says whether there was anything to stop.
+func (s *Server) stopThread(w http.ResponseWriter, r *http.Request, id int64) {
+	if _, err := s.fetchThread(r.Context(), currentUser(r).ID, id); err != nil {
+		handleQueryErr(w, err)
+		return
+	}
+	rt := runningTurnFor(id)
+	if rt != nil {
+		rt.cancel()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopped": rt != nil})
+}
+
+// setThreadRunning marks or clears running_since; the trigger bumps
+// updated_at either way, which is what orders the list.
+func (s *Server) setThreadRunning(ctx context.Context, id int64, running bool) error {
+	var err error
+	if running {
+		_, err = s.db.Exec(ctx, `UPDATE agent_threads SET running_since = now() WHERE id = $1`, id)
+	} else {
+		_, err = s.db.Exec(ctx, `UPDATE agent_threads SET running_since = NULL WHERE id = $1`, id)
+	}
+	return err
+}
+
+// repairThreads closes out every thread a previous process left running: a
+// restart mid-turn. Unanswered tool calls (other than the consent-gated
+// ones, which are the user's to answer) get an "interrupted" result so the
+// transcript is valid for the next turn, and the running mark is cleared.
+// Called once at boot, before the server takes requests.
+func (s *Server) RepairThreads(ctx context.Context) error {
+	rows, err := s.db.Query(ctx, `SELECT id, user_id FROM agent_threads WHERE running_since IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type stuck struct{ id, userID int64 }
+	var found []stuck
+	for rows.Next() {
+		var st stuck
+		if err := rows.Scan(&st.id, &st.userID); err != nil {
+			return err
+		}
+		found = append(found, st)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, st := range found {
+		transcript, err := s.loadChat(ctx, "thread_id", st.id)
+		if err != nil {
+			return err
+		}
+		t := &threadTarget{s: s, userID: st.userID}
+		repaired := closeOutInterrupted(t, transcript, "interrupted: the server restarted before this finished")
+		if len(repaired) != len(transcript) {
+			if err := s.saveChat(ctx, "thread_id", st.id, repaired); err != nil {
+				return err
+			}
+		}
+		if err := s.setThreadRunning(ctx, st.id, false); err != nil {
+			return err
+		}
+		log.Printf("thread %d: closed out a turn interrupted by a restart", st.id)
+	}
+	return nil
 }
 
 // deleteThread handles DELETE /api/agent/threads/{id}. Messages cascade.
@@ -231,14 +354,14 @@ func (s *Server) deleteThread(w http.ResponseWriter, r *http.Request, id int64) 
 //	{"type":"thread","thread":{...}}          first, always (the id of a new thread)
 //	{"type":"thinking"}                       an LLM call is in flight
 //	{"type":"tool","text":"Creating …"}       a tool call is about to run
-//	{"type":"done","thread":{...},"messages":[...],"stopped":bool,"awaitingApproval":bool,"pendingQueries":[...],"labels":{...}}
-//	{"type":"error","error":"...","messages":[...]}
+//	{"type":"done","thread":{...},"messages":[...],"stopped":bool,"awaitingApproval":bool,"interrupted":bool,"pendingQueries":[...],"labels":{...}}
+//	{"type":"error","error":"...","thread":{...},"messages":[...]}
 //
-// done and error are terminal and carry the transcript as saved; done also
-// carries the thread again, since a create-page thread's focus is set by the
-// turn that creates the entity. The turn
-// itself runs detached from the request's context (threadTurnTimeout) so a
-// closed tab never leaves half a turn unsaved.
+// done and error are terminal and carry the transcript as saved and the
+// thread again (a create-page thread's focus is set by the turn that
+// creates the entity; running is cleared). The turn itself runs detached
+// from the request's context (threadTurnTimeout) so a closed tab never
+// leaves half a turn unsaved; the transcript is checkpointed as it grows.
 func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
@@ -298,12 +421,20 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 		th = t
 	}
 
-	unlock, ok := lockThread(th.ID)
-	if !ok {
-		http.Error(w, `{"error":"the previous message is still being handled; try again in a moment"}`, http.StatusConflict)
+	// The turn runs detached from the request's context (threadTurnTimeout)
+	// so a closed tab never leaves half a turn unsaved; a stop cancels it.
+	if th.Running {
+		http.Error(w, `{"error":"the previous message is still being handled; stop it or wait for it to finish"}`, http.StatusConflict)
 		return
 	}
-	defer unlock()
+	turnCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), threadTurnTimeout)
+	defer cancel()
+	rt, ok := startTurn(th.ID, cancel)
+	if !ok {
+		http.Error(w, `{"error":"the previous message is still being handled; stop it or wait for it to finish"}`, http.StatusConflict)
+		return
+	}
+	defer endTurn(th.ID)
 
 	transcript, err := s.loadChat(ctx, "thread_id", th.ID)
 	if err != nil {
@@ -322,6 +453,29 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 		msg := req.Message
 		transcript = append(transcript, ChatMessage{Role: "user", Content: &msg})
 	}
+	// The message is on record before anything runs, and the thread is
+	// marked running for every other client.
+	if err := s.saveChat(ctx, "thread_id", th.ID, transcript); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.setThreadRunning(ctx, th.ID, true); err != nil {
+		writeErr(w, err)
+		return
+	}
+	th.Running = true
+	// Whatever happens below, the thread must not stay marked running: a
+	// stuck mark refuses every later message until a restart repairs it.
+	saveCtx := context.WithoutCancel(ctx)
+	finished := false
+	defer func() {
+		if finished {
+			return
+		}
+		if err := s.setThreadRunning(saveCtx, th.ID, false); err != nil {
+			log.Printf("thread %d: clearing the running mark: %v", th.ID, err)
+		}
+	}()
 
 	// From here on the response is a stream; errors travel as events.
 	flusher, _ := w.(http.Flusher)
@@ -347,31 +501,47 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 	}
 	emit(map[string]any{"type": "thread", "thread": th})
 
-	turnCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), threadTurnTimeout)
-	defer cancel()
+	// Checkpoints and the final save use saveCtx, which outlives a stop:
+	// what a cancelled turn produced must still land.
 	res, turnErr := s.runAgentTurn(turnCtx, apiKey, target, transcript, req.Approvals, threadMaxRounds, func(kind, text string) {
+		rt.setProgress(kind, text)
 		emit(map[string]any{"type": kind, "text": text})
+	}, func(transcript []ChatMessage) error {
+		return s.saveChat(saveCtx, "thread_id", th.ID, transcript)
 	})
+	// A turn that didn't run to completion — a stop, the deadline, an
+	// upstream or checkpoint failure — may have left the assistant's calls
+	// unanswered; close them out so the transcript stays a valid
+	// conversation for the next turn.
+	switch {
+	case res.Interrupted:
+		res.Transcript = closeOutInterrupted(target, res.Transcript, "stopped by the user before this finished")
+	case turnErr != nil:
+		res.Transcript = closeOutInterrupted(target, res.Transcript, "interrupted: "+turnErr.Error())
+	}
 
 	// Save whatever the turn produced — every tool that ran is in it — and
-	// bump the thread (its updated_at trigger orders the list).
-	if err := s.saveChat(turnCtx, "thread_id", th.ID, res.Transcript); err != nil {
+	// clear the running mark (which bumps the thread's updated_at).
+	if err := s.saveChat(saveCtx, "thread_id", th.ID, res.Transcript); err != nil {
 		log.Printf("thread %d: saving transcript: %v", th.ID, err)
 		emit(map[string]any{"type": "error", "error": "failed to save the conversation: " + err.Error(), "messages": res.Transcript})
 		return
 	}
+	th.Running = false
 	// A create-page thread adopts the entity the agent created as its focus.
 	if th.FocusKind != "" && th.FocusID != nil && *th.FocusID == 0 {
 		if id := target.created[th.FocusKind]; id > 0 {
 			th.FocusID = &id
 		}
 	}
-	if _, err := s.db.Exec(turnCtx, `UPDATE agent_threads SET title = title, focus_id = $2 WHERE id = $1`, th.ID, th.FocusID); err != nil {
-		log.Printf("thread %d: touching thread: %v", th.ID, err)
+	if _, err := s.db.Exec(saveCtx, `UPDATE agent_threads SET running_since = NULL, focus_id = $2 WHERE id = $1`, th.ID, th.FocusID); err != nil {
+		log.Printf("thread %d: finishing thread: %v", th.ID, err)
+	} else {
+		finished = true
 	}
 
 	if turnErr != nil {
-		emit(map[string]any{"type": "error", "error": turnErr.Error(), "messages": res.Transcript, "labels": target.callLabels(turnCtx, res.Transcript)})
+		emit(map[string]any{"type": "error", "error": turnErr.Error(), "thread": th, "messages": res.Transcript, "labels": target.callLabels(saveCtx, res.Transcript)})
 		return
 	}
 	done := map[string]any{
@@ -380,7 +550,8 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 		"messages":         res.Transcript,
 		"stopped":          res.Stopped,
 		"awaitingApproval": res.AwaitingApproval,
-		"labels":           target.callLabels(turnCtx, res.Transcript),
+		"interrupted":      res.Interrupted,
+		"labels":           target.callLabels(saveCtx, res.Transcript),
 	}
 	if res.AwaitingApproval {
 		done["pendingQueries"] = pendingFor(target, res.Transcript)

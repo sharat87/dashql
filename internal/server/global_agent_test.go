@@ -534,3 +534,94 @@ func TestThreadFocus(t *testing.T) {
 		t.Fatalf("bad focus on chat: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// TestCloseOutInterrupted: an interrupted transcript gets an answer for
+// every unanswered tool call except the consent-gated ones.
+func TestCloseOutInterrupted(t *testing.T) {
+	tg := &threadTarget{}
+	content := "x"
+	tr := []ChatMessage{
+		{Role: "user", Content: &content},
+		{Role: "assistant", ToolCalls: []ChatToolCall{
+			threadCall("a", "get_dashboard", map[string]any{"id": 1}),
+			threadCall("b", toolExecuteSQL, map[string]any{"database": "D", "sql": "SELECT 1"}),
+			threadCall("c", "create_script", map[string]any{"title": "T"}),
+		}},
+		{Role: "tool", ToolCallID: "a", Name: "get_dashboard", Content: &content},
+	}
+	out := closeOutInterrupted(tg, tr, "stopped")
+	if len(out) != 4 || out[3].ToolCallID != "c" || *out[3].Content != "error: stopped" {
+		t.Fatalf("close-out: %+v", out)
+	}
+	if p := pendingFor(tg, out); len(p) != 1 || p[0].ToolCallID != "b" {
+		t.Fatalf("the consent-gated call must stay pending: %+v", p)
+	}
+	if again := closeOutInterrupted(tg, out, "stopped"); len(again) != len(out) {
+		t.Fatal("closing out twice must change nothing")
+	}
+}
+
+// TestThreadRunningAndRepair: the running mark is reported, a stop on an
+// idle thread is a no-op, and RepairThreads closes out what a restart left
+// running.
+func TestThreadRunningAndRepair(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	ctx := context.Background()
+	var id int64
+	if err := s.db.QueryRow(ctx, `INSERT INTO agent_threads (user_id, title, running_since) VALUES ($1, 'Stuck', now()) RETURNING id`, uid).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	content := "go"
+	if err := s.saveChat(ctx, "thread_id", id, []ChatMessage{
+		{Role: "user", Content: &content},
+		{Role: "assistant", ToolCalls: []ChatToolCall{threadCall("a", "get_script", map[string]any{"id": 1})}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	do := func(method, path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.routeThreads(rec, withTestUser(httptest.NewRequest(method, path, nil), uid))
+		return rec
+	}
+	rec := do(http.MethodGet, "/api/agent/threads/"+jsonNumber(id))
+	var got struct{ Thread agentThread }
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || !got.Thread.Running {
+		t.Fatalf("running thread: %s (%v)", rec.Body.String(), err)
+	}
+	rec = do(http.MethodGet, "/api/agent/threads")
+	if !strings.Contains(rec.Body.String(), `"running":true`) {
+		t.Fatalf("list should mark it running: %s", rec.Body.String())
+	}
+	// Nothing in this process runs the turn: a stop has nothing to cancel.
+	rec = do(http.MethodPost, "/api/agent/threads/"+jsonNumber(id)+"/stop")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"stopped":false`) {
+		t.Fatalf("stop idle: %d %s", rec.Code, rec.Body.String())
+	}
+	// A message while marked running is refused.
+	t.Setenv("DEEPINFRA_API_KEY", "test")
+	crec := httptest.NewRecorder()
+	s.routeThreads(crec, withTestUser(httptest.NewRequest(http.MethodPost, "/api/agent/threads/chat", strings.NewReader(`{"threadId":`+jsonNumber(id)+`,"message":"more"}`)), uid))
+	if crec.Code != http.StatusConflict {
+		t.Fatalf("message on a running thread: %d %s", crec.Code, crec.Body.String())
+	}
+	// The refusal must not leave a phantom turn behind in this process.
+	if runningTurnFor(id) != nil {
+		t.Fatal("a refused message must not register a running turn")
+	}
+
+	if err := s.RepairThreads(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rec = do(http.MethodGet, "/api/agent/threads/"+jsonNumber(id))
+	var after struct {
+		Thread   agentThread
+		Messages []ChatMessage
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &after); err != nil || after.Thread.Running {
+		t.Fatalf("after repair: %s (%v)", rec.Body.String(), err)
+	}
+	if len(after.Messages) != 3 || after.Messages[2].Role != "tool" || after.Messages[2].ToolCallID != "a" || !strings.Contains(*after.Messages[2].Content, "interrupted") {
+		t.Fatalf("repair should answer the unanswered call: %+v", after.Messages)
+	}
+}

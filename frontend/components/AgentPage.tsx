@@ -50,25 +50,41 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 	})
 	const threadId = chat.thread?.id ?? 0
 
+	// The open thread's row follows the turn: a spinner while it runs (the
+	// server's flag arrives with the turn's end).
+	useEffect(() => {
+		if (!threadId) return
+		setThreads((ts) =>
+			ts.map((t) => (t.id === threadId ? { ...t, running: chat.sending } : t)),
+		)
+	}, [chat.sending, threadId])
+
+	// The list, re-read while any thread is running (a turn started in
+	// another tab, or before a reload) so its spinner clears when it ends.
+	const anyRunning = threads.some((t) => t.running)
 	useEffect(() => {
 		let cancelled = false
-		listThreads()
-			.then((ts) => {
-				if (cancelled) return
-				setThreads(ts)
-				setThreadsLoaded(true)
-			})
-			.catch((err: unknown) => {
-				if (cancelled) return
-				setListError(
-					err instanceof Error ? err.message : "Failed to load threads",
-				)
-				setThreadsLoaded(true)
-			})
+		const load = () =>
+			listThreads()
+				.then((ts) => {
+					if (cancelled) return
+					setThreads(ts)
+					setThreadsLoaded(true)
+				})
+				.catch((err: unknown) => {
+					if (cancelled) return
+					setListError(
+						err instanceof Error ? err.message : "Failed to load threads",
+					)
+					setThreadsLoaded(true)
+				})
+		load()
+		const timer = anyRunning ? setInterval(load, 3000) : undefined
 		return () => {
 			cancelled = true
+			if (timer) clearInterval(timer)
 		}
-	}, [])
+	}, [anyRunning])
 
 	// Follow the route: a different thread loads; /agent resets to a fresh
 	// one. A new thread landing on its own URL (onCreated above) is already
@@ -132,6 +148,13 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 									title={t.title}
 								>
 									<div class="text-truncate">
+										{t.running && (
+											<span
+												class="spinner-border spinner-border-sm text-primary me-1"
+												role="status"
+												title="Working"
+											/>
+										)}
 										{t.focusKind && (
 											<i
 												class={`bi ${focusIcons[t.focusKind]} me-1 text-body-tertiary`}
@@ -176,6 +199,16 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 					<span class="text-truncate fw-bold" style={{ minWidth: 0 }}>
 						{chat.thread ? chat.thread.title || "Untitled" : "New thread"}
 					</span>
+					{chat.sending && chat.thread && (
+						<button
+							type="button"
+							class="btn btn-outline-secondary small ms-auto"
+							onClick={chat.stop}
+						>
+							<i class="bi bi-stop-fill" />
+							Stop
+						</button>
+					)}
 				</div>
 				{chat.loading ? (
 					<div class="flex-fill d-flex align-items-center justify-content-center">
@@ -192,6 +225,7 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 						onDenyAll={chat.denyAll}
 						progress={chat.progress}
 						labels={chat.labels}
+						onStop={chat.stop}
 						intro="Ask about anything in your workspace, or tell me what to build or change: a dashboard over some table, a script that runs nightly, an API that records something, a schema change. I read and edit everything myself and ask before running SQL, running a script, or deleting anything."
 						placeholder="What do you want to know or do?"
 					/>

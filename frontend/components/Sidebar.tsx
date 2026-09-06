@@ -1,7 +1,13 @@
 import type { ComponentChildren } from "preact"
 import { useEffect, useState } from "preact/hooks"
 import type { User } from "../types"
-import { listApis, listDashboards, listScripts, logout } from "./lib/api"
+import {
+	CHANGED_EVENT,
+	listApis,
+	listDashboards,
+	listScripts,
+	logout,
+} from "./lib/api"
 import { titleSlug } from "./lib/slug"
 
 interface SidebarProps {
@@ -178,13 +184,21 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 	)
 }
 
-// Fetches a list once on mount for one of the sidebar sections. A failed
-// fetch leaves the list empty but still marks it loaded, so the section shows
-// its empty text rather than "Loading…" forever — the sidebar is navigation,
-// not the place to surface an error (the list pages do that).
+// Fetches a list for one of the sidebar sections: on mount, and again
+// whenever the app announces a change (an agent turn that may have created,
+// renamed or deleted things). A failed fetch leaves the list empty but still
+// marks it loaded, so the section shows its empty text rather than
+// "Loading…" forever — the sidebar is navigation, not the place to surface
+// an error (the list pages do that).
 function useList<T>(fetch: () => Promise<T[]>) {
 	const [items, setItems] = useState<T[]>([])
 	const [loaded, setLoaded] = useState(false)
+	const [version, setVersion] = useState(0)
+	useEffect(() => {
+		const bump = () => setVersion((v) => v + 1)
+		window.addEventListener(CHANGED_EVENT, bump)
+		return () => window.removeEventListener(CHANGED_EVENT, bump)
+	}, [])
 	useEffect(() => {
 		let cancelled = false
 		fetch()
@@ -200,7 +214,7 @@ function useList<T>(fetch: () => Promise<T[]>) {
 		return () => {
 			cancelled = true
 		}
-	}, [fetch])
+	}, [fetch, version])
 	return { items, loaded }
 }
 
