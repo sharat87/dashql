@@ -158,6 +158,54 @@ func TestThreadTargetDashboards(t *testing.T) {
 	}
 }
 
+// TestThreadTargetRunScriptEvent covers run_script's optional event: an
+// email event reaches main(event) whole, a malformed one is an error rather
+// than a silent manual run, and either way the run is recorded as manual —
+// the trigger is what started the run, not what the code was handed.
+func TestThreadTargetRunScriptEvent(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	ctx := context.Background()
+	tg := &threadTarget{s: s, userID: uid}
+
+	code := "function main(event) { console.log(event.type, event.from, event.subject, event.to.join('|'), event.attachments[0].filename) }"
+	if r := tg.execute(ctx, threadCall("1", "create_script", map[string]any{"title": "Mailed", "code": code})); !strings.HasPrefix(r, "ok: created script ") {
+		t.Fatalf("create: %q", r)
+	}
+	var id int64
+	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE user_id = $1 AND title = 'Mailed'`, uid).Scan(&id); err != nil {
+		t.Fatalf("created row: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM scripts WHERE id = $1`, id) })
+
+	event := map[string]any{
+		"type": "email", "from": "a@b.com", "to": []any{"in@dashql", "cc@dashql"},
+		"subject": "Invoice 7", "text": "body",
+		"attachments": []any{map[string]any{"filename": "inv.pdf", "contentType": "application/pdf"}},
+	}
+	r := tg.runApproved(ctx, threadCall("2", toolRunScript, map[string]any{"id": id, "event": event}))
+	if !strings.HasPrefix(r, "status: ok") || !strings.Contains(r, "email a@b.com Invoice 7 in@dashql|cc@dashql inv.pdf") {
+		t.Fatalf("email run: %q", r)
+	}
+	// Recorded like any other hand-started run.
+	runs := tg.execute(ctx, threadCall("3", "get_script_runs", map[string]any{"id": id, "limit": 1}))
+	if !strings.Contains(runs, `"trigger":"manual"`) {
+		t.Fatalf("runs: %q", runs)
+	}
+
+	if r := tg.runApproved(ctx, threadCall("4", toolRunScript, map[string]any{"id": id, "event": map[string]any{"type": "webhook"}})); !strings.HasPrefix(r, "error: event.type must be") {
+		t.Fatalf("bad event type: %q", r)
+	}
+	if r := tg.runApproved(ctx, threadCall("5", toolRunScript, map[string]any{"id": id, "event": "email"})); r != "error: event must be an object" {
+		t.Fatalf("non-object event: %q", r)
+	}
+
+	// The approval line says what the run will be handed.
+	p := tg.describePending(threadCall("6", toolRunScript, map[string]any{"id": id, "event": event}))
+	if !strings.Contains(p.Label, "with an email event (Invoice 7)") {
+		t.Fatalf("pending label: %q", p.Label)
+	}
+}
+
 func jsonNumber(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)

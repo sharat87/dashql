@@ -188,7 +188,9 @@ func threadSystemPrompt() string {
 	b.WriteString("match what its code does: fix them whenever you write or change code.\n")
 	b.WriteString("- Log something useful with console.log so a run's outcome is readable from its log. After writing ")
 	b.WriteString("or changing a script, call run_script to verify it works, then fix what the log shows. A script ")
-	b.WriteString("triggered by email has an inbound address (get_script shows it).\n\n")
+	b.WriteString("triggered by email has an inbound address (get_script shows it); to verify what its code does with a ")
+	b.WriteString("message, call run_script with an event of type \"email\" (from/to/subject/text/html/attachments) that ")
+	b.WriteString("looks like the mail it expects, rather than waiting for real mail.\n\n")
 
 	b.WriteString("APIS (create_api, update_api, replace_in_code with kind \"api\")\n")
 	b.WriteString("- An API is ONE write statement — INSERT, UPDATE or DELETE — exposed at POST /api/q/{name}, ")
@@ -270,8 +272,18 @@ func threadTools() []chatTool {
 
 		threadTool(toolExecuteSQL, "Run SQL against one of the user's databases, by title: a SELECT to inspect data (first 20 rows returned), DML, or DDL. May hold several statements; they run in one transaction, all or nothing. Never runs without the user's approval; if they deny it, adjust and do not retry the same SQL.",
 			`{"type":"object","properties":{"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},"sql":{"type":"string","description":"One or more Postgres statements, without BEGIN/COMMIT. LIMIT any SELECT."}},"required":["database","sql"]}`),
-		threadTool(toolRunScript, "Run a script's saved code now (recorded as a manual run) and return its log and outcome. Use it to verify code you wrote or changed. Never runs without the user's approval.",
-			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
+		threadTool(toolRunScript, "Run a script's saved code now (recorded as a manual run) and return its log and outcome. Use it to verify code you wrote or changed. Pass event to hand main(event) a specific event instead of the default {type:\"manual\"} — that is how you exercise an email-triggered script's code without waiting for real mail. Never runs without the user's approval.",
+			`{"type":"object","properties":{`+threadIDParam+`,`+
+				`"event":{"type":"object","description":"The event main(event) receives. Omit for a plain manual run.","properties":{`+
+				`"type":{"type":"string","enum":["manual","email"],"description":"Event type."},`+
+				`"from":{"type":"string","description":"email: sender address."},`+
+				`"to":{"type":"array","items":{"type":"string"},"description":"email: recipient addresses."},`+
+				`"subject":{"type":"string","description":"email: subject line."},`+
+				`"text":{"type":"string","description":"email: plain-text body."},`+
+				`"html":{"type":"string","description":"email: HTML body."},`+
+				`"attachments":{"type":"array","description":"email: attachment metadata (no content).","items":{"type":"object","properties":{"filename":{"type":"string"},"contentType":{"type":"string"}},"required":["filename"]}}`+
+				`},"required":["type"]}`+
+				`},"required":["id"]}`),
 		threadTool("delete_dashboard", "Delete a dashboard, permanently. Never runs without the user's approval.",
 			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
 		threadTool("delete_script", "Delete a script and its run history, permanently. Never runs without the user's approval.",
@@ -551,6 +563,60 @@ func (a threadArgs) integer(key string) (int64, bool) {
 		return n, err == nil
 	}
 	return 0, false
+}
+
+// event reads the optional `event` argument of run_script into the event
+// main(event) receives. Absent means the default manual event; anything
+// present but malformed is an error the model must fix, never a silent
+// fallback to manual.
+func (a threadArgs) event() (*jsrun.Event, error) {
+	raw, ok := a["event"]
+	if !ok || raw == nil {
+		return &jsrun.Event{Type: "manual"}, nil
+	}
+	obj, ok := raw.(map[string]any)
+	if !ok {
+		return nil, errors.New("event must be an object")
+	}
+	typ, _ := obj["type"].(string)
+	switch typ {
+	case "manual":
+		return &jsrun.Event{Type: "manual"}, nil
+	case "email":
+	default:
+		return nil, fmt.Errorf("event.type must be \"manual\" or \"email\", got %q", typ)
+	}
+	ev := &jsrun.Event{Type: "email"}
+	ev.EmailFrom, _ = obj["from"].(string)
+	ev.EmailSubject, _ = obj["subject"].(string)
+	ev.EmailText, _ = obj["text"].(string)
+	ev.EmailHTML, _ = obj["html"].(string)
+	for _, to := range asList(obj["to"]) {
+		s, ok := to.(string)
+		if !ok {
+			return nil, errors.New("event.to must be a list of addresses")
+		}
+		ev.EmailTo = append(ev.EmailTo, s)
+	}
+	for _, at := range asList(obj["attachments"]) {
+		m, ok := at.(map[string]any)
+		if !ok {
+			return nil, errors.New("event.attachments must be a list of {filename, contentType}")
+		}
+		name, _ := m["filename"].(string)
+		if name == "" {
+			return nil, errors.New("every event attachment needs a filename")
+		}
+		ct, _ := m["contentType"].(string)
+		ev.EmailAttachments = append(ev.EmailAttachments, jsrun.EmailAttachment{Filename: name, ContentType: ct})
+	}
+	return ev, nil
+}
+
+// asList reads a JSON array argument, treating absent and null as empty.
+func asList(v any) []any {
+	l, _ := v.([]any)
+	return l
 }
 
 func (a threadArgs) id() (int64, bool) {
@@ -1186,7 +1252,11 @@ func (t *threadTarget) runApproved(ctx context.Context, call ChatToolCall) strin
 		if err != nil {
 			return notFoundOr(err, "script")
 		}
-		return t.s.runScriptForAgent(ctx, t.userID, sc)
+		ev, err := args.event()
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		return t.s.runScriptForAgent(ctx, t.userID, sc, ev)
 	case "delete_dashboard":
 		return t.deleteRow(ctx, args, "dashboard", "dashboards")
 	case "delete_script":
@@ -1234,7 +1304,16 @@ func (t *threadTarget) describePending(call ChatToolCall) agentPendingQuery {
 	case toolExecuteSQL:
 		return agentPendingQuery{ToolCallID: call.ID, SQL: toolArgString(call, "sql"), Database: toolArgString(call, "database")}
 	case toolRunScript:
-		return agentPendingQuery{ToolCallID: call.ID, Label: "Run " + t.entityLabel("script", toolArgID(call))}
+		label := "Run " + t.entityLabel("script", toolArgID(call))
+		if args, ok := parseThreadArgs(call); ok {
+			if ev, err := args.event(); err == nil && ev.Type == "email" {
+				label += " with an email event"
+				if ev.EmailSubject != "" {
+					label += " (" + ev.EmailSubject + ")"
+				}
+			}
+		}
+		return agentPendingQuery{ToolCallID: call.ID, Label: label}
 	default:
 		return agentPendingQuery{ToolCallID: call.ID, Label: t.describeCall(call)}
 	}
@@ -1324,14 +1403,18 @@ func (t *threadTarget) loadTitles(ctx context.Context) {
 // runScriptForAgent runs a saved script's code now (interactive limits) as a
 // recorded manual run, so it shows up in the script's history like any
 // other, and renders the outcome for the model: status, duration, log tail.
-func (s *Server) runScriptForAgent(ctx context.Context, userID int64, sc *Script) string {
+// event is what main(event) receives — a manual event, or the synthetic email
+// the model supplied to exercise an email-triggered path. The run's trigger
+// stays "manual" either way: the trigger is what started the run, and this
+// run was started by hand, whatever event the code was handed.
+func (s *Server) runScriptForAgent(ctx context.Context, userID int64, sc *Script, event *jsrun.Event) string {
 	run, err := s.startScriptRun(ctx, sc.ID, "manual")
 	if err != nil {
 		return "error: " + err.Error()
 	}
 	lim := jsrun.DefaultLimits
 	lim.Timeout = scriptTestTimeout
-	res := jsrun.RunScript(ctx, sc.Code, s.scriptOptions(userID, sc.ID, lim, &jsrun.Event{Type: "manual"}))
+	res := jsrun.RunScript(ctx, sc.Code, s.scriptOptions(userID, sc.ID, lim, event))
 	s.recordScriptRun(run, res)
 
 	var b strings.Builder
