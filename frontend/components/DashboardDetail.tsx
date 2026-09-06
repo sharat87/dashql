@@ -239,7 +239,7 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 				</form>
 			)}
 
-			<div class="flex-fill overflow-auto min-h-0 pt-3">
+			<div class="flex-fill overflow-auto min-h-0">
 				{widgets.length === 0 ? (
 					<p class="text-body-secondary px-3 mb-0">
 						This dashboard has no widgets.
