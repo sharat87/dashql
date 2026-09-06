@@ -15,7 +15,7 @@ interface SidebarProps {
 //
 // Structure (top to bottom):
 //   - Brand (logo + wordmark), linking home
-//   - Agents      → the global agent's threads (one assistant for everything)
+//   - Agent       → the agent's threads (one assistant for everything)
 //   - Databases   → Databases page (CRUD)
 //   - Dashboards  → each dashboard listed inline (SidebarSection), clickable
 //                   to view, plus a "New dashboard" action.
@@ -70,7 +70,7 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 					icon="bi-stars"
 					active={path === "/agent" || path.startsWith("/agent/")}
 				>
-					Agents
+					Agent
 				</SidebarLink>
 
 				<SidebarLink

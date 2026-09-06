@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { Database, Param, SchemaTable } from "../types"
 import {
-	AgentPaneDivider,
+	AgentPaneClose,
+	AgentPaneOpener,
 	EntityAgentPane,
 	useAgentPane,
 } from "./EntityAgentPane"
@@ -389,12 +390,17 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 					</div>
 				</div>
 
-				<AgentPaneDivider shown={agentShown} onToggle={toggleAgent} />
+				{agentShown ? (
+					<div class="query-form-divider" aria-hidden="true" />
+				) : (
+					<AgentPaneOpener onOpen={toggleAgent} />
+				)}
 
 				{/* Right: the agent focused on this API, and the selected
 					database's schema. */}
 				{agentShown && (
-					<div class="query-form-pane d-flex flex-column">
+					<div class="query-form-pane d-flex flex-column position-relative">
+						<AgentPaneClose onClose={toggleAgent} />
 						<Tabs
 							label="API tabs"
 							activeKey={rightTab}

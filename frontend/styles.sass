@@ -1006,19 +1006,34 @@ a, button, .btn, [role="button"], label, summary
 // with a vertical divider between them. Below lg the halves stack and the
 // page scrolls as a whole — no fixed-height panes that would clip content.
 .query-form-divider
-	// On small screens: a short horizontal rule between the stacked halves,
-	// carrying the agent pane's show/hide toggle.
-	position: relative
+	// On small screens: a short horizontal rule between the stacked halves.
 	height: var(--border-width)
 	background-color: var(--border-color)
 	flex-shrink: 0
 	margin-bottom: 1rem
-	.agent-pane-toggle
-		position: absolute
-		right: .5rem
-		top: -.9rem
-		background: var(--body-bg)
-		line-height: 1
+
+// The edit pages' agent pane: its close button sits over the tab bar's top
+// right; while the pane is hidden, a chat bubble pinned to the screen's top
+// right brings it back.
+.agent-pane-close
+	position: absolute
+	top: .75rem
+	right: .75rem
+	z-index: 2
+.agent-pane-open
+	// Top right on desktop; bottom right on a phone, where the top right is
+	// the page header's action buttons.
+	position: fixed
+	bottom: 1rem
+	right: 1rem
+	z-index: 1040
+	width: 2.75rem
+	height: 2.75rem
+	padding: 0
+	justify-content: center
+	border-radius: 50%
+	font-size: 1.25rem
+	box-shadow: 0 .25rem .75rem rgba(0, 0, 0, .3)
 
 @media (min-width: 992px)
 	.query-form-split
@@ -1033,17 +1048,17 @@ a, button, .btn, [role="button"], label, summary
 		overflow-y: auto
 
 	.query-form-divider
-		// Full-height vertical line between the side-by-side panes; the
-		// toggle sits at its top, straddling the line.
+		// Full-height vertical line between the side-by-side panes.
 		height: auto
 		align-self: stretch
 		flex: 0 0 var(--border-width)
 		width: var(--border-width)
 		margin: 0
-		.agent-pane-toggle
-			right: auto
-			left: -.6rem
-			top: .6rem
+
+	.agent-pane-open
+		top: .5rem
+		right: .75rem
+		bottom: auto
 
 // Script run output (console log / error). Wrapped so long lines never
 // widen the page; capped in height so a chatty run doesn't push the next run

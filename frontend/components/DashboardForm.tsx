@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { Database, Param, SchemaTable } from "../types"
 import {
-	AgentPaneDivider,
+	AgentPaneClose,
+	AgentPaneOpener,
 	EntityAgentPane,
 	useAgentPane,
 } from "./EntityAgentPane"
@@ -497,13 +498,18 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 					/>
 				</div>
 
-				<AgentPaneDivider shown={agentShown} onToggle={toggleAgent} />
+				{agentShown ? (
+					<div class="query-form-divider" aria-hidden="true" />
+				) : (
+					<AgentPaneOpener onOpen={toggleAgent} />
+				)}
 
 				{/* Right pane: the agent focused on this dashboard, plus the schema
 					of the database picked to browse, as two tabs. Hidden by the
 					divider's toggle. */}
 				{agentShown && (
-					<div class="query-form-pane d-flex flex-column">
+					<div class="query-form-pane d-flex flex-column position-relative">
+						<AgentPaneClose onClose={toggleAgent} />
 						<Tabs
 							label="Detail tabs"
 							activeKey={activeTab}

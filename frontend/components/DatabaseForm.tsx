@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { SchemaTable } from "../types"
 import {
-	AgentPaneDivider,
+	AgentPaneClose,
+	AgentPaneOpener,
 	EntityAgentPane,
 	useAgentPane,
 } from "./EntityAgentPane"
@@ -461,11 +462,16 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 					<div class="container py-4">{formSection}</div>
 				</div>
 
-				<AgentPaneDivider shown={agentShown} onToggle={toggleAgent} />
+				{agentShown ? (
+					<div class="query-form-divider" aria-hidden="true" />
+				) : (
+					<AgentPaneOpener onOpen={toggleAgent} />
+				)}
 
 				{/* Right: the agent focused on this database, and its schema. */}
 				{agentShown && (
-					<div class="query-form-pane d-flex flex-column">
+					<div class="query-form-pane d-flex flex-column position-relative">
+						<AgentPaneClose onClose={toggleAgent} />
 						<Tabs
 							label="Database tabs"
 							activeKey={rightTab}

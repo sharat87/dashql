@@ -163,27 +163,31 @@ export function useAgentPane(): [boolean, () => void] {
 	]
 }
 
-// AgentPaneDivider is the line between an edit page's form and its agent
-// pane, carrying the button that shows or hides the pane.
-export function AgentPaneDivider({
-	shown,
-	onToggle,
-}: {
-	shown: boolean
-	onToggle: () => void
-}) {
+// AgentPaneClose is the close button at the top right of an edit page's
+// agent pane; AgentPaneOpener the chat bubble pinned to the screen's top
+// right while the pane is hidden. The pane's parent is position-relative.
+export function AgentPaneClose({ onClose }: { onClose: () => void }) {
 	return (
-		<div class="query-form-divider" aria-hidden={false}>
-			<button
-				type="button"
-				class="btn btn-link small text-body-tertiary p-0 agent-pane-toggle"
-				title={shown ? "Hide the agent" : "Show the agent"}
-				aria-label={shown ? "Hide the agent" : "Show the agent"}
-				onClick={onToggle}
-			>
-				<i class={`bi ${shown ? "bi-chevron-right" : "bi-chevron-left"}`} />
-				{!shown && <span class="d-lg-none">Show agent</span>}
-			</button>
-		</div>
+		<button
+			type="button"
+			class="btn-close agent-pane-close"
+			aria-label="Hide the agent"
+			title="Hide the agent"
+			onClick={onClose}
+		/>
+	)
+}
+
+export function AgentPaneOpener({ onOpen }: { onOpen: () => void }) {
+	return (
+		<button
+			type="button"
+			class="btn btn-primary agent-pane-open"
+			aria-label="Show the agent"
+			title="Show the agent"
+			onClick={onOpen}
+		>
+			<i class="bi bi-chat-dots-fill" />
+		</button>
 	)
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import {
-	AgentPaneDivider,
+	AgentPaneClose,
+	AgentPaneOpener,
 	EntityAgentPane,
 	useAgentPane,
 } from "./EntityAgentPane"
@@ -359,10 +360,15 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 					/>
 				</div>
 
-				<AgentPaneDivider shown={agentShown} onToggle={toggleAgent} />
+				{agentShown ? (
+					<div class="query-form-divider" aria-hidden="true" />
+				) : (
+					<AgentPaneOpener onOpen={toggleAgent} />
+				)}
 
 				{agentShown && (
-					<div class="query-form-pane d-flex flex-column">
+					<div class="query-form-pane d-flex flex-column position-relative">
+						<AgentPaneClose onClose={toggleAgent} />
 						<Tabs
 							label="Agent tabs"
 							activeKey={rightTab}
