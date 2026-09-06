@@ -77,6 +77,14 @@ export function AgentChat({
 		if (m.role === "tool" && m.tool_call_id) results[m.tool_call_id] = m.content
 	}
 
+	// The composer grows with what's typed; the style's max-height (25dvh)
+	// caps it and it scrolls past that. The textarea is uncontrolled, so the
+	// height is set imperatively.
+	function autogrow(ta: HTMLTextAreaElement) {
+		ta.style.height = "auto"
+		ta.style.height = `${ta.scrollHeight}px`
+	}
+
 	function submit() {
 		const ta = textareaRef.current
 		if (!ta || sending || pendingApproval) return
@@ -84,6 +92,7 @@ export function AgentChat({
 		if (!text) return
 		onSend(text)
 		ta.value = ""
+		autogrow(ta)
 	}
 
 	return (
@@ -143,6 +152,8 @@ export function AgentChat({
 					ref={textareaRef}
 					class="form-control flex-grow-1"
 					rows={2}
+					style={{ maxHeight: "25dvh", overflowY: "auto", resize: "none" }}
+					onInput={(e) => autogrow(e.currentTarget)}
 					disabled={!!pendingApproval}
 					placeholder={
 						pendingApproval ? "Waiting for your approval above…" : placeholder

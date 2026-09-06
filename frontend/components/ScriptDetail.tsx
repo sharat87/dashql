@@ -304,7 +304,7 @@ function RunRow({ run, open }: { run: ScriptRun; open: boolean }) {
 				<span title={formatDateTime(run.startedAt)}>
 					{formatDateTime(run.startedAt)}
 				</span>
-				<span class="text-body-tertiary">{run.trigger}</span>
+				<RunTrigger trigger={run.trigger} />
 				{run.durationMs !== undefined && (
 					<span class="text-body-tertiary">
 						{formatDuration(run.durationMs)}
@@ -339,6 +339,19 @@ function formatResult(value: unknown): string {
 }
 
 // One glyph per status, shared with the Scripts list and the sidebar.
+// A run's trigger as a glyph: what started this run, in the width of an
+// icon, since the row's words are better spent on time and errors.
+export function RunTrigger({ trigger }: { trigger: ScriptRun["trigger"] }) {
+	switch (trigger) {
+		case "email":
+			return <i class="bi bi-envelope text-body-tertiary" title="email" />
+		case "manual":
+			return <i class="bi bi-play-circle text-body-tertiary" title="manual" />
+		default:
+			return <i class="bi bi-clock text-body-tertiary" title="schedule" />
+	}
+}
+
 export function RunStatus({ status }: { status: ScriptRun["status"] }) {
 	switch (status) {
 		case "ok":
