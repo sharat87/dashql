@@ -46,6 +46,9 @@ const (
 	threadDescriptionMax = 120
 
 	toolReplaceInCode = "replace_in_code"
+	toolRunScript     = "run_script"
+	// scriptAgentLogMax bounds how much of a run's log goes back to the model.
+	scriptAgentLogMax = 4000
 )
 
 // threadTarget adapts the whole workspace of one user to the agent loop.
@@ -55,19 +58,34 @@ type threadTarget struct {
 	// clientTZ is the browser's IANA zone (may be ""), so the agent can
 	// convert the user's local times to UTC schedules.
 	clientTZ string
+	// focusKind/focusID name the entity the thread was opened from (an edit
+	// page's agent pane) — "" for none. focusID 0 is a create page: the
+	// entity doesn't exist yet, and the first one the agent creates of that
+	// kind becomes the focus (see created).
+	focusKind string
+	focusID   int64
+	// created records the first entity of each kind created this turn, so
+	// a create-page thread can adopt it as its focus.
+	created map[string]int64
 	// titles caches "kind#id" → title from the last catalog render, for
 	// progress labels ("Updating dashboard “Sales”") — labels are best
 	// effort, so a miss falls back to the id.
 	titles map[string]string
 }
 
-func (t *threadTarget) systemPrompt() string              { return threadSystemPrompt() }
-func (t *threadTarget) tools() []chatTool                 { return threadTools() }
-func (t *threadTarget) batchTool() string                 { return toolReplaceInCode }
-func (t *threadTarget) persist(ctx context.Context) error { return nil }
-func (t *threadTarget) idKey() string                     { return "threadId" }
-func (t *threadTarget) id() int64                         { return 0 }
-func (t *threadTarget) form() any                         { return struct{}{} }
+func (t *threadTarget) systemPrompt() string { return threadSystemPrompt() }
+func (t *threadTarget) tools() []chatTool    { return threadTools() }
+func (t *threadTarget) batchTool() string    { return toolReplaceInCode }
+
+// noteCreated records a creation for the focus rule.
+func (t *threadTarget) noteCreated(kind string, id int64) {
+	if t.created == nil {
+		t.created = map[string]int64{}
+	}
+	if _, done := t.created[kind]; !done {
+		t.created[kind] = id
+	}
+}
 
 // needsApproval: anything that runs user-visible code or SQL, and anything
 // that can't be undone by another tool call.
@@ -100,6 +118,10 @@ func threadSystemPrompt() string {
 	b.WriteString("created or changed earlier in the turn is already there. Use those ids in tool calls; call ")
 	b.WriteString("get_dashboard / get_script / get_api for an entity's full contents (its code or SQL) before editing it ")
 	b.WriteString("or answering a question about it.\n")
+	b.WriteString("- When the workspace has a # FOCUS, the user is on that entity's page and the conversation is ")
+	b.WriteString("about it: \"this dashboard\", \"the script\", \"it\" mean the focus. Edit the focus rather than ")
+	b.WriteString("creating something new, unless asked. On a create page (the focus doesn't exist yet) build the ")
+	b.WriteString("entity with create_* as soon as you know enough; the page follows it.\n")
 	b.WriteString("- Link an entity when you mention it, as a markdown link to its path: a dashboard is [Title](/d/ID), a ")
 	b.WriteString("script [Title](/scripts/ID), an API [Title](/apis/ID), a database [Title](/databases/ID/edit). Always ")
 	b.WriteString("link what you just created or changed.\n")
@@ -229,7 +251,7 @@ func threadTools() []chatTool {
 			`{"type":"object","properties":{`+threadIDParam+`,"limit":{"type":"integer","description":"How many runs (default 5, at most 20)."}},"required":["id"]}`),
 		threadTool("get_api", "Read an API in full: name (URL path), title, description, database, SQL and params. The key is not included (the user sees it on the API's page).",
 			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
-		getTableSchemaTool(true),
+		getTableSchemaTool(),
 
 		threadTool("create_dashboard", "Create a dashboard from complete JavaScript code. The code is run and every table's SQL verified before the dashboard is saved; on failure nothing is created and the error is reported.",
 			`{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string","description":"One or two sentences on what the dashboard shows."},"code":{"type":"string","description":"The complete dashboard JavaScript source."}},"required":["title","code"]}`),
@@ -320,6 +342,10 @@ func (t *threadTarget) ephemeral(ctx context.Context) string {
 	b.WriteString("Live, as of this message: everything your earlier tool calls did is already reflected. ")
 	b.WriteString("Reference entities by id in tool calls and link them by path in replies.\n")
 	b.WriteString("Time now: " + t.describeTime(time.Now()) + "\n")
+	if t.focusKind != "" {
+		b.WriteString("\n# FOCUS\n")
+		b.WriteString(t.focusContext(ctx))
+	}
 
 	b.WriteString("\n## Databases\n")
 	dbs, err := t.s.databaseTitles(ctx, t.userID)
@@ -358,6 +384,38 @@ func (t *threadTarget) ephemeral(ctx context.Context) string {
 	apis, err := t.catalogApis(ctx)
 	section("APIs (path /apis/ID; endpoint POST /api/q/NAME)", apis, err)
 	return b.String()
+}
+
+// focusContext renders the focused entity: which page the user is on, and
+// the entity's full contents (what get_* would return) so the agent needn't
+// fetch what the user is looking at. A create page has no entity yet; a
+// deleted one is reported gone.
+func (t *threadTarget) focusContext(ctx context.Context) string {
+	kind := t.focusKind
+	if t.focusID == 0 {
+		return fmt.Sprintf("The user is on the new-%s page: the %s does not exist yet. Create it with create_%s once you know enough; from then on it is the focus.\n", kind, kind, kind)
+	}
+	args := threadArgs{"id": float64(t.focusID)}
+	var body string
+	switch kind {
+	case "dashboard":
+		body = t.getDashboard(ctx, args)
+	case "script":
+		body = t.getScript(ctx, args)
+	case "api":
+		body = t.getApi(ctx, args)
+	case "database":
+		row, err := t.s.fetchDatabase(ctx, t.userID, t.focusID)
+		if err != nil {
+			body = notFoundOr(err, "database")
+		} else {
+			body = fmt.Sprintf("db`%s` (id %d) — %s@%s:%d/%s; its schema index is under # WORKSPACE", row.Title, row.ID, row.User, row.Host, row.Port, row.Database.Database)
+		}
+	}
+	if strings.HasPrefix(body, "error: no ") {
+		return fmt.Sprintf("The user is on the page of %s %d, which no longer exists (it was deleted). Say so if they refer to it.\n", kind, t.focusID)
+	}
+	return fmt.Sprintf("The user is on the page of this %s; \"this %s\" and \"it\" mean it. Its current state (already reflecting your earlier tool calls):\n%s\n", kind, kind, body)
 }
 
 func (t *threadTarget) catalogDashboards(ctx context.Context) ([]catalogEntry, error) {
@@ -512,52 +570,50 @@ func toolArgID(call ChatToolCall) int64 {
 
 // --- execution --------------------------------------------------------------
 
-// execute runs one tool call. Every write persists itself (and returns
-// changed=false — there is nothing for the loop to persist); the result is
+// execute runs one tool call. Every write persists itself; the result is
 // what the model reads.
-func (t *threadTarget) execute(ctx context.Context, call ChatToolCall) (string, bool) {
+func (t *threadTarget) execute(ctx context.Context, call ChatToolCall) string {
 	args, ok := parseThreadArgs(call)
 	if !ok {
-		return "error: invalid arguments", false
+		return "error: invalid arguments"
 	}
 	switch call.Function.Name {
 	case "get_dashboard":
-		return t.getDashboard(ctx, args), false
+		return t.getDashboard(ctx, args)
 	case "get_script":
-		return t.getScript(ctx, args), false
+		return t.getScript(ctx, args)
 	case "get_script_runs":
-		return t.getScriptRuns(ctx, args), false
+		return t.getScriptRuns(ctx, args)
 	case "get_api":
-		return t.getApi(ctx, args), false
+		return t.getApi(ctx, args)
 	case toolGetTableSchema:
 		title, _ := args.str("database")
 		dbID, err := t.resolveDatabase(ctx, title)
 		if err != nil {
-			return "error: " + err.Error(), false
+			return "error: " + err.Error()
 		}
-		return t.s.getTableSchemaResult(ctx, t.userID, dbID, toolArgStrings(call, "tables")), false
+		return t.s.getTableSchemaResult(ctx, t.userID, dbID, toolArgStrings(call, "tables"))
 	case "create_dashboard":
-		return t.createDashboard(ctx, args), false
+		return t.createDashboard(ctx, args)
 	case "update_dashboard":
-		return t.updateDashboard(ctx, args), false
+		return t.updateDashboard(ctx, args)
 	case "create_script":
-		return t.createScript(ctx, args), false
+		return t.createScript(ctx, args)
 	case "update_script":
-		return t.updateScript(ctx, args), false
+		return t.updateScript(ctx, args)
 	case "create_api":
-		return t.createApi(ctx, args), false
+		return t.createApi(ctx, args)
 	case "update_api":
-		return t.updateApi(ctx, args), false
+		return t.updateApi(ctx, args)
 	case toolReplaceInCode:
-		results, _ := t.executeBatch(ctx, []ChatToolCall{call})
-		return results[0], false
+		return t.executeBatch(ctx, []ChatToolCall{call})[0]
 	default:
 		if t.needsApproval(call.Function.Name) {
 			// Never run here — the loop pauses before reaching execute and
 			// the only resolution is an explicit user approval.
-			return "error: this tool requires user approval and cannot run autonomously", false
+			return "error: this tool requires user approval and cannot run autonomously"
 		}
-		return "error: unknown tool", false
+		return "error: unknown tool"
 	}
 }
 
@@ -738,6 +794,7 @@ func (t *threadTarget) createDashboard(ctx context.Context, args threadArgs) str
 		return "error: " + err.Error()
 	}
 	t.remember("dashboard", d.ID, d.Title)
+	t.noteCreated("dashboard", d.ID)
 	return fmt.Sprintf("ok: created dashboard %d %q (path /d/%d)", d.ID, d.Title, d.ID)
 }
 
@@ -823,6 +880,7 @@ func (t *threadTarget) createScript(ctx context.Context, args threadArgs) string
 		return "error: " + err.Error()
 	}
 	t.remember("script", saved.ID, saved.Title)
+	t.noteCreated("script", saved.ID)
 	return fmt.Sprintf("ok: created script %d %q (path /scripts/%d), %s", saved.ID, saved.Title, saved.ID, when)
 }
 
@@ -932,6 +990,7 @@ func (t *threadTarget) createApi(ctx context.Context, args threadArgs) string {
 		return "error: " + err.Error()
 	}
 	t.remember("api", a.ID, a.Title)
+	t.noteCreated("api", a.ID)
 	return fmt.Sprintf("ok: created api %d %q at POST /api/q/%s (path /apis/%d); its key is shown on that page", a.ID, a.Title, a.Name, a.ID)
 }
 
@@ -1017,7 +1076,7 @@ func replaceKey(call ChatToolCall) (kind string, id int64) {
 // entity (consecutive, same kind and id) are one all-or-nothing change:
 // applied to a working copy in order, verified once, persisted once. A run
 // on a different entity is its own change.
-func (t *threadTarget) executeBatch(ctx context.Context, calls []ChatToolCall) ([]string, bool) {
+func (t *threadTarget) executeBatch(ctx context.Context, calls []ChatToolCall) []string {
 	results := make([]string, len(calls))
 	for i := 0; i < len(calls); {
 		kind, id := replaceKey(calls[i])
@@ -1032,7 +1091,7 @@ func (t *threadTarget) executeBatch(ctx context.Context, calls []ChatToolCall) (
 		copy(results[i:j], t.replaceIn(ctx, kind, id, calls[i:j]))
 		i = j
 	}
-	return results, false
+	return results
 }
 
 func (t *threadTarget) replaceIn(ctx context.Context, kind string, id int64, calls []ChatToolCall) []string {
@@ -1258,4 +1317,43 @@ func (t *threadTarget) loadTitles(ctx context.Context) {
 	t.catalogDashboards(ctx)
 	t.catalogScripts(ctx)
 	t.catalogApis(ctx)
+}
+
+// --- script runs --------------------------------------------------------------
+
+// runScriptForAgent runs a saved script's code now (interactive limits) as a
+// recorded manual run, so it shows up in the script's history like any
+// other, and renders the outcome for the model: status, duration, log tail.
+func (s *Server) runScriptForAgent(ctx context.Context, userID int64, sc *Script) string {
+	run, err := s.startScriptRun(ctx, sc.ID, "manual")
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	lim := jsrun.DefaultLimits
+	lim.Timeout = scriptTestTimeout
+	res := jsrun.RunScript(ctx, sc.Code, s.scriptOptions(userID, sc.ID, lim, &jsrun.Event{Type: "manual"}))
+	s.recordScriptRun(run, res)
+
+	var b strings.Builder
+	if res.Err != nil {
+		b.WriteString("status: error\n")
+		b.WriteString("error: " + res.Err.Error() + "\n")
+	} else {
+		b.WriteString("status: ok\n")
+	}
+	b.WriteString("duration: " + res.Duration.Round(time.Millisecond).String() + "\n")
+	if res.Log == "" {
+		b.WriteString("log: (empty)\n")
+	} else {
+		b.WriteString("log:\n" + tailString(res.Log, scriptAgentLogMax))
+	}
+	return b.String()
+}
+
+// tailString keeps the last max bytes of s (the end of a log is what matters).
+func tailString(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return "…" + s[len(s)-max:]
 }

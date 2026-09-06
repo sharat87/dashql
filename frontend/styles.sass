@@ -1006,11 +1006,19 @@ a, button, .btn, [role="button"], label, summary
 // with a vertical divider between them. Below lg the halves stack and the
 // page scrolls as a whole — no fixed-height panes that would clip content.
 .query-form-divider
-	// On small screens: a short horizontal rule between the stacked halves.
+	// On small screens: a short horizontal rule between the stacked halves,
+	// carrying the agent pane's show/hide toggle.
+	position: relative
 	height: var(--border-width)
 	background-color: var(--border-color)
 	flex-shrink: 0
 	margin-bottom: 1rem
+	.agent-pane-toggle
+		position: absolute
+		right: .5rem
+		top: -.9rem
+		background: var(--body-bg)
+		line-height: 1
 
 @media (min-width: 992px)
 	.query-form-split
@@ -1025,12 +1033,17 @@ a, button, .btn, [role="button"], label, summary
 		overflow-y: auto
 
 	.query-form-divider
-		// Full-height vertical line between the side-by-side panes.
+		// Full-height vertical line between the side-by-side panes; the
+		// toggle sits at its top, straddling the line.
 		height: auto
 		align-self: stretch
 		flex: 0 0 var(--border-width)
 		width: var(--border-width)
 		margin: 0
+		.agent-pane-toggle
+			right: auto
+			left: -.6rem
+			top: .6rem
 
 // Script run output (console log / error). Wrapped so long lines never
 // widen the page; capped in height so a chatty run doesn't push the next run

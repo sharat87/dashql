@@ -11,16 +11,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// What every agent sees of a database's schema, and how it sees more.
+// What the agent sees of a database's schema, and how it sees more.
 //
 // A full DDL dump of a large database is too much to carry on every turn, so
-// the agents get a compact index instead — one line per table with its
+// the agent gets a compact index instead — one line per table with its
 // columns and foreign-key targets, which is what writing a SELECT needs —
 // and one tool, get_table_schema, that returns the full CREATE TABLE of the
 // tables the model names (types, constraints, indexes, triggers) for the
-// times types matter. The index and the tool are the same for the dashboard,
-// script, API and database agents; only where the database comes from
-// differs (a title in the call, or the one the page is about).
+// times types matter.
 
 // schemaDump is one database's schema as loaded by loadSchema: its user
 // tables (sorted by qualified name) and its trigger functions.
@@ -186,20 +184,15 @@ func (d *schemaDump) tableDDL(names []string) string {
 
 // --- the agents' view --------------------------------------------------------
 
-// toolGetTableSchema is the schema-detail tool every agent has. It reads
+// toolGetTableSchema is the schema-detail tool. It reads
 // nothing but catalog and changes nothing, so it needs no approval.
 const toolGetTableSchema = "get_table_schema"
 
-// getTableSchemaTool declares the tool. An agent working across the user's
-// databases (dashboard, script) takes the database's title; one bound to a
-// single database (API, database page) does not.
-func getTableSchemaTool(byTitle bool) chatTool {
-	props := `"tables":{"type":"array","items":{"type":"string"},"description":"Table names exactly as they appear in the schema index (schema-qualified when the index shows them that way)."}`
-	required := `["tables"]`
-	if byTitle {
-		props = `"database":{"type":"string","description":"The database's title, exactly as headed in # DATABASES."},` + props
-		required = `["database","tables"]`
-	}
+// getTableSchemaTool declares the tool: the database's title and the tables.
+func getTableSchemaTool() chatTool {
+	props := `"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},` +
+		`"tables":{"type":"array","items":{"type":"string"},"description":"Table names exactly as they appear in the schema index (schema-qualified when the index shows them that way)."}`
+	required := `["database","tables"]`
 	return chatTool{Type: "function", Function: chatToolFunc{
 		Name: toolGetTableSchema,
 		Description: "Show the full CREATE TABLE of the named tables — column types, nullability, defaults, " +
@@ -249,7 +242,7 @@ func (s *Server) schemaIndexText(ctx context.Context, userID, dbID int64) string
 	return dump.index()
 }
 
-// schemaIndexGuide is the one-paragraph explanation of the index that every
+// schemaIndexGuide is the one-paragraph explanation of the index that the
 // agent's context carries above it.
 const schemaIndexGuide = "Each line is a table with its columns; col→table marks a foreign key to that table. " +
 	"Column types are not shown — call get_table_schema for the full DDL of the tables you use when types, " +

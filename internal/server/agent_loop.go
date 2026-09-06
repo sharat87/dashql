@@ -3,17 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net/http"
 )
 
-// agentTarget is the thing an agent chat edits — a dashboard, a script or an
-// API. The loop in runAgentLoop is the same for all three: snapshot the target into the
-// transcript, call the LLM, execute its tool calls against the target,
-// persist after each change, pause on the one tool that needs the user's
-// consent. Everything target-specific (prompt, tools, how a tool applies,
-// what "verify" means) lives behind this interface.
+// agentTarget is what the loop drives: the prompt, the tools, the live
+// context appended each turn, and how a call applies. The one implementation
+// is threadTarget (global_agent.go); the interface keeps the loop's contract
+// explicit and lets a test drive it with a fake.
 type agentTarget interface {
 	systemPrompt() string
 	tools() []chatTool
@@ -24,21 +20,13 @@ type agentTarget interface {
 	// the loop pauses on it and the user's verdicts arrive on a resume request.
 	needsApproval(tool string) bool
 	// batchTool names the tool whose consecutive calls in one message are
-	// applied atomically via executeBatch ("" for none).
+	// applied together via executeBatch ("" for none).
 	batchTool() string
-	executeBatch(ctx context.Context, calls []ChatToolCall) ([]string, bool)
-	// execute applies one tool call; it reports the tool result and whether
-	// the target changed (and so must be persisted).
-	execute(ctx context.Context, call ChatToolCall) (string, bool)
+	executeBatch(ctx context.Context, calls []ChatToolCall) []string
+	// execute applies one tool call and returns its result for the model.
+	execute(ctx context.Context, call ChatToolCall) string
 	// runApproved runs an approved consent-gated call and returns its result.
 	runApproved(ctx context.Context, call ChatToolCall) string
-	// persist saves the target (creating it on first change when id() == 0).
-	persist(ctx context.Context) error
-	// idKey is the response field carrying id() ("dashboardId"/"scriptId"/
-	// "apiId").
-	idKey() string
-	id() int64
-	form() any
 	// describePending renders a pending consent-gated call for the client.
 	describePending(call ChatToolCall) agentPendingQuery
 }
@@ -153,37 +141,17 @@ type agentTurn struct {
 	AwaitingApproval bool
 }
 
-// statusError carries the HTTP status an agent-turn failure maps to: a
-// verdict that matches nothing is the client's fault (400), an upstream
-// failure is a bad gateway (502). Anything else is a plain error (500).
-type statusError struct {
-	status int
-	err    error
-}
-
-func (e *statusError) Error() string { return e.err.Error() }
-func (e *statusError) Unwrap() error { return e.err }
-
-// writeAgentErr writes an agent-turn error with its status.
-func writeAgentErr(w http.ResponseWriter, err error) {
-	var se *statusError
-	if errors.As(err, &se) {
-		http.Error(w, jsonError(se.err), se.status)
-		return
-	}
-	writeErr(w, err)
-}
-
 // runAgentTurn drives one request against t: resolves any approvals carried
-// on it, then runs LLM rounds — executing tool calls and persisting after
-// each change — until the model stops calling tools, maxRounds is hit, or a
-// tool needs approval. progress (may be nil) hears each step as it starts.
-// The returned transcript is complete up to the point of failure.
+// on it, then runs LLM rounds — executing tool calls as they come — until
+// the model stops calling tools, maxRounds is hit, or a tool needs approval.
+// progress (may be nil) hears each step as it starts. The returned
+// transcript is complete up to the point of failure (a verdict that matches
+// nothing, or an upstream failure).
 func (s *Server) runAgentTurn(ctx context.Context, apiKey string, t agentTarget, transcript []ChatMessage, approvals []agentApproval, maxRounds int, progress agentProgress) (agentTurn, error) {
 	if len(approvals) > 0 {
 		stillPending, err := resolveApprovalsFor(ctx, t, &transcript, approvals, progress)
 		if err != nil {
-			return agentTurn{Transcript: transcript}, &statusError{http.StatusBadRequest, err}
+			return agentTurn{Transcript: transcript}, err
 		}
 		if stillPending {
 			return agentTurn{Transcript: transcript, AwaitingApproval: true}, nil
@@ -204,7 +172,7 @@ func (s *Server) runAgentTurn(ctx context.Context, apiKey string, t agentTarget,
 		progress.thinking()
 		assistant, err := s.callDeepInfra(ctx, apiKey, t.systemPrompt(), t.tools(), withSnapshot)
 		if err != nil {
-			return agentTurn{Transcript: transcript}, &statusError{http.StatusBadGateway, err}
+			return agentTurn{Transcript: transcript}, err
 		}
 		transcript = append(transcript, assistant)
 		if len(assistant.ToolCalls) == 0 {
@@ -233,12 +201,7 @@ func (s *Server) runAgentTurn(ctx context.Context, apiKey string, t agentTarget,
 				for _, c := range batch {
 					progress.tool(t, c)
 				}
-				results, changed := t.executeBatch(ctx, batch)
-				if changed {
-					if err := t.persist(ctx); err != nil {
-						return agentTurn{Transcript: transcript}, err
-					}
-				}
+				results := t.executeBatch(ctx, batch)
 				for m, call := range batch {
 					appendToolResult(call, results[m])
 				}
@@ -246,13 +209,7 @@ func (s *Server) runAgentTurn(ctx context.Context, apiKey string, t agentTarget,
 				continue
 			}
 			progress.tool(t, call)
-			result, changed := t.execute(ctx, call)
-			if changed {
-				if err := t.persist(ctx); err != nil {
-					return agentTurn{Transcript: transcript}, err
-				}
-			}
-			appendToolResult(call, result)
+			appendToolResult(call, t.execute(ctx, call))
 			j++
 		}
 		if needApproval {
@@ -260,28 +217,6 @@ func (s *Server) runAgentTurn(ctx context.Context, apiKey string, t agentTarget,
 		}
 	}
 	return agentTurn{Transcript: transcript}, nil
-}
-
-// runAgentLoop is the per-entity agents' request handler: one turn, then
-// the whole transcript, the resulting form and the target's id as one JSON
-// response (the client commits them wholesale).
-func (s *Server) runAgentLoop(w http.ResponseWriter, r *http.Request, apiKey string, t agentTarget, transcript []ChatMessage, approvals []agentApproval) {
-	res, err := s.runAgentTurn(r.Context(), apiKey, t, transcript, approvals, agentMaxToolCalls, nil)
-	if err != nil {
-		writeAgentErr(w, err)
-		return
-	}
-	body := map[string]any{
-		"messages": res.Transcript,
-		"form":     t.form(),
-		t.idKey():  t.id(),
-		"stopped":  res.Stopped,
-	}
-	if res.AwaitingApproval {
-		body["awaitingApproval"] = true
-		body["pendingQueries"] = pendingFor(t, res.Transcript)
-	}
-	writeJSON(w, http.StatusOK, body)
 }
 
 // applyReplacements applies a run of consecutive replace-tool calls (each an

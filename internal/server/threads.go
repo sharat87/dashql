@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +21,7 @@ import (
 // a chat request carries only the new message (or approval verdicts), and
 // the reply streams the turn as it runs.
 //
-//   GET    /api/agent/threads          → {threads}
+//   GET    /api/agent/threads          → {threads}   (?focusKind=&focusId= filters)
 //   POST   /api/agent/threads/chat     → NDJSON stream (see threadChat)
 //   GET    /api/agent/threads/{id}     → {thread, messages, pendingQueries, labels}
 //   DELETE /api/agent/threads/{id}
@@ -35,10 +36,30 @@ const (
 )
 
 type agentThread struct {
-	ID        int64     `json:"id"`
-	Title     string    `json:"title"`
+	ID    int64  `json:"id"`
+	Title string `json:"title"`
+	// FocusKind/FocusID name the entity the thread was opened from (an edit
+	// page's agent pane): "dashboard", "script", "api" or "database" and
+	// its id — 0 while it is a create page whose entity doesn't exist yet.
+	// Absent for a thread started on the Agents page.
+	FocusKind string    `json:"focusKind,omitempty"`
+	FocusID   *int64    `json:"focusId,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// threadFocus is the focus a new thread is opened with.
+type threadFocus struct {
+	Kind string `json:"kind"`
+	ID   int64  `json:"id"`
+}
+
+func validFocusKind(kind string) bool {
+	switch kind {
+	case "dashboard", "script", "api", "database":
+		return true
+	}
+	return false
 }
 
 // threadChatRequest is the POST /api/agent/threads/chat payload. Exactly one
@@ -48,6 +69,8 @@ type threadChatRequest struct {
 	ThreadID  int64           `json:"threadId"`
 	Message   string          `json:"message"`
 	Approvals []agentApproval `json:"approvals,omitempty"`
+	// Focus is the entity a NEW thread is about (ignored with a threadId).
+	Focus *threadFocus `json:"focus,omitempty"`
 	// ClientTimezone is the browser's IANA zone, for schedules. Never stored.
 	ClientTimezone string `json:"clientTimezone,omitempty"`
 }
@@ -66,11 +89,15 @@ func lockThread(id int64) (unlock func(), ok bool) {
 	return mu.Unlock, true
 }
 
-const threadColumns = `id, title, created_at, updated_at`
+const threadColumns = `id, title, focus_kind, focus_id, created_at, updated_at`
 
 func scanThread(row pgx.Row) (*agentThread, error) {
 	var th agentThread
-	err := row.Scan(&th.ID, &th.Title, &th.CreatedAt, &th.UpdatedAt)
+	var kind *string
+	err := row.Scan(&th.ID, &th.Title, &kind, &th.FocusID, &th.CreatedAt, &th.UpdatedAt)
+	if kind != nil {
+		th.FocusKind = *kind
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}
@@ -122,10 +149,23 @@ func (s *Server) routeThreads(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// listThreads handles GET /api/agent/threads — newest activity first.
+// listThreads handles GET /api/agent/threads — newest activity first. With
+// focusKind and focusId, only the threads opened from that entity's page.
 func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	where := `user_id = $1`
+	args := []any{currentUser(r).ID}
+	if kind := q.Get("focusKind"); kind != "" {
+		id, err := strconv.ParseInt(q.Get("focusId"), 10, 64)
+		if !validFocusKind(kind) || err != nil {
+			http.Error(w, `{"error":"invalid focus"}`, http.StatusBadRequest)
+			return
+		}
+		where += ` AND focus_kind = $2 AND focus_id = $3`
+		args = append(args, kind, id)
+	}
 	rows, err := s.db.Query(r.Context(),
-		`SELECT `+threadColumns+` FROM agent_threads WHERE user_id = $1 ORDER BY updated_at DESC, id DESC`, currentUser(r).ID)
+		`SELECT `+threadColumns+` FROM agent_threads WHERE `+where+` ORDER BY updated_at DESC, id DESC`, args...)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -191,10 +231,12 @@ func (s *Server) deleteThread(w http.ResponseWriter, r *http.Request, id int64) 
 //	{"type":"thread","thread":{...}}          first, always (the id of a new thread)
 //	{"type":"thinking"}                       an LLM call is in flight
 //	{"type":"tool","text":"Creating …"}       a tool call is about to run
-//	{"type":"done","messages":[...],"stopped":bool,"awaitingApproval":bool,"pendingQueries":[...],"labels":{...}}
+//	{"type":"done","thread":{...},"messages":[...],"stopped":bool,"awaitingApproval":bool,"pendingQueries":[...],"labels":{...}}
 //	{"type":"error","error":"...","messages":[...]}
 //
-// done and error are terminal and carry the transcript as saved. The turn
+// done and error are terminal and carry the transcript as saved; done also
+// carries the thread again, since a create-page thread's focus is set by the
+// turn that creates the entity. The turn
 // itself runs detached from the request's context (threadTurnTimeout) so a
 // closed tab never leaves half a turn unsaved.
 func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
@@ -237,9 +279,18 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"a new thread starts with a message"}`, http.StatusBadRequest)
 			return
 		}
+		var kind *string
+		var focusID *int64
+		if req.Focus != nil {
+			if !validFocusKind(req.Focus.Kind) || req.Focus.ID < 0 {
+				http.Error(w, `{"error":"invalid focus"}`, http.StatusBadRequest)
+				return
+			}
+			kind, focusID = &req.Focus.Kind, &req.Focus.ID
+		}
 		t, err := scanThread(s.db.QueryRow(ctx,
-			`INSERT INTO agent_threads (user_id, title) VALUES ($1, $2) RETURNING `+threadColumns,
-			uid, threadTitle(req.Message)))
+			`INSERT INTO agent_threads (user_id, title, focus_kind, focus_id) VALUES ($1, $2, $3, $4) RETURNING `+threadColumns,
+			uid, threadTitle(req.Message), kind, focusID))
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -259,7 +310,10 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	target := &threadTarget{s: s, userID: uid, clientTZ: strings.TrimSpace(req.ClientTimezone)}
+	target := &threadTarget{s: s, userID: uid, clientTZ: strings.TrimSpace(req.ClientTimezone), focusKind: th.FocusKind}
+	if th.FocusID != nil {
+		target.focusID = *th.FocusID
+	}
 	if req.Message != "" {
 		if pendingFor(target, transcript) != nil {
 			http.Error(w, `{"error":"approve or deny the pending calls first"}`, http.StatusBadRequest)
@@ -306,7 +360,13 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 		emit(map[string]any{"type": "error", "error": "failed to save the conversation: " + err.Error(), "messages": res.Transcript})
 		return
 	}
-	if _, err := s.db.Exec(turnCtx, `UPDATE agent_threads SET title = title WHERE id = $1`, th.ID); err != nil {
+	// A create-page thread adopts the entity the agent created as its focus.
+	if th.FocusKind != "" && th.FocusID != nil && *th.FocusID == 0 {
+		if id := target.created[th.FocusKind]; id > 0 {
+			th.FocusID = &id
+		}
+	}
+	if _, err := s.db.Exec(turnCtx, `UPDATE agent_threads SET title = title, focus_id = $2 WHERE id = $1`, th.ID, th.FocusID); err != nil {
 		log.Printf("thread %d: touching thread: %v", th.ID, err)
 	}
 
@@ -316,6 +376,7 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 	}
 	done := map[string]any{
 		"type":             "done",
+		"thread":           th,
 		"messages":         res.Transcript,
 		"stopped":          res.Stopped,
 		"awaitingApproval": res.AwaitingApproval,

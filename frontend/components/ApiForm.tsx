@@ -1,26 +1,21 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type { Api, ChatMessage, Database, Param, SchemaTable } from "../types"
-import { AgentChat } from "./AgentChat"
+import type { Database, Param, SchemaTable } from "../types"
 import {
-	type ApiAgentForm,
-	apiAgentChat,
+	AgentPaneDivider,
+	EntityAgentPane,
+	useAgentPane,
+} from "./EntityAgentPane"
+import {
 	createApi,
 	getApi,
-	getApiChat,
 	getSchema,
 	listDatabases,
-	saveApiChat,
 	updateApi,
 } from "./lib/api"
 import { CodeEditor } from "./lib/codeEditor"
 import { paramsFromSQL } from "./lib/params"
-import { pendingFromTranscript, useAgentChat } from "./lib/useAgentChat"
 import { SchemaPane } from "./SchemaPane"
 import { Tabs } from "./Tabs"
-
-function apiApprovalKey(id: number): string {
-	return `dashql:api-approval:${id}`
-}
 
 const namePattern = /^[a-z0-9][a-z0-9-]*$/
 
@@ -55,34 +50,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 	const origin = window.location.origin
 
 	const [rightTab, setRightTab] = useState<"agent" | "schema">("agent")
-
-	// The agent edits the same form. In edit mode it writes straight to the
-	// row (like the dashboard and script agents); in create mode it can't —
-	// creating an API mints its key — so it only fills the form in and the
-	// user's own submit creates the endpoint.
-	const chat = useAgentChat<ApiAgentForm>({
-		initialId: mode === "edit" && editId ? Number(editId) : 0,
-		run: (messages, apiId, approvals) =>
-			apiAgentChat({
-				messages,
-				form: { name, title, description, sql, params, databaseId },
-				apiId,
-				approvals,
-			}).then((res) => ({ ...res, targetId: res.apiId })),
-		save: (id, messages) => saveApiChat(id, messages),
-		onForm: (f) => {
-			// The agent only ever fills an empty URL path (a brand-new API),
-			// never moves one that already has an address.
-			setName(f.name)
-			setTitle(f.title)
-			setDescription(f.description)
-			setSql(f.sql)
-			setParams(f.params ?? [])
-		},
-		// Never fires: the agent never creates the API (see above).
-		onCreated: () => {},
-		approvalKey: apiApprovalKey,
-	})
+	const [agentShown, toggleAgent] = useAgentPane()
 
 	// The first focusable input once the form is ready (not while loading) —
 	// Name on create, Title on edit.
@@ -115,12 +83,14 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 		}
 	}, [])
 
-	// Load the existing API — and its agent transcript — when editing.
+	// Load the existing API when editing, and again after every agent turn
+	// (the agent edits the row; the form is a view of it).
+	const [rowVersion, setRowVersion] = useState(0)
 	useEffect(() => {
 		if (mode !== "edit" || !editId) return
 		let cancelled = false
-		Promise.all([getApi(editId), getApiChat(editId)])
-			.then(([a, msgs]: [Api, ChatMessage[]]) => {
+		getApi(editId)
+			.then((a) => {
 				if (cancelled) return
 				setName(a.name)
 				setTitle(a.title)
@@ -128,18 +98,6 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 				setSql(a.sql ?? "")
 				setParams(a.params ?? [])
 				setDatabaseId(a.databaseId ?? "")
-				chat.load(
-					msgs,
-					pendingFromTranscript(msgs, "execute_sql", (args, toolCallId) => {
-						let sql = ""
-						try {
-							sql = (JSON.parse(args) as { sql?: string }).sql ?? ""
-						} catch {
-							sql = ""
-						}
-						return { toolCallId, sql }
-					}),
-				)
 				setLoading(false)
 			})
 			.catch((err: unknown) => {
@@ -150,7 +108,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 		return () => {
 			cancelled = true
 		}
-	}, [mode, editId])
+	}, [mode, editId, rowVersion])
 
 	// Fetch the schema for the database selected in the dropdown, and show it
 	// in the right-hand pane so the API author can reference the tables /
@@ -213,13 +171,6 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 		try {
 			if (mode === "create") {
 				const res = await createApi(spec)
-				if (chat.messages.length > 0) {
-					try {
-						await saveApiChat(res.api.id, chat.messages)
-					} catch (err) {
-						console.error("Failed to save agent chat", err)
-					}
-				}
 				// Straight to the API's page — the key is shown there, and on
 				// every later visit, so there is nothing to catch on the way.
 				window.location.assign(`/apis/${res.api.id}`)
@@ -438,53 +389,54 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 					</div>
 				</div>
 
-				<div class="query-form-divider" aria-hidden="true" />
+				<AgentPaneDivider shown={agentShown} onToggle={toggleAgent} />
 
-				{/* Right: the agent, and the selected database's schema. */}
-				<div class="query-form-pane d-flex flex-column">
-					<Tabs
-						label="API tabs"
-						activeKey={rightTab}
-						onTabChange={(k) => setRightTab(k as "agent" | "schema")}
-						tabs={[
-							{
-								key: "agent",
-								label: "Agent",
-								bodyClass: "d-flex flex-column",
-								children: (
-									<AgentChat
-										messages={chat.messages}
-										sending={chat.sending}
-										error={chat.error}
-										onSend={chat.send}
-										pendingApproval={chat.pendingApproval}
-										onSubmitApprovals={chat.submitApprovals}
-										onDenyAll={chat.denyAll}
-										intro={
-											mode === "create"
-												? "Tell me what this endpoint should record. I write the INSERT/UPDATE/DELETE and its $parameters, suggest a URL path while it's still blank, and keep the title and description right — pick a database first. Nothing is created until you submit the form."
-												: "Tell me what this endpoint should record. I write the INSERT/UPDATE/DELETE and its $parameters, keep the title and description right, and can read the data (with your approval) to check what I'm writing against."
-										}
-										placeholder="What should this endpoint do?"
-									/>
-								),
-							},
-							{
-								key: "schema",
-								label: "Schema",
-								bodyClass: "container py-4",
-								children: (
-									<SchemaPane
-										hasDatabase={databaseId !== ""}
-										loading={schemaLoading}
-										error={schemaError}
-										schema={schema}
-									/>
-								),
-							},
-						]}
-					/>
-				</div>
+				{/* Right: the agent focused on this API, and the selected
+					database's schema. */}
+				{agentShown && (
+					<div class="query-form-pane d-flex flex-column">
+						<Tabs
+							label="API tabs"
+							activeKey={rightTab}
+							onTabChange={(k) => setRightTab(k as "agent" | "schema")}
+							tabs={[
+								{
+									key: "agent",
+									label: "Agent",
+									bodyClass: "d-flex flex-column",
+									children: (
+										<EntityAgentPane
+											focus={{ kind: "api", id: editId ? Number(editId) : 0 }}
+											onChanged={() => setRowVersion((v) => v + 1)}
+											onCreated={(id) =>
+												window.location.assign(`/apis/${id}/edit`)
+											}
+											intro={
+												mode === "create"
+													? "Tell me what this endpoint should record and which database it writes to. I write the INSERT/UPDATE/DELETE and its $parameters, pick a URL path, create the API, and this page follows it."
+													: "Tell me what this endpoint should record. I write the INSERT/UPDATE/DELETE and its $parameters directly — the form follows — keep the title and description right, and can read the data (with your approval) to check what I'm writing against."
+											}
+											placeholder="What should this endpoint do?"
+										/>
+									),
+								},
+								{
+									key: "schema",
+									label: "Schema",
+									bodyClass: "container py-4",
+									children: (
+										<SchemaPane
+											hasDatabase={databaseId !== ""}
+											loading={schemaLoading}
+											error={schemaError}
+											schema={schema}
+										/>
+									),
+								},
+							]}
+						/>
+					</div>
+				)}
 			</div>
 		</div>
 	)

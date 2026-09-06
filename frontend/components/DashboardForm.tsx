@@ -1,22 +1,16 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type {
-	AgentApproval,
-	AgentPendingQuery,
-	ChatMessage,
-	Database,
-	Param,
-	SchemaTable,
-} from "../types"
-import { AgentChat } from "./AgentChat"
+import type { Database, Param, SchemaTable } from "../types"
 import {
-	agentChat,
+	AgentPaneDivider,
+	EntityAgentPane,
+	useAgentPane,
+} from "./EntityAgentPane"
+import {
 	createDashboard,
 	deleteDashboard,
 	getDashboard,
-	getDashboardChat,
 	getSchema,
 	listDatabases,
-	saveDashboardChat,
 	updateDashboard,
 } from "./lib/api"
 import { CodeEditor } from "./lib/codeEditor"
@@ -49,62 +43,9 @@ function codePlaceholder(dbTitle: string): string {
 // for in scripts.
 const dbTagRe = /\bdb`([^`$]+)`/
 
-// pendingQueriesFromTranscript reconstructs the set of execute_sql awaiting a
-// user verdict from a saved chat transcript. A paused turn is persisted with
-// the assistant's execute_sql tool calls sitting unanswered at the tail (no
-// answering tool-role message), so on a page refresh the in-memory
-// pendingApproval state is gone but the transcript still records what must be
-// decided. This mirrors the server's pendingSQLQueries/pendingToolCall so the
-// client and server agree on exactly which queries are pending: an execute_sql
-// call is dismissed as soon as ANY tool-role message carrying its id exists.
-// Returns the pending queries in transcript order, or null when none.
-function pendingQueriesFromTranscript(
-	messages: ChatMessage[],
-): AgentPendingQuery[] | null {
-	// Every tool_call_id answered by a tool-role message anywhere in the
-	// transcript (the Go server's pendingToolCall scans the whole transcript,
-	// not just after the call, before clearing pending state).
-	const answered = new Set<string>()
-	for (const m of messages) {
-		if (m.role === "tool" && m.tool_call_id) answered.add(m.tool_call_id)
-	}
-
-	const pending: AgentPendingQuery[] = []
-	for (const m of messages) {
-		if (m.role !== "assistant") continue
-		for (const tc of m.tool_calls ?? []) {
-			if (tc.function.name !== "execute_sql" || answered.has(tc.id)) continue
-			let sql = ""
-			try {
-				const args = JSON.parse(tc.function.arguments) as {
-					sql?: unknown
-				}
-				if (typeof args.sql === "string") sql = args.sql
-			} catch {
-				// unparseable arguments leave the SQL empty; the approval list
-				// still shows the row so the user can deny it
-			}
-			pending.push({ toolCallId: tc.id, sql })
-		}
-	}
-	return pending.length > 0 ? pending : null
-}
-
-// dashboardApprovalKey is the sessionStorage marker we write the instant the
-// user submits an approval verdict (Approve / Deny all) and clear once its
-// resume request returns. Its whole job is to let the next page load tell
-// "the user already decided" apart from "the user never got here" — a reload
-// mid-flight otherwise rebuilds an identical, pristine approval card for a
-// decision that was already made and then lost with the aborted request. On
-// reload we detect the marker and fail loudly ("that query never ran, approve
-// again") instead of silently pretending the card is untouched.
-function dashboardApprovalKey(dashboardId: number): string {
-	return `dashql:agent-approval-inflight:${dashboardId}`
-}
-
-// The Agent tab's form is committed by the server after it runs the tool loop;
-// the client no longer executes tools. This file owns only the manual form
-// editing (the code textarea re-derives params for preview while typing).
+// The agent pane on the right is the global agent focused on this dashboard
+// (EntityAgentPane): it edits the row directly, and the form reloads it after
+// every turn. This file owns only the manual form editing.
 
 interface DashboardFormProps {
 	mode: "create" | "edit"
@@ -144,33 +85,12 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 	const [schemaLoading, setSchemaLoading] = useState(false)
 	const [schemaError, setSchemaError] = useState("")
 
-	// Agent chat tab: the transcript, whether a request is in flight, and any
-	// surfaced error. The chat UI lives in AgentChat; the transcript and the
-	// send/tool loop live here so they survive tab switches. In edit mode the
-	// transcript is loaded from and saved to the server; in create mode it just
-	// lives in state until the dashboard is created.
-	const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
-	const [chatSending, setChatSending] = useState(false)
-	const [chatError, setChatError] = useState("")
-	// The agent's pending execute_sql awaiting user consent, as one approval
-	// list (several queries can be pending together). When non-empty the turn
-	// is paused and the chat UI shows an approval card per query; a single
-	// submit sends a verdict for each (checked → approve, unchecked → deny),
-	// resuming the turn via the `approvals` field. Cleared when the turn
-	// resumes and the server keeps going.
-	const [pendingApproval, setPendingApproval] = useState<
-		AgentPendingQuery[] | null
-	>(null)
-	// The id of the dashboard the agent is editing. In create mode this starts
-	// 0 and flips to the id the server creates on the agent's first persisted
-	// edit; in edit mode it's the route id. Used both to tell the server which
-	// dashboard to edit and, after an agent-created dashboard, to swap the URL.
-	const [agentDashboardId, setAgentDashboardId] = useState<number>(
-		mode === "edit" && editId ? Number(editId) : 0,
-	)
 	// Which tab of the right-hand pane is showing. Controlled — the "Fix it"
 	// button switches to the Agent tab programmatically; see handleFixIt.
 	const [activeTab, setActiveTab] = useState<"agent" | "schema">("agent")
+	const [agentShown, toggleAgent] = useAgentPane()
+	// A message the "Fix it" button hands to the agent pane.
+	const [fixPrompt, setFixPrompt] = useState("")
 	// Which tab of the left pane is showing. A new dashboard has nothing to
 	// preview, so it opens on the form; an existing one opens on its preview.
 	const [leftTab, setLeftTab] = useState<"preview" | "details">(
@@ -224,43 +144,19 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		)
 	}, [code, databases, databasesLoaded])
 
-	// Load the existing dashboard (and its Agent chat transcript) when editing.
-	// Both must resolve before the loading gate is lifted; a failed chat load
-	// surfaces through the same error state as any other load failure. In
-	// create mode there is no chat to load — it lives in state for now.
+	// Load the existing dashboard when editing, and again after every agent
+	// turn (the agent edits the row; the form is a view of it).
+	const [rowVersion, setRowVersion] = useState(0)
 	useEffect(() => {
 		if (mode !== "edit" || !editId) return
 		let cancelled = false
-		Promise.all([getDashboard(editId), getDashboardChat(editId)])
-			.then(([d, msgs]) => {
+		getDashboard(editId)
+			.then((d) => {
 				if (cancelled) return
 				setTitle(d.title)
 				setDescription(d.description)
 				setCode(d.code ?? "")
 				setParams(d.params ?? [])
-				setChatMessages(msgs)
-				// A paused turn survives a page refresh as unanswered
-				// execute_sql calls in the stored transcript. Reconstruct the
-				// approval list (and lock the composer) so the user can resume
-				// with approve/deny instead of a stranded "Wants to run" line.
-				const pending = pendingQueriesFromTranscript(msgs)
-				setPendingApproval(pending)
-				// A verdict may have been in flight when this page vanished (the
-				// user clicked Approve, then reloaded before the request landed).
-				// No durable record of that verdict exists, and the server never
-				// got it — so the query did NOT run. The approval card below is a
-				// genuinely fresh decision, but the user deserves to know their
-				// last one was silently dropped: fail loudly, don't pretend.
-				if (
-					pending &&
-					sessionStorage.getItem(dashboardApprovalKey(Number(editId))) !== null
-				) {
-					sessionStorage.removeItem(dashboardApprovalKey(Number(editId)))
-					setChatError(
-						"An approval you submitted was lost when this page reloaded — " +
-							"the query below never ran. Review and approve it again.",
-					)
-				}
 				setLoading(false)
 			})
 			.catch((err: unknown) => {
@@ -273,7 +169,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		return () => {
 			cancelled = true
 		}
-	}, [mode, editId])
+	}, [mode, editId, rowVersion])
 
 	// Fetch the schema for the database selected in the "Schema of" dropdown,
 	// and show it in the right-hand pane so the dashboard author can reference
@@ -311,152 +207,6 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		}
 	}, [schemaDatabaseId])
 
-	// runAgentTurn drives the Agent chat, sending one transcript to the server
-	// (which owns the whole tool loop) and committing the returned form and
-	// transcript wholesale — no local tool mutation here. It is the single path
-	// for a fresh user message (approvals undefined, messages staged by
-	// sendChat) and for resuming a paused turn from the approval list
-	// (approvals set): both re-send this turn's transcript, so the verdicts
-	// resolve the pending execute_sql in it and the loop keeps going.
-	async function runAgentTurn(
-		messages: ChatMessage[],
-		approvals?: AgentApproval[],
-	) {
-		if (chatSending) return
-		setChatError("")
-		setChatSending(true)
-		try {
-			const res = await agentChat({
-				messages,
-				form: { title, description, code, params },
-				dashboardId: agentDashboardId,
-				approvals,
-			})
-
-			// The dashboard the agent acted on — in create mode the server may
-			// have just created it on the agent's first persisted edit.
-			const resolvedId = res.dashboardId || agentDashboardId
-
-			// Commit the server's full transcript and resulting form.
-			setChatMessages(res.messages)
-			setTitle(res.form.title ?? "")
-			setDescription(res.form.description ?? "")
-			setCode(res.form.code ?? "")
-			setParams(res.form.params ?? [])
-
-			// In create mode the agent just created the dashboard: remember its
-			// id and swap the URL to the new edit route without pushing to
-			// history, so a refresh lands on the right page.
-			if (resolvedId && agentDashboardId === 0) {
-				setAgentDashboardId(resolvedId)
-				history.replaceState(
-					null,
-					"",
-					editRoute(resolvedId, res.form.title ?? title),
-				)
-			}
-
-			// A paused turn: park the pending query list for the approval card
-			// and stop — the transcript needs the user's verdicts before the
-			// loop can continue. Persist what exists so far, then wait.
-			if (res.awaitingApproval && res.pendingQueries) {
-				const queries =
-					res.pendingQueries.length > 0 ? res.pendingQueries : null
-				setPendingApproval(queries)
-				if (resolvedId) {
-					try {
-						await saveDashboardChat(String(resolvedId), res.messages)
-					} catch (err) {
-						setChatError(
-							err instanceof Error ? err.message : "Failed to save chat",
-						)
-					}
-				}
-				return
-			}
-			setPendingApproval(null)
-
-			if (!res.stopped) {
-				setChatError("agent stopped after too many steps")
-			}
-
-			// Persist the transcript against the dashboard the agent edited
-			// (streams it even for a just-created one). A failed save is surfaced
-			// inline, never thrown.
-			if (resolvedId) {
-				try {
-					await saveDashboardChat(String(resolvedId), res.messages)
-				} catch (err) {
-					setChatError(
-						err instanceof Error ? err.message : "Failed to save chat",
-					)
-				}
-			}
-		} catch (err) {
-			// An agentChat request failed: surface inline and keep the transcript
-			// as-is (the user message stays).
-			setChatError(err instanceof Error ? err.message : "Agent request failed")
-		} finally {
-			// Any resume request that made it back clears the in-flight approval
-			// marker; one that never returns (page reloaded) leaves it for the
-			// next load to detect and report loudly.
-			if (approvals) {
-				sessionStorage.removeItem(dashboardApprovalKey(agentDashboardId))
-			}
-			setChatSending(false)
-		}
-	}
-
-	// sendChat starts a fresh turn from the composer by staging the user's new
-	// message onto the current transcript and running the turn.
-	async function sendChat(userText: string) {
-		const text = userText.trim()
-		if (!text || chatSending) return
-		const userMsg: ChatMessage = { role: "user", content: text }
-		const transcript = [...chatMessages, userMsg]
-		setChatMessages(transcript)
-		await runAgentTurn(transcript)
-	}
-
-	// submitApprovals resumes a paused turn with the user's verdicts for every
-	// pending query in the list: each checked query is approved (runs
-	// read-only), each unchecked one is denied. The server applies them all and
-	// continues the loop from the parked transcript.
-	async function submitApprovals(approvedIds: ReadonlySet<string>) {
-		const pending = pendingApproval
-		if (!pending || pending.length === 0) return
-		const approvals: AgentApproval[] = pending.map((p) => ({
-			toolCallId: p.toolCallId,
-			approved: approvedIds.has(p.toolCallId),
-			// No reason for the unchecked ones — the agent just reads "denied".
-		}))
-		// Mark this verdict as in-flight so a reload before it lands can report
-		// it loudly instead of rebuilding a pristine approve card for a decision
-		// the user already made. Cleared by runAgentTurn's finally once any
-		// response returns.
-		sessionStorage.setItem(dashboardApprovalKey(agentDashboardId), "1")
-		// runAgentTurn takes the verdict list directly; passing { approvals }
-		// here would re-wrap it so the wire sends an object instead of the
-		// []agentApproval the server expects.
-		await runAgentTurn(chatMessages, approvals)
-	}
-
-	// denyAll resumes a paused turn denying every pending query. It carries the
-	// user's optional reason as guidance for the agent's next attempt.
-	async function denyAll(reason: string) {
-		const pending = pendingApproval
-		if (!pending || pending.length === 0) return
-		const approvals: AgentApproval[] = pending.map((p) => ({
-			toolCallId: p.toolCallId,
-			approved: false,
-			reason,
-		}))
-		// Same in-flight marker as submitApprovals: if this Deny is lost to a
-		// reload, the next load reports it loudly rather than silently undoing it.
-		sessionStorage.setItem(dashboardApprovalKey(agentDashboardId), "1")
-		await runAgentTurn(chatMessages, approvals)
-	}
-
 	async function handleSave(e: Event) {
 		e.preventDefault()
 		setError("")
@@ -475,33 +225,15 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		}
 		setSaving(true)
 		try {
-			// The dashboard being saved. In create mode the agent may already
-			// have created it (agentDashboardId set), in which case this is an
-			// update, not a fresh create — we must not mint a duplicate row.
 			let id: number
 			if (mode === "create") {
-				if (agentDashboardId !== 0) {
-					await updateDashboard(agentDashboardId, spec)
-					id = agentDashboardId
-				} else {
-					const res = await createDashboard(spec)
-					id = res.dashboard.id
-				}
+				const res = await createDashboard(spec)
+				id = res.dashboard.id
 			} else if (editId) {
 				await updateDashboard(editId, spec)
 				id = Number(editId)
 			} else {
 				return
-			}
-
-			// Persist any Agent chat transcript before leaving. A failure here
-			// must NOT block navigation — log and move on.
-			if (chatMessages.length > 0) {
-				try {
-					await saveDashboardChat(String(id), chatMessages)
-				} catch (err) {
-					console.error("Failed to save agent chat", err)
-				}
 			}
 			window.location.assign(detailRoute(id, title))
 		} catch (err) {
@@ -513,15 +245,16 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		}
 	}
 
-	// "fix it" in the verification error: hand the dashboard code and the failure over to
-	// the agent tab so it can repair the query. Switches to the Agent tab and
-	// sends a prompt containing the specific verify error; the agent has
-	// every database's schema, so it can act on it.
-	async function handleFixIt() {
+	// "fix it" in the verification error: hand the failure over to the agent
+	// pane so it can repair the code. Shows the pane on its Agent tab and
+	// sends a prompt with the specific verify error; the agent sees the
+	// saved dashboard and every database's schema, so it can act on it.
+	function handleFixIt() {
 		if (!verifyOutcome) return
+		if (!agentShown) toggleAgent()
 		setActiveTab("agent")
-		await sendChat(
-			`Saving this dashboard failed with: ${verifyOutcome}\n\nPlease fix the dashboard code so it runs. I'll save after you're done.`,
+		setFixPrompt(
+			`Saving this dashboard failed with: ${verifyOutcome}\n\nPlease fix the dashboard code so it runs.`,
 		)
 	}
 
@@ -764,84 +497,97 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 					/>
 				</div>
 
-				<div class="query-form-divider" aria-hidden="true" />
+				<AgentPaneDivider shown={agentShown} onToggle={toggleAgent} />
 
-				{/* Right pane: the schema of the database picked to browse, plus the Agent
-					chat, as two tabs. */}
-				<div class="query-form-pane d-flex flex-column">
-					<Tabs
-						label="Detail tabs"
-						activeKey={activeTab}
-						onTabChange={(k) => setActiveTab(k as "agent" | "schema")}
-						tabs={[
-							{
-								key: "agent",
-								label: "Agent",
-								bodyClass: "d-flex flex-column",
-								children: (
-									<AgentChat
-										messages={chatMessages}
-										sending={chatSending}
-										error={chatError}
-										onSend={sendChat}
-										pendingApproval={pendingApproval}
-										onSubmitApprovals={submitApprovals}
-										onDenyAll={denyAll}
-										intro="Ask me to write or tweak the dashboard code. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
-										placeholder="Ask me to write or tweak the dashboard code…"
-									/>
-								),
-							},
-							{
-								key: "schema",
-								label: "Schema",
-								bodyClass: "container py-4 vstack gap-3",
-								children: (
-									<>
-										<div>
-											<label class="form-label" for="dashboard-schema-database">
-												Schema of
-											</label>
-											<select
-												id="dashboard-schema-database"
-												class="form-select"
-												value={schemaDatabaseId}
-												onChange={(e) =>
-													setSchemaDatabaseId(
-														Number((e.target as HTMLSelectElement).value),
-													)
-												}
-											>
-												<option value="" disabled>
-													{databases.length === 0 && !databasesLoaded
-														? "Loading databases…"
-														: "Choose a database…"}
-												</option>
-												{databases.map((d) => (
-													<option key={d.id} value={d.id}>
-														{d.title}
-													</option>
-												))}
-											</select>
-											<div class="form-text">
-												A viewing aid only, not saved — browse any configured
-												database's schema while writing code. Follows the first{" "}
-												<code>db`Title`</code> reference in the code
-												automatically.
-											</div>
-										</div>
-										<SchemaPane
-											hasDatabase={schemaDatabaseId !== ""}
-											loading={schemaLoading}
-											error={schemaError}
-											schema={schema}
+				{/* Right pane: the agent focused on this dashboard, plus the schema
+					of the database picked to browse, as two tabs. Hidden by the
+					divider's toggle. */}
+				{agentShown && (
+					<div class="query-form-pane d-flex flex-column">
+						<Tabs
+							label="Detail tabs"
+							activeKey={activeTab}
+							onTabChange={(k) => setActiveTab(k as "agent" | "schema")}
+							tabs={[
+								{
+									key: "agent",
+									label: "Agent",
+									bodyClass: "d-flex flex-column",
+									children: (
+										<EntityAgentPane
+											focus={{
+												kind: "dashboard",
+												id: editId ? Number(editId) : 0,
+											}}
+											prompt={fixPrompt}
+											onPromptSent={() => setFixPrompt("")}
+											onChanged={() => setRowVersion((v) => v + 1)}
+											onCreated={(id) =>
+												window.location.assign(editRoute(id, title))
+											}
+											intro={
+												mode === "create"
+													? "Tell me what this dashboard should show. I write the code, create the dashboard, and this page follows it. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
+													: "Ask me to write or tweak this dashboard's code. I edit it directly — the form and preview follow. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
+											}
+											placeholder="Ask me to write or tweak the dashboard code…"
 										/>
-									</>
-								),
-							},
-						]}
-					/>
-				</div>
+									),
+								},
+								{
+									key: "schema",
+									label: "Schema",
+									bodyClass: "container py-4 vstack gap-3",
+									children: (
+										<>
+											<div>
+												<label
+													class="form-label"
+													for="dashboard-schema-database"
+												>
+													Schema of
+												</label>
+												<select
+													id="dashboard-schema-database"
+													class="form-select"
+													value={schemaDatabaseId}
+													onChange={(e) =>
+														setSchemaDatabaseId(
+															Number((e.target as HTMLSelectElement).value),
+														)
+													}
+												>
+													<option value="" disabled>
+														{databases.length === 0 && !databasesLoaded
+															? "Loading databases…"
+															: "Choose a database…"}
+													</option>
+													{databases.map((d) => (
+														<option key={d.id} value={d.id}>
+															{d.title}
+														</option>
+													))}
+												</select>
+												<div class="form-text">
+													A viewing aid only, not saved — browse any configured
+													database's schema while writing code. Follows the
+													first <code>db`Title`</code> reference in the code
+													automatically.
+												</div>
+											</div>
+											<SchemaPane
+												hasDatabase={schemaDatabaseId !== ""}
+												loading={schemaLoading}
+												error={schemaError}
+												schema={schema}
+											/>
+										</>
+									),
+								},
+							]}
+						/>
+					</div>
+				)}
 			</div>
 		</div>
 	)

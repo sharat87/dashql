@@ -138,9 +138,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/dashboards":
 		s.routeDashboards(w, r)
 
-	case r.URL.Path == "/api/agent/chat":
-		s.agentChat(w, r)
-
 	case strings.HasPrefix(r.URL.Path, "/api/agent/threads"):
 		// The global agent's threads (threads.go).
 		s.routeThreads(w, r)
@@ -160,21 +157,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/apis":
 		s.routeApis(w, r)
 
-	case r.URL.Path == "/api/apis/agent/chat":
-		// The API editor's agent. Routed before /api/apis/{id} so "agent"
-		// isn't parsed as an id.
-		s.apiAgentChat(w, r)
-
 	case strings.HasPrefix(r.URL.Path, "/api/apis/"):
 		s.routeApiDetail(w, r)
 
 	case r.URL.Path == "/api/databases":
 		s.routeDatabases(w, r)
-
-	case r.URL.Path == "/api/databases/agent/chat":
-		// The database page's agent. Routed before /api/databases/{id} so
-		// "agent" isn't parsed as an id.
-		s.databaseAgentChat(w, r)
 
 	case r.URL.Path == "/api/databases/schema":
 		// Reconstructed CREATE TABLE statements for a database connection —
@@ -187,9 +174,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case r.URL.Path == "/api/scripts":
 		s.routeScripts(w, r)
-
-	case r.URL.Path == "/api/scripts/agent/chat":
-		s.scriptAgentChat(w, r)
 
 	case r.URL.Path == "/api/scripts/test":
 		// Run unsaved editor code synchronously. Routed before

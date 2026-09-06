@@ -121,14 +121,12 @@ func (s *Server) routeApis(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// routeApiDetail handles /api/apis/{id} plus its sub-resources
-// (regenerate-key, chat). Sub-paths are matched by suffix.
+// routeApiDetail handles /api/apis/{id} plus its sub-resource
+// (regenerate-key). Sub-paths are matched by suffix.
 func (s *Server) routeApiDetail(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/regenerate-key") && r.Method == http.MethodPost:
 		s.regenerateApiKey(w, r)
-	case strings.HasSuffix(r.URL.Path, "/chat"):
-		s.routeApiChat(w, r)
 	default:
 		switch r.Method {
 		case http.MethodGet:

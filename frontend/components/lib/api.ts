@@ -24,6 +24,7 @@ import type {
 	ScriptRun,
 	SortSpec,
 	ThreadEvent,
+	ThreadFocus,
 	User,
 	Widget,
 } from "../../types"
@@ -266,96 +267,7 @@ export function layoutDashboard(body: {
 	)
 }
 
-// --- agent chat ------------------------------------------------------------
-
-// The Agent tab's view of the current form, sent to the backend alongside a
-// chat transcript so the LLM always has the latest field values in context.
-// There is no databaseId — the code names its own database(s) with db`Title`,
-// and the agent may run on a brand-new, empty form (no "pick a database
-// first" gate).
-export interface AgentChatForm {
-	title: string
-	description: string
-	code: string
-	params: Param[]
-}
-
-// AgentChat runs one turn of the Agent conversation. The server owns the whole
-// tool loop: it executes every tool call against the dashboard row it is
-// editing (verify SQL edits before applying, persist after each tool) and
-// returns the complete updated transcript plus the resulting form. When
-// creating a dashboard the server has no row yet, so it creates one on the
-// agent's first persisted edit and reports the new dashboardId so the client
-// can swap the URL.
-//
-// dashboardId is the dashboard being edited: 0 means the agent is building a
-// brand-new one.
-// AgentChatResult carries the outcome of one agentChat request. When the server
-// pauses for user consent on one or more execute_sql (the agent wants to read
-// data but approval is required first), awaitingApproval is true and
-// pendingQueries lists every query awaiting a verdict; the client shows one
-// approval list and resumes with a verdict per query via `approvals` on a
-// follow-up request.
-export interface AgentChatResult {
-	messages: ChatMessage[]
-	form: AgentChatForm
-	// dashboardId is the id of the dashboard the agent edited. When creating,
-	// this is the row the server just created; otherwise it echoes the id sent
-	// in (or 0 if the agent made no persisted change).
-	dashboardId: number
-	// stopped is true when the turn ended because the model stopped calling
-	// tools; false means the server hit its tool-call cap.
-	stopped: boolean
-	// awaitingApproval is true when the turn paused on execute_sql that need
-	// the user's consent before they run. pendingQueries lists those queries.
-	awaitingApproval?: boolean
-	pendingQueries?: AgentPendingQuery[]
-}
-
-export async function agentChat(body: {
-	messages: ChatMessage[]
-	form: AgentChatForm
-	dashboardId: number
-	approvals?: AgentApproval[]
-}): Promise<AgentChatResult> {
-	return request<AgentChatResult>("/api/agent/chat", {
-		method: "POST",
-		body: {
-			messages: body.messages,
-			form: {
-				title: body.form.title,
-				description: body.form.description,
-				code: body.form.code,
-				params: body.form.params,
-			},
-			dashboardId: body.dashboardId,
-			approvals: body.approvals,
-		},
-	})
-}
-
-// getDashboardChat loads a dashboard's saved Agent chat transcript.
-export async function getDashboardChat(
-	id: number | string,
-): Promise<ChatMessage[]> {
-	const d = await request<{ messages: ChatMessage[] }>(
-		`/api/dashboards/${id}/chat`,
-	)
-	return d.messages
-}
-
-// saveDashboardChat persists a dashboard's Agent chat transcript.
-export async function saveDashboardChat(
-	id: number | string,
-	messages: ChatMessage[],
-): Promise<void> {
-	await request<{ ok: true }>(`/api/dashboards/${id}/chat`, {
-		method: "PUT",
-		body: { messages },
-	})
-}
-
-// --- APIs ------------------------------------------------------------------
+// --- apis --------------------------------------------------------------------
 
 // The spec payload shared by create and update. `name` is create-only; the
 // server ignores it on update. The server infers the param set from the SQL's
@@ -415,73 +327,6 @@ export async function regenerateApiKey(id: number | string): Promise<string> {
 	)
 	return d.apiKey
 }
-
-// The API agent's view of the form; mirrors internal/server apiAgentForm.
-// `databaseId` is the user's alone — the agent never changes it — and `name`
-// (the URL path) the agent may only fill in while it is empty. Both travel
-// with the form so the server can build the endpoint's context and verify SQL
-// against the right database.
-export interface ApiAgentForm {
-	name: string
-	title: string
-	description: string
-	sql: string
-	params: Param[]
-	databaseId: number | ""
-}
-
-// One turn of the API agent (same protocol as agentChat: the server owns the
-// tool loop and may pause for approval of an execute_sql). Unlike dashboards
-// and scripts the agent never creates the row: creating an API mints its
-// one-time key, which only the user's own submit may do, so in create mode
-// `apiId` stays 0 and the edits live in the returned form until then.
-export interface ApiAgentChatResult {
-	messages: ChatMessage[]
-	form: ApiAgentForm
-	apiId: number
-	stopped: boolean
-	awaitingApproval?: boolean
-	pendingQueries?: AgentPendingQuery[]
-}
-
-export function apiAgentChat(body: {
-	messages: ChatMessage[]
-	form: ApiAgentForm
-	apiId: number
-	approvals?: AgentApproval[]
-}): Promise<ApiAgentChatResult> {
-	return request<ApiAgentChatResult>("/api/apis/agent/chat", {
-		method: "POST",
-		body: {
-			messages: body.messages,
-			form: {
-				...body.form,
-				databaseId: body.form.databaseId === "" ? 0 : body.form.databaseId,
-			},
-			apiId: body.apiId,
-			approvals: body.approvals,
-		},
-	})
-}
-
-// getApiChat loads an API's saved Agent chat transcript.
-export async function getApiChat(id: number | string): Promise<ChatMessage[]> {
-	const d = await request<{ messages: ChatMessage[] }>(`/api/apis/${id}/chat`)
-	return d.messages
-}
-
-// saveApiChat persists an API's Agent chat transcript.
-export async function saveApiChat(
-	id: number | string,
-	messages: ChatMessage[],
-): Promise<void> {
-	await request<{ ok: true }>(`/api/apis/${id}/chat`, {
-		method: "PUT",
-		body: { messages },
-	})
-}
-
-// --- databases -------------------------------------------------------------
 
 // The payload for creating/updating a configured database. `password` is
 // accepted from the client but never returned; a blank password on update
@@ -546,110 +391,6 @@ export async function getSchema(
 		body: payload,
 	})
 	return d.schema
-}
-
-// One turn of the database agent (same protocol as agentChat: the server owns
-// the tool loop and may pause for approval of an execute_sql, which here may
-// be DDL — ALTER TABLE, CREATE INDEX, CREATE/REPLACE a trigger function —
-// possibly several statements). The database has no form for the agent to
-// edit, so `form` is always an empty object; the agent's edits land straight
-// on the database's own schema via execute_sql.
-export interface DatabaseAgentChatResult {
-	messages: ChatMessage[]
-	form: Record<string, never>
-	databaseId: number
-	stopped: boolean
-	awaitingApproval?: boolean
-	pendingQueries?: AgentPendingQuery[]
-}
-
-export function databaseAgentChat(body: {
-	messages: ChatMessage[]
-	databaseId: number
-	approvals?: AgentApproval[]
-}): Promise<DatabaseAgentChatResult> {
-	return request<DatabaseAgentChatResult>("/api/databases/agent/chat", {
-		method: "POST",
-		body,
-	})
-}
-
-// getDatabaseChat loads a database's saved Agent chat transcript.
-export async function getDatabaseChat(
-	id: number | string,
-): Promise<ChatMessage[]> {
-	const d = await request<{ messages: ChatMessage[] }>(
-		`/api/databases/${id}/chat`,
-	)
-	return d.messages
-}
-
-// saveDatabaseChat persists a database's Agent chat transcript.
-export async function saveDatabaseChat(
-	id: number | string,
-	messages: ChatMessage[],
-): Promise<void> {
-	await request<{ ok: true }>(`/api/databases/${id}/chat`, {
-		method: "PUT",
-		body: { messages },
-	})
-}
-
-// --- scripts ---------------------------------------------------------------
-
-// The script agent's view of the form; mirrors internal/server scriptAgentForm.
-export interface ScriptAgentForm {
-	title: string
-	description: string
-	schedule: string
-	code: string
-	// The browser's IANA zone, so the agent can turn "7pm my time" into the
-	// UTC schedule. Sent only, never stored.
-	clientTimezone?: string
-}
-
-// One turn of the script coding agent (same protocol as agentChat: the
-// server owns the tool loop, persists each edit to the script row — creating
-// it on the first edit when scriptId is 0 — and may pause for approval of a
-// run_script call).
-export interface ScriptAgentChatResult {
-	messages: ChatMessage[]
-	form: ScriptAgentForm
-	scriptId: number
-	stopped: boolean
-	awaitingApproval?: boolean
-	pendingQueries?: AgentPendingQuery[]
-}
-
-export function scriptAgentChat(body: {
-	messages: ChatMessage[]
-	form: ScriptAgentForm
-	scriptId: number
-	approvals?: AgentApproval[]
-}): Promise<ScriptAgentChatResult> {
-	return request<ScriptAgentChatResult>("/api/scripts/agent/chat", {
-		method: "POST",
-		body,
-	})
-}
-
-export async function getScriptChat(
-	id: number | string,
-): Promise<ChatMessage[]> {
-	const d = await request<{ messages: ChatMessage[] }>(
-		`/api/scripts/${id}/chat`,
-	)
-	return d.messages
-}
-
-export async function saveScriptChat(
-	id: number | string,
-	messages: ChatMessage[],
-): Promise<void> {
-	await request<{ ok: true }>(`/api/scripts/${id}/chat`, {
-		method: "PUT",
-		body: { messages },
-	})
 }
 
 // The spec payload shared by create and update.
@@ -740,8 +481,13 @@ export function testScript(code: string): Promise<TestRunResult> {
 
 // --- the global agent's threads --------------------------------------------
 
-export async function listThreads(): Promise<AgentThread[]> {
-	const data = await request<{ threads: AgentThread[] }>("/api/agent/threads")
+// listThreads lists the user's threads, newest activity first — all of
+// them, or only those opened from one entity's page (focus).
+export async function listThreads(focus?: ThreadFocus): Promise<AgentThread[]> {
+	const q = focus ? `?focusKind=${focus.kind}&focusId=${focus.id}` : ""
+	const data = await request<{ threads: AgentThread[] }>(
+		`/api/agent/threads${q}`,
+	)
 	return data.threads
 }
 
@@ -764,13 +510,15 @@ export async function deleteThread(id: number | string): Promise<void> {
 
 // threadChat runs one turn of the global agent and reports the stream's
 // events as they arrive (see ThreadEvent). A missing threadId starts a new
-// thread with the message; approvals resume a paused turn. Resolves when the
-// stream ends; rejects on a failed request (the events carry turn errors).
+// thread with the message (about `focus`, when opened from an entity's
+// page); approvals resume a paused turn. Resolves when the stream ends;
+// rejects on a failed request (the events carry turn errors).
 export async function threadChat(
 	body: {
 		threadId?: number
 		message?: string
 		approvals?: AgentApproval[]
+		focus?: ThreadFocus
 		clientTimezone?: string
 	},
 	onEvent: (ev: ThreadEvent) => void,

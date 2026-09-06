@@ -215,31 +215,19 @@ type toolParamsSchema struct {
 }
 
 func TestGetTableSchemaTool(t *testing.T) {
-	byTitle := getTableSchemaTool(true)
+	tool := getTableSchemaTool()
 	var p toolParamsSchema
-	if err := json.Unmarshal(byTitle.Function.Parameters, &p); err != nil {
+	if err := json.Unmarshal(tool.Function.Parameters, &p); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := p.Properties["database"]; !ok {
-		t.Errorf("byTitle should declare a database property: %v", p.Properties)
+		t.Errorf("should declare a database property: %v", p.Properties)
 	}
 	if _, ok := p.Properties["tables"]; !ok {
 		t.Errorf("should declare a tables property: %v", p.Properties)
 	}
 	if len(p.Required) != 2 || !containsStr(p.Required, "database") || !containsStr(p.Required, "tables") {
-		t.Errorf("byTitle required = %v, want [database tables]", p.Required)
-	}
-
-	notByTitle := getTableSchemaTool(false)
-	var p2 toolParamsSchema
-	if err := json.Unmarshal(notByTitle.Function.Parameters, &p2); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := p2.Properties["database"]; ok {
-		t.Errorf("non-byTitle should not declare a database property: %v", p2.Properties)
-	}
-	if len(p2.Required) != 1 || p2.Required[0] != "tables" {
-		t.Errorf("non-byTitle required = %v, want [tables]", p2.Required)
+		t.Errorf("required = %v, want [database tables]", p.Required)
 	}
 }
 
@@ -252,25 +240,20 @@ func containsStr(ss []string, want string) bool {
 	return false
 }
 
-// --- DB-backed: what every agent's ephemeral context and get_table_schema
+// --- DB-backed: what the agent's ephemeral context and get_table_schema
 // actually produce against a real database -----------------------------------
 
-// TestSchemaContextDashboardAgent checks the dashboard agent's ephemeral
-// context carries the index (with FK arrows), not full DDL, and that
-// executeTool's get_table_schema resolves a title to full DDL.
-func TestSchemaContextDashboardAgent(t *testing.T) {
+// TestSchemaContextAgent checks the workspace context carries the index
+// (with FK arrows), not full DDL, and that get_table_schema resolves a
+// title to full DDL.
+func TestSchemaContextAgent(t *testing.T) {
 	s, uid := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s, uid)
-	dashID := insertTestDashboard(t, s, uid, dbID)
+	insertTestDatabase(t, s, uid)
 	ctx := context.Background()
+	tg := &threadTarget{s: s, userID: uid}
 
-	dash, err := s.fetchDashboard(ctx, uid, dashID)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ephemeral := s.ephemeralContext(ctx, uid, dash)
-	if !strings.Contains(ephemeral, "## db`"+testDBTitle+"`") {
+	ephemeral := tg.ephemeral(ctx)
+	if !strings.Contains(ephemeral, "### db`"+testDBTitle+"`") {
 		t.Fatalf("ephemeral should head the database by title: %s", ephemeral)
 	}
 	if !strings.Contains(ephemeral, "dashboards(") {
@@ -283,117 +266,22 @@ func TestSchemaContextDashboardAgent(t *testing.T) {
 		t.Fatalf("ephemeral should carry the index, not full DDL: %s", ephemeral)
 	}
 
-	out, changed := s.executeTool(ctx, uid, dash, apiCall("1", toolGetTableSchema, map[string]any{
+	out := tg.execute(ctx, threadCall("1", toolGetTableSchema, map[string]any{
 		"database": testDBTitle, "tables": []string{"dashboards"},
 	}))
-	if changed {
-		t.Fatalf("get_table_schema should not report a change")
-	}
 	if !strings.Contains(out, "CREATE TABLE public.dashboards") {
 		t.Fatalf("get_table_schema should return full DDL: %s", out)
 	}
-
-	out, _ = s.executeTool(ctx, uid, dash, apiCall("2", toolGetTableSchema, map[string]any{
+	out = tg.execute(ctx, threadCall("2", toolGetTableSchema, map[string]any{
 		"database": "No Such Database", "tables": []string{"dashboards"},
 	}))
 	if !strings.Contains(out, "error: unknown database") {
 		t.Fatalf("unknown title should error: %q", out)
 	}
-
-	out, _ = s.executeTool(ctx, uid, dash, apiCall("3", toolGetTableSchema, map[string]any{
+	out = tg.execute(ctx, threadCall("3", toolGetTableSchema, map[string]any{
 		"database": testDBTitle, "tables": []string{},
 	}))
 	if out != "error: name at least one table" {
 		t.Fatalf("empty tables should error: %q", out)
-	}
-}
-
-// TestSchemaContextScriptAgent mirrors the dashboard agent's coverage for the
-// script agent, plus the removal of the old database_schema tool.
-func TestSchemaContextScriptAgent(t *testing.T) {
-	s, uid := newTestAgentServer(t)
-	insertTestDatabase(t, s, uid)
-	ctx := context.Background()
-	tg := &scriptTarget{s: s, userID: uid, sc: &Script{Title: "T", Schedule: "@daily"}}
-
-	ephemeral := tg.ephemeral(ctx)
-	if !strings.Contains(ephemeral, "## db`"+testDBTitle+"`") {
-		t.Fatalf("ephemeral should head the database by title: %s", ephemeral)
-	}
-	if strings.Contains(ephemeral, "CREATE TABLE") {
-		t.Fatalf("ephemeral should carry the index, not full DDL: %s", ephemeral)
-	}
-
-	out, changed := tg.execute(ctx, scriptCall("1", toolGetTableSchema, map[string]any{
-		"database": testDBTitle, "tables": []string{"dashboards"},
-	}))
-	if changed {
-		t.Fatalf("get_table_schema should not report a change")
-	}
-	if !strings.Contains(out, "CREATE TABLE public.dashboards") {
-		t.Fatalf("get_table_schema should return full DDL: %s", out)
-	}
-
-	if out, _ := tg.execute(ctx, scriptCall("2", "database_schema", map[string]any{})); out != "error: unknown tool" {
-		t.Fatalf("database_schema should be gone: %q", out)
-	}
-}
-
-// TestSchemaContextAPIAgent checks the API agent's ephemeral index and its
-// get_table_schema, scoped to the endpoint's one selected database (no title
-// argument).
-func TestSchemaContextAPIAgent(t *testing.T) {
-	s, uid := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s, uid)
-	ctx := context.Background()
-	tg := &apiTarget{s: s, userID: uid, a: &Api{Name: "x", DatabaseID: &dbID}}
-
-	ephemeral := tg.ephemeral(ctx)
-	if !strings.Contains(ephemeral, "# DATABASE SCHEMA") {
-		t.Fatalf("ephemeral should carry the schema section: %s", ephemeral)
-	}
-	if !strings.Contains(ephemeral, "dashboards(") {
-		t.Fatalf("ephemeral should index the selected database's tables: %s", ephemeral)
-	}
-	if strings.Contains(ephemeral, "CREATE TABLE") {
-		t.Fatalf("ephemeral should carry the index, not full DDL: %s", ephemeral)
-	}
-
-	out, changed := tg.execute(ctx, apiCall("1", toolGetTableSchema, map[string]any{"tables": []string{"dashboards"}}))
-	if changed {
-		t.Fatalf("get_table_schema should not report a change")
-	}
-	if !strings.Contains(out, "CREATE TABLE public.dashboards") {
-		t.Fatalf("get_table_schema should return full DDL: %s", out)
-	}
-}
-
-// TestSchemaContextDatabaseAgent checks the database page agent's ephemeral
-// index (including FK arrows on the app's own tables) and its
-// get_table_schema.
-func TestSchemaContextDatabaseAgent(t *testing.T) {
-	s, uid := newTestAgentServer(t)
-	dbID := insertTestDatabase(t, s, uid)
-	ctx := context.Background()
-	row, err := s.fetchDatabase(ctx, uid, dbID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tg := &databaseTarget{s: s, userID: uid, d: &row.Database}
-
-	ephemeral := tg.ephemeral(ctx)
-	if !strings.Contains(ephemeral, "dashboard_databases(dashboard_id→dashboards, database_id→databases)") {
-		t.Fatalf("ephemeral should show the FK arrows: %s", ephemeral)
-	}
-	if strings.Contains(ephemeral, "CREATE TABLE") {
-		t.Fatalf("ephemeral should carry the index, not full DDL: %s", ephemeral)
-	}
-
-	out, changed := tg.execute(ctx, apiCall("1", toolGetTableSchema, map[string]any{"tables": []string{"dashboards"}}))
-	if changed {
-		t.Fatalf("get_table_schema should not report a change")
-	}
-	if !strings.Contains(out, "CREATE TABLE public.dashboards") {
-		t.Fatalf("get_table_schema should return full DDL: %s", out)
 	}
 }

@@ -82,12 +82,15 @@ func TestThreadTargetDashboards(t *testing.T) {
 	ctx := context.Background()
 	tg := &threadTarget{s: s, userID: uid}
 
-	if r, _ := tg.execute(ctx, threadCall("1", "create_dashboard", map[string]any{"title": "Sales", "code": "function main() { return sqlToTable(db`Nope`, \"SELECT 1\") }"})); !strings.HasPrefix(r, "error: verification failed") {
+	if r := tg.execute(ctx, threadCall("1", "create_dashboard", map[string]any{"title": "Sales", "code": "function main() { return sqlToTable(db`Nope`, \"SELECT 1\") }"})); !strings.HasPrefix(r, "error: verification failed") {
 		t.Fatalf("unknown database must fail verification: %q", r)
 	}
-	r, ch := tg.execute(ctx, threadCall("2", "create_dashboard", map[string]any{"title": " Sales ", "description": "Daily sales", "code": dashCode(testDBTitle, "SELECT 1 AS a")}))
-	if ch || !strings.HasPrefix(r, "ok: created dashboard ") {
-		t.Fatalf("create: %q %v", r, ch)
+	r := tg.execute(ctx, threadCall("2", "create_dashboard", map[string]any{"title": " Sales ", "description": "Daily sales", "code": dashCode(testDBTitle, "SELECT 1 AS a")}))
+	if !strings.HasPrefix(r, "ok: created dashboard ") {
+		t.Fatalf("create: %q", r)
+	}
+	if tg.created["dashboard"] == 0 {
+		t.Fatal("a creation must be recorded for the focus rule")
 	}
 	var id int64
 	if err := s.db.QueryRow(ctx, `SELECT id FROM dashboards WHERE user_id = $1 AND title = 'Sales'`, uid).Scan(&id); err != nil {
@@ -95,7 +98,7 @@ func TestThreadTargetDashboards(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM dashboards WHERE id = $1`, id) })
 
-	r, _ = tg.execute(ctx, threadCall("3", "get_dashboard", map[string]any{"id": id}))
+	r = tg.execute(ctx, threadCall("3", "get_dashboard", map[string]any{"id": id}))
 	var got map[string]any
 	if err := json.Unmarshal([]byte(r), &got); err != nil || got["title"] != "Sales" || got["description"] != "Daily sales" {
 		t.Fatalf("get: %q (%v)", r, err)
@@ -104,22 +107,22 @@ func TestThreadTargetDashboards(t *testing.T) {
 		t.Fatalf("databases = %v", got["databases"])
 	}
 
-	if r, _ := tg.execute(ctx, threadCall("4", "update_dashboard", map[string]any{"id": id})); !strings.HasPrefix(r, "error: nothing to change") {
+	if r := tg.execute(ctx, threadCall("4", "update_dashboard", map[string]any{"id": id})); !strings.HasPrefix(r, "error: nothing to change") {
 		t.Fatalf("empty update: %q", r)
 	}
-	if r, _ := tg.execute(ctx, threadCall("5", "update_dashboard", map[string]any{"id": id, "title": "Sales 2", "code": "function main() { return 42 }"})); !strings.HasPrefix(r, "error: verification failed") {
+	if r := tg.execute(ctx, threadCall("5", "update_dashboard", map[string]any{"id": id, "title": "Sales 2", "code": "function main() { return 42 }"})); !strings.HasPrefix(r, "error: verification failed") {
 		t.Fatalf("bad code must not apply: %q", r)
 	}
 	var title string
 	if err := s.db.QueryRow(ctx, `SELECT title FROM dashboards WHERE id = $1`, id).Scan(&title); err != nil || title != "Sales" {
 		t.Fatalf("a failed update must change nothing: %q %v", title, err)
 	}
-	if r, _ := tg.execute(ctx, threadCall("6", "update_dashboard", map[string]any{"id": id, "title": "Sales 2"})); !strings.HasPrefix(r, "ok: updated dashboard") {
+	if r := tg.execute(ctx, threadCall("6", "update_dashboard", map[string]any{"id": id, "title": "Sales 2"})); !strings.HasPrefix(r, "ok: updated dashboard") {
 		t.Fatalf("update title: %q", r)
 	}
 
 	// replace_in_code: a coupled batch on one entity is one verified change.
-	results, _ := tg.executeBatch(ctx, []ChatToolCall{
+	results := tg.executeBatch(ctx, []ChatToolCall{
 		threadCall("7", toolReplaceInCode, map[string]any{"kind": "dashboard", "id": id, "old": "SELECT 1 AS a", "new": "SELECT 2 AS b"}),
 		threadCall("8", toolReplaceInCode, map[string]any{"kind": "dashboard", "id": id, "old": "AS b", "new": "AS c"}),
 	})
@@ -130,13 +133,13 @@ func TestThreadTargetDashboards(t *testing.T) {
 	if err := s.db.QueryRow(ctx, `SELECT code FROM dashboards WHERE id = $1`, id).Scan(&code); err != nil || !strings.Contains(code, "SELECT 2 AS c") {
 		t.Fatalf("code after batch = %q (%v)", code, err)
 	}
-	results, _ = tg.executeBatch(ctx, []ChatToolCall{
+	results = tg.executeBatch(ctx, []ChatToolCall{
 		threadCall("9", toolReplaceInCode, map[string]any{"kind": "dashboard", "id": id, "old": "SELECT 2 AS c", "new": "SELECT nope FROM nowhere"}),
 	})
 	if !strings.HasPrefix(results[0], "error: verification failed") {
 		t.Fatalf("bad replacement: %v", results)
 	}
-	results, _ = tg.executeBatch(ctx, []ChatToolCall{
+	results = tg.executeBatch(ctx, []ChatToolCall{
 		threadCall("10", toolReplaceInCode, map[string]any{"kind": "widget", "id": id, "old": "a", "new": "b"}),
 	})
 	if !strings.HasPrefix(results[0], "error: kind must be") {
@@ -144,7 +147,7 @@ func TestThreadTargetDashboards(t *testing.T) {
 	}
 
 	// Deletes never run through execute, only through the consent path.
-	if r, _ := tg.execute(ctx, threadCall("11", "delete_dashboard", map[string]any{"id": id})); !strings.Contains(r, "approval") {
+	if r := tg.execute(ctx, threadCall("11", "delete_dashboard", map[string]any{"id": id})); !strings.Contains(r, "approval") {
 		t.Fatalf("delete via execute: %q", r)
 	}
 	if r := tg.runApproved(ctx, threadCall("12", "delete_dashboard", map[string]any{"id": id})); r != "ok: deleted dashboard "+jsonNumber(id) {
@@ -168,13 +171,13 @@ func TestThreadTargetScripts(t *testing.T) {
 	ctx := context.Background()
 	tg := &threadTarget{s: s, userID: uid, clientTZ: "Asia/Kolkata"}
 
-	if r, _ := tg.execute(ctx, threadCall("1", "create_script", map[string]any{"title": "X", "code": "const = 1"})); !strings.Contains(r, "syntax error") {
+	if r := tg.execute(ctx, threadCall("1", "create_script", map[string]any{"title": "X", "code": "const = 1"})); !strings.Contains(r, "syntax error") {
 		t.Fatalf("bad code: %q", r)
 	}
-	if r, _ := tg.execute(ctx, threadCall("2", "create_script", map[string]any{"title": "X", "code": "function main() {}", "schedule": "nope"})); !strings.Contains(r, "invalid schedule") {
+	if r := tg.execute(ctx, threadCall("2", "create_script", map[string]any{"title": "X", "code": "function main() {}", "schedule": "nope"})); !strings.Contains(r, "invalid schedule") {
 		t.Fatalf("bad schedule: %q", r)
 	}
-	r, _ := tg.execute(ctx, threadCall("3", "create_script", map[string]any{"title": "Nightly", "description": "Logs", "code": "function main(event) { console.log('hi', event.type) }", "schedule": "30 13 * * *"}))
+	r := tg.execute(ctx, threadCall("3", "create_script", map[string]any{"title": "Nightly", "description": "Logs", "code": "function main(event) { console.log('hi', event.type) }", "schedule": "30 13 * * *"}))
 	if !strings.HasPrefix(r, "ok: created script ") || !strings.Contains(r, "next runs: ") || !strings.Contains(r, "13:30 UTC = ") || !strings.Contains(r, "19:00 IST") {
 		t.Fatalf("create: %q", r)
 	}
@@ -184,32 +187,32 @@ func TestThreadTargetScripts(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM scripts WHERE id = $1`, id) })
 
-	r, _ = tg.execute(ctx, threadCall("4", "get_script", map[string]any{"id": id}))
+	r = tg.execute(ctx, threadCall("4", "get_script", map[string]any{"id": id}))
 	var got map[string]any
 	if err := json.Unmarshal([]byte(r), &got); err != nil || got["title"] != "Nightly" || got["enabled"] != true || got["inboundEmail"] == nil || got["nextRuns"] == nil {
 		t.Fatalf("get: %q (%v)", r, err)
 	}
-	if r, _ := tg.execute(ctx, threadCall("5", "get_script_runs", map[string]any{"id": id})); r != "no runs yet" {
+	if r := tg.execute(ctx, threadCall("5", "get_script_runs", map[string]any{"id": id})); r != "no runs yet" {
 		t.Fatalf("runs before any: %q", r)
 	}
 
-	if r, _ := tg.execute(ctx, threadCall("6", "update_script", map[string]any{"id": id, "enabled": false})); !strings.HasSuffix(r, ", disabled") {
+	if r := tg.execute(ctx, threadCall("6", "update_script", map[string]any{"id": id, "enabled": false})); !strings.HasSuffix(r, ", disabled") {
 		t.Fatalf("disable: %q", r)
 	}
-	if r, _ := tg.execute(ctx, threadCall("7", "update_script", map[string]any{"id": id, "enabled": true, "schedule": ""})); !strings.HasSuffix(r, ", manual only") {
+	if r := tg.execute(ctx, threadCall("7", "update_script", map[string]any{"id": id, "enabled": true, "schedule": ""})); !strings.HasSuffix(r, ", manual only") {
 		t.Fatalf("manual: %q", r)
 	}
 
 	if r := tg.runApproved(ctx, threadCall("8", toolRunScript, map[string]any{"id": id})); !strings.HasPrefix(r, "status: ok") || !strings.Contains(r, "hi manual") {
 		t.Fatalf("run: %q", r)
 	}
-	r, _ = tg.execute(ctx, threadCall("9", "get_script_runs", map[string]any{"id": id, "limit": 1}))
+	r = tg.execute(ctx, threadCall("9", "get_script_runs", map[string]any{"id": id, "limit": 1}))
 	var runs []map[string]any
 	if err := json.Unmarshal([]byte(r), &runs); err != nil || len(runs) != 1 || runs[0]["status"] != "ok" || runs[0]["trigger"] != "manual" {
 		t.Fatalf("runs: %q (%v)", r, err)
 	}
 
-	results, _ := tg.executeBatch(ctx, []ChatToolCall{
+	results := tg.executeBatch(ctx, []ChatToolCall{
 		threadCall("10", toolReplaceInCode, map[string]any{"kind": "script", "id": id, "old": "'hi'", "new": "'bye'"}),
 	})
 	if results[0] != "ok" {
@@ -218,7 +221,7 @@ func TestThreadTargetScripts(t *testing.T) {
 	if r := tg.runApproved(ctx, threadCall("11", "delete_script", map[string]any{"id": id})); !strings.HasPrefix(r, "ok: deleted script") {
 		t.Fatalf("delete: %q", r)
 	}
-	if r, _ := tg.execute(ctx, threadCall("12", "get_script", map[string]any{"id": id})); !strings.HasPrefix(r, "error: no script") {
+	if r := tg.execute(ctx, threadCall("12", "get_script", map[string]any{"id": id})); !strings.HasPrefix(r, "error: no script") {
 		t.Fatalf("get after delete: %q", r)
 	}
 }
@@ -231,16 +234,16 @@ func TestThreadTargetApis(t *testing.T) {
 	ctx := context.Background()
 	tg := &threadTarget{s: s, userID: uid}
 
-	if r, _ := tg.execute(ctx, threadCall("1", "create_api", map[string]any{"name": "bad_name", "title": "T", "database": testDBTitle, "sql": "DELETE FROM users WHERE id = $id"})); !strings.HasPrefix(r, "error: name must match") {
+	if r := tg.execute(ctx, threadCall("1", "create_api", map[string]any{"name": "bad_name", "title": "T", "database": testDBTitle, "sql": "DELETE FROM users WHERE id = $id"})); !strings.HasPrefix(r, "error: name must match") {
 		t.Fatalf("bad name: %q", r)
 	}
-	if r, _ := tg.execute(ctx, threadCall("2", "create_api", map[string]any{"name": "sel", "title": "T", "database": testDBTitle, "sql": "SELECT 1"})); !strings.Contains(r, "must be an INSERT, UPDATE, or DELETE") {
+	if r := tg.execute(ctx, threadCall("2", "create_api", map[string]any{"name": "sel", "title": "T", "database": testDBTitle, "sql": "SELECT 1"})); !strings.Contains(r, "must be an INSERT, UPDATE, or DELETE") {
 		t.Fatalf("select: %q", r)
 	}
-	if r, _ := tg.execute(ctx, threadCall("3", "create_api", map[string]any{"name": "bad-sql", "title": "T", "database": testDBTitle, "sql": "DELETE FROM nowhere WHERE id = $id"})); !strings.HasPrefix(r, "error: verification failed") {
+	if r := tg.execute(ctx, threadCall("3", "create_api", map[string]any{"name": "bad-sql", "title": "T", "database": testDBTitle, "sql": "DELETE FROM nowhere WHERE id = $id"})); !strings.HasPrefix(r, "error: verification failed") {
 		t.Fatalf("bad sql: %q", r)
 	}
-	r, _ := tg.execute(ctx, threadCall("4", "create_api", map[string]any{"name": "Drop-User", "title": "Drop user", "database": testDBTitle, "sql": "DELETE FROM users WHERE id = $id"}))
+	r := tg.execute(ctx, threadCall("4", "create_api", map[string]any{"name": "Drop-User", "title": "Drop user", "database": testDBTitle, "sql": "DELETE FROM users WHERE id = $id"}))
 	if !strings.HasPrefix(r, "ok: created api ") || !strings.Contains(r, "POST /api/q/drop-user") {
 		t.Fatalf("create: %q", r)
 	}
@@ -251,7 +254,7 @@ func TestThreadTargetApis(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM apis WHERE id = $1`, id) })
 
-	r, _ = tg.execute(ctx, threadCall("5", "get_api", map[string]any{"id": id}))
+	r = tg.execute(ctx, threadCall("5", "get_api", map[string]any{"id": id}))
 	var got map[string]any
 	if err := json.Unmarshal([]byte(r), &got); err != nil || got["database"] != testDBTitle || got["endpoint"] != "POST /api/q/drop-user" {
 		t.Fatalf("get: %q (%v)", r, err)
@@ -263,10 +266,10 @@ func TestThreadTargetApis(t *testing.T) {
 		t.Fatalf("params = %v", got["params"])
 	}
 
-	if r, _ := tg.execute(ctx, threadCall("6", "update_api", map[string]any{"id": id, "sql": "DELETE FROM users WHERE id = $id AND email = $email"})); !strings.HasPrefix(r, "ok: updated api") {
+	if r := tg.execute(ctx, threadCall("6", "update_api", map[string]any{"id": id, "sql": "DELETE FROM users WHERE id = $id AND email = $email"})); !strings.HasPrefix(r, "ok: updated api") {
 		t.Fatalf("update sql: %q", r)
 	}
-	results, _ := tg.executeBatch(ctx, []ChatToolCall{
+	results := tg.executeBatch(ctx, []ChatToolCall{
 		threadCall("7", toolReplaceInCode, map[string]any{"kind": "api", "id": id, "old": "AND email = $email", "new": ""}),
 	})
 	if results[0] != "ok" {
@@ -388,5 +391,146 @@ func TestThreadHandlers(t *testing.T) {
 	}
 	if rec = do(http.MethodDelete, "/api/agent/threads/"+jsonNumber(id), ""); rec.Code != 404 {
 		t.Fatalf("second delete: %d", rec.Code)
+	}
+}
+
+// TestExecuteDatabaseSQL: an approved execute_sql runs any SQL — DDL
+// included, several statements in one transaction — and reports each
+// statement's result; a failure rolls the whole call back.
+func TestExecuteDatabaseSQL(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
+	ctx := context.Background()
+
+	conn, err := s.connectDatabase(ctx, uid, dbID)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `
+		DROP TABLE IF EXISTS db_agent_test;
+		CREATE TABLE db_agent_test (id bigserial PRIMARY KEY, name text, updated_at timestamptz NOT NULL DEFAULT now())
+	`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	conn.Close(ctx)
+	t.Cleanup(func() {
+		c, err := s.connectDatabase(context.Background(), uid, dbID)
+		if err != nil {
+			return
+		}
+		_, _ = c.Exec(context.Background(), `DROP TABLE IF EXISTS db_agent_test; DROP FUNCTION IF EXISTS db_agent_test_touch()`)
+		c.Close(context.Background())
+	})
+	tg := &threadTarget{s: s, userID: uid}
+	sql := func(id, q string) ChatToolCall {
+		return threadCall(id, toolExecuteSQL, map[string]any{"database": testDBTitle, "sql": q})
+	}
+
+	if r := tg.execute(ctx, sql("0", "SELECT 1")); !strings.Contains(r, "approval") {
+		t.Fatalf("execute_sql must not run autonomously: %q", r)
+	}
+	out := tg.runApproved(ctx, sql("1", `
+		ALTER TABLE db_agent_test ADD COLUMN note text;
+		CREATE INDEX db_agent_test_note_idx ON db_agent_test (note);
+		CREATE OR REPLACE FUNCTION db_agent_test_touch() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN NEW.updated_at = now(); RETURN NEW; END $$;
+		CREATE TRIGGER db_agent_test_touch BEFORE UPDATE ON db_agent_test FOR EACH ROW EXECUTE FUNCTION db_agent_test_touch();
+	`))
+	for _, want := range []string{"statement 1: ALTER TABLE", "statement 2: CREATE INDEX", "statement 3: CREATE FUNCTION", "statement 4: CREATE TRIGGER"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("DDL result should contain %q: %s", want, out)
+		}
+	}
+	snap := tg.ephemeral(ctx)
+	if !strings.Contains(snap, "db_agent_test(id, name, updated_at, note)") || !strings.Contains(snap, "trigger functions: db_agent_test_touch()") {
+		t.Fatalf("workspace index after DDL: %s", snap)
+	}
+	ddl := tg.execute(ctx, threadCall("ddl", toolGetTableSchema, map[string]any{"database": testDBTitle, "tables": []string{"db_agent_test"}}))
+	for _, want := range []string{"note text", "CREATE INDEX db_agent_test_note_idx", "CREATE TRIGGER db_agent_test_touch", "NEW.updated_at = now()"} {
+		if !strings.Contains(ddl, want) {
+			t.Fatalf("get_table_schema DDL should contain %q:\n%s", want, ddl)
+		}
+	}
+
+	out = tg.runApproved(ctx, sql("2", `
+		ALTER TABLE db_agent_test ADD COLUMN rolled_back int;
+		ALTER TABLE no_such_table ADD COLUMN y int;
+	`))
+	if !strings.HasPrefix(out, "error: ") || !strings.Contains(out, "no_such_table") {
+		t.Fatalf("failed call should report the error: %s", out)
+	}
+	if strings.Contains(tg.ephemeral(ctx), "rolled_back") {
+		t.Fatal("the earlier statement of a failed call must be rolled back")
+	}
+	if out := tg.runApproved(ctx, sql("3", `INSERT INTO db_agent_test (name) VALUES ('a'), ('b')`)); out != "INSERT 0 2" {
+		t.Fatalf("insert tag: %q", out)
+	}
+	out = tg.runApproved(ctx, sql("4", `SELECT name, note FROM db_agent_test ORDER BY id`))
+	if !strings.HasPrefix(out, "2 row(s):") || !strings.Contains(out, `{"name":"a","note":null}`) {
+		t.Fatalf("select rows: %q", out)
+	}
+	if out := tg.runApproved(ctx, sql("5", "  ")); !strings.Contains(out, "must not be empty") {
+		t.Fatalf("empty sql: %q", out)
+	}
+	if out := tg.runApproved(ctx, threadCall("6", toolExecuteSQL, map[string]any{"database": "Nope", "sql": "SELECT 1"})); !strings.HasPrefix(out, "error: ") {
+		t.Fatalf("unknown database: %q", out)
+	}
+}
+
+// TestThreadFocus: a thread opened from an entity's page carries that
+// entity's full state under # FOCUS; a create-page thread says so and adopts
+// what the agent creates; a deleted focus is reported gone. The list filter
+// and the request validation round-trip the focus.
+func TestThreadFocus(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	dbID := insertTestDatabase(t, s, uid)
+	dashID := insertTestDashboard(t, s, uid, dbID)
+	ctx := context.Background()
+
+	tg := &threadTarget{s: s, userID: uid, focusKind: "dashboard", focusID: dashID}
+	snap := tg.ephemeral(ctx)
+	if !strings.Contains(snap, "# FOCUS") || !strings.Contains(snap, "this dashboard") || !strings.Contains(snap, `"title":"Agent test"`) {
+		t.Fatalf("focus should carry the dashboard: %s", snap)
+	}
+	tg = &threadTarget{s: s, userID: uid, focusKind: "script", focusID: 0}
+	if snap := tg.ephemeral(ctx); !strings.Contains(snap, "new-script page") {
+		t.Fatalf("create-page focus: %s", snap)
+	}
+	tg = &threadTarget{s: s, userID: uid, focusKind: "api", focusID: 999999999}
+	if snap := tg.ephemeral(ctx); !strings.Contains(snap, "no longer exists") {
+		t.Fatalf("gone focus: %s", snap)
+	}
+	if snap := (&threadTarget{s: s, userID: uid}).ephemeral(ctx); strings.Contains(snap, "# FOCUS") {
+		t.Fatal("no focus, no section")
+	}
+
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		var r *http.Request
+		if body == "" {
+			r = httptest.NewRequest(method, path, nil)
+		} else {
+			r = httptest.NewRequest(method, path, strings.NewReader(body))
+		}
+		rec := httptest.NewRecorder()
+		s.routeThreads(rec, withTestUser(r, uid))
+		return rec
+	}
+	if _, err := s.db.Exec(ctx, `INSERT INTO agent_threads (user_id, title, focus_kind, focus_id) VALUES ($1, 'Focused', 'dashboard', $2), ($1, 'Loose', NULL, NULL)`, uid, dashID); err != nil {
+		t.Fatal(err)
+	}
+	rec := do(http.MethodGet, "/api/agent/threads?focusKind=dashboard&focusId="+jsonNumber(dashID), "")
+	var list struct{ Threads []agentThread }
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list.Threads) != 1 || list.Threads[0].Title != "Focused" || list.Threads[0].FocusKind != "dashboard" || list.Threads[0].FocusID == nil || *list.Threads[0].FocusID != dashID {
+		t.Fatalf("filtered list: %s (%v)", rec.Body.String(), err)
+	}
+	if rec := do(http.MethodGet, "/api/agent/threads", ""); !strings.Contains(rec.Body.String(), "Loose") {
+		t.Fatalf("unfiltered list: %s", rec.Body.String())
+	}
+	if rec := do(http.MethodGet, "/api/agent/threads?focusKind=widget&focusId=1", ""); rec.Code != 400 {
+		t.Fatalf("bad focus kind: %d", rec.Code)
+	}
+	t.Setenv("DEEPINFRA_API_KEY", "test")
+	if rec := do(http.MethodPost, "/api/agent/threads/chat", `{"message":"x","focus":{"kind":"widget","id":1}}`); rec.Code != 400 {
+		t.Fatalf("bad focus on chat: %d %s", rec.Code, rec.Body.String())
 	}
 }

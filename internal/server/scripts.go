@@ -217,8 +217,6 @@ func (s *Server) routeScriptDetail(w http.ResponseWriter, r *http.Request) {
 		s.listScriptRuns(w, r)
 	case strings.HasSuffix(r.URL.Path, "/regenerate-email") && r.Method == http.MethodPost:
 		s.regenerateEmailToken(w, r)
-	case strings.HasSuffix(r.URL.Path, "/chat"):
-		s.routeScriptChat(w, r)
 	default:
 		switch r.Method {
 		case http.MethodGet:

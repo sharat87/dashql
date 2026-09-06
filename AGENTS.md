@@ -98,41 +98,34 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   - `GET /api/health`
   - Scripts: `GET|POST /api/scripts`, `GET|PUT|DELETE /api/scripts/{id}`,
     `POST /api/scripts/{id}/run` (background; poll `GET /api/scripts/{id}/runs`),
-    `POST /api/scripts/test` `{code}` (synchronous, unsaved code),
-    `POST /api/scripts/agent/chat` (coding agent; same protocol as
-    `/api/agent/chat`), `GET|PUT /api/scripts/{id}/chat`.
+    `POST /api/scripts/test` `{code}` (synchronous, unsaved code).
   - APIs: `GET|POST /api/apis`, `GET|PUT|DELETE /api/apis/{id}`,
-    `POST /api/apis/{id}/regenerate-key`,
-    `POST /api/apis/agent/chat` (same protocol as `/api/agent/chat`),
-    `GET|PUT /api/apis/{id}/chat`.
+    `POST /api/apis/{id}/regenerate-key`.
   - Dashboards: `GET|POST /api/dashboards`, `GET|PUT|DELETE /api/dashboards/{id}`
     (the single response carries `widgets`, the evaluated layout),
     `POST /api/dashboards/{id}/run` `{widget?, params?, sort?, limit?, offset?}`
     (one table per call, by index into `widgets`; paged, read-only),
     `POST /api/dashboards/preview` (same plus `code`, `values`; unsaved code),
     `POST /api/dashboards/layout` `{code, params}` → `{widgets, params}`
-    (evaluates only, touches no database), `POST /api/agent/chat` (the
-    dashboard agent), `GET|PUT /api/dashboards/{id}/chat`. A dashboard's
-    JSON carries no database id — `databases` lists the titles its code
-    names.
+    (evaluates only, touches no database). A dashboard's JSON carries no
+    database id — `databases` lists the titles its code names.
   - Databases: `GET|POST /api/databases`, `GET|PUT|DELETE /api/databases/{id}`,
     `POST /api/databases/schema` (DDL dump: tables with constraints, indexes
-    and triggers, then trigger functions — `kind` is `table` or `function`),
-    `POST /api/databases/agent/chat` `{messages, databaseId, approvals?}`
-    (same protocol; no form), `GET|PUT /api/databases/{id}/chat`.
-  - The global agent's threads: `GET /api/agent/threads`,
+    and triggers, then trigger functions — `kind` is `table` or `function`).
+  - The agent's threads: `GET /api/agent/threads` (`?focusKind=&focusId=`
+    filters to the threads opened from one entity's page),
     `GET|DELETE /api/agent/threads/{id}` (the GET carries `messages`,
     `pendingQueries` and `labels`, a human label per tool call id),
     `POST /api/agent/threads/chat` `{threadId?, message?, approvals?,
-    clientTimezone?}` — exactly one of `message` (a new turn; no `threadId`
-    creates the thread, titled from the message) and `approvals` (resumes
-    a paused turn). Unlike every other chat endpoint the server owns the
-    transcript and the response is a stream of newline-delimited JSON
-    events: `thread` first, then `thinking` / `tool` (`text` is the label)
-    as the turn progresses, and `done` (transcript, `awaitingApproval`,
-    `pendingQueries`, `labels`) or `error` last. A turn runs detached from
-    the request (10 min cap) and is serialised per thread (a second message
-    while one runs is a `409`).
+    focus?, clientTimezone?}` — exactly one of `message` (a new turn; no
+    `threadId` creates the thread, titled from the message, about `focus`
+    `{kind, id}` when given) and `approvals` (resumes a paused turn). The
+    server owns the transcript and the response is a stream of
+    newline-delimited JSON events: `thread` first, then `thinking` / `tool`
+    (`text` is the label) as the turn progresses, and `done` (the thread,
+    transcript, `awaitingApproval`, `pendingQueries`, `labels`) or `error`
+    last. A turn runs detached from the request (10 min cap) and is
+    serialised per thread (a second message while one runs is a `409`).
 
 ## Dashboards (JavaScript that describes widgets)
 
@@ -163,15 +156,13 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 - Saving verifies: the code must evaluate, every table's ``db`Title` `` must
   resolve (400 otherwise, user-scoped so another user's title is just
   unknown), and every table's SQL must Parse against its database. The
-  dashboard agent applies the same verification to every edit, sees every
-  database's schema under `# DATABASES` each turn, and its `execute_sql`
-  takes the database title.
+  agent applies the same verification to every edit (`verifyDashboardCode`).
 - The view page is a fixed header + shared param form with one scrolling
   pane of widgets beneath; each SQL table runs, sorts and pages on its own,
   and data/markdown widgets render straight from the evaluated layout. The
   edit page's preview is agent-first: it lays out via
   `/api/dashboards/layout` when the Preview tab is active and the code has
-  changed (an agent commit, a tab switch) — never debounced on keystrokes,
+  changed (an agent turn, a tab switch) — never debounced on keystrokes,
   since typing code by hand is not a primary channel.
 
 ## Scripts (scheduled JavaScript)
@@ -195,56 +186,48 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   browser's zone sent each turn as `clientTimezone`. Reads return
   `nextRuns` (next 3 fire times), which the UI shows in local time.
 - Only the last 20 runs per script are kept.
-- Every agent sees a database's schema the same way
+- The agent sees a database's schema one way
   (`internal/server/schema_context.go`): a compact index in its ephemeral
   context each turn — one line per table with column names and `col→table`
   foreign keys, names only above 300 tables — and one tool,
-  `get_table_schema(tables[])` (plus `database` title for the dashboard and
-  script agents), returning the full DDL of the named tables. Nothing dumps
-  every table's DDL into a prompt; the human Schema pane
-  (`POST /api/databases/schema`) is the only full dump.
-- The agent loop (`internal/server/agent_loop.go`) is generic over an
-  `agentTarget`; dashboards, scripts, APIs, databases and the global agent
-  each implement it (prompt, tools, how a tool applies, what "verify"
-  means). `needsApproval(tool)` names the consent-gated tools; they never
-  run without an approval on a resume request. `runAgentTurn` runs one
-  turn and reports progress (an LLM call in flight, a tool about to run —
-  labelled by the target's optional `describeCall`) to a callback; the
-  per-entity handlers wrap it into one JSON response, the global agent
-  streams it. Client side, `lib/useAgentChat.ts` owns the turn/approval
-  state for the per-entity agents; `AgentPage.tsx` owns it for threads.
-- The global agent (`internal/server/global_agent.go`, threads in
-  `threads.go`, the Agents page `frontend/components/AgentPage.tsx`) is one
-  assistant for the whole workspace, with the per-entity agents' knowledge
-  folded into one prompt and tools that work on ids: `get_*` reads, `create_*`
-  / `update_*` / `replace_in_code(kind, id)` edits that go through the same
-  verify-then-persist functions the forms use (`verifyDashboardCode`,
-  `jsrun.Check` + schedule validation, prepared API SQL), `get_table_schema`
-  by database title, and the consent-gated `execute_sql` (any SQL, one
-  transaction, like the database agent), `run_script` and `delete_*`.
-  There is no form and nothing the loop persists: every tool persists its
-  own effect. Its ephemeral context is the workspace catalog — every
-  database with its schema index, then one line per dashboard, script and
-  API with its id — so listing questions need no tool. Database
-  connections are not created or edited by it (credentials stay on the
-  Databases page). The per-entity agents are slated for retirement in its
-  favour.
-- The API agent (`internal/server/api_agent.go`) is the dashboard agent
-  pointed at a write statement: an edit is verified by preparing it (the
-  same Parse that create/update use — it writes nothing), and the only tool
-  that executes anything is the read-only `execute_sql`, so the endpoint's
-  own INSERT/UPDATE/DELETE is never run to "try it". It is also the one
-  agent that never creates its row: creating an API mints the one-time key
-  the user must see, so in create mode it fills the form in and the user's
-  own submit creates the endpoint.
-- The database agent (`internal/server/database_agent.go`, on a saved
-  database's edit page only) edits no row at all: its one tool is the
-  consent-gated `execute_sql`, which here runs ANY SQL — DDL included — but
-  only the exact text the user approved, one transaction per call (several
-  statements allowed, all-or-nothing, 60s). The live schema index rides
-  along every turn, so a change is visible the turn after it runs;
-  `get_table_schema` gives a table's full DDL. Transcripts live in
-  `llm_messages.database_id`.
+  `get_table_schema(database, tables[])`, returning the full DDL of the
+  named tables. Nothing dumps every table's DDL into a prompt; the human
+  Schema pane (`POST /api/databases/schema`) is the only full dump.
+
+## The agent
+
+- There is ONE agent (`internal/server/global_agent.go`), for the whole
+  workspace. Its threads (`threads.go`, table `agent_threads`, messages in
+  `llm_messages.thread_id`) are listed on the Agents page
+  (`frontend/components/AgentPage.tsx`) and, focused on an entity, in the
+  right-hand pane of every edit page (`EntityAgentPane.tsx`; the pane is
+  collapsible via the divider, remembered in localStorage). The
+  conversation state is `lib/useThread.ts` in both places. There are no
+  per-entity agents any more (retired in migration 032).
+- Tools work on ids: `get_dashboard` / `get_script` / `get_script_runs` /
+  `get_api` reads, `create_*` / `update_*` / `replace_in_code(kind, id)`
+  edits that go through the same verify-then-persist functions the forms
+  use (`verifyDashboardCode`; `jsrun.Check` plus schedule validation;
+  prepared API SQL, never executed), `get_table_schema` by database title,
+  and the consent-gated `execute_sql` (any SQL, DDL included, one
+  transaction per call, 60s), `run_script` and `delete_*`. Every tool
+  persists its own effect; the loop persists nothing. Database connections
+  are not created or edited by it (credentials stay on the Databases page).
+- Its ephemeral context is the workspace catalog: the time (UTC and the
+  browser's zone, sent as `clientTimezone`), every database with its
+  schema index, then one line per dashboard, script and API with its id —
+  so listing questions need no tool. A thread's *focus* (`focus_kind`,
+  `focus_id`, set when opened from an entity's page) adds `# FOCUS` with
+  that entity's full contents, so "this dashboard" means the one on
+  screen. A create page opens a thread with focus id 0; the first entity
+  the agent creates of that kind becomes the focus and the page moves to
+  it. The edit pages reload the row after every turn.
+- The loop (`internal/server/agent_loop.go`) is generic over an
+  `agentTarget` (prompt, tools, ephemeral context, `needsApproval(tool)`,
+  how a call applies). Consent-gated tools never run without an approval
+  on a resume request. `runAgentTurn` runs one turn and reports progress
+  (an LLM call in flight, a tool about to run — labelled by the target's
+  `describeCall`) to a callback, which the chat endpoint streams.
 
 ## Environment
 

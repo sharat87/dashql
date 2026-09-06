@@ -184,8 +184,8 @@ export interface SchemaTable {
 	kind: "table" | "function"
 }
 
-// Chat messages for the Agent tab of the dashboard form. These mirror
-// internal/server/agent.go — keep them in sync with the authoritative source.
+// Chat messages of an agent thread. These mirror internal/server/agent.go —
+// keep them in sync with the authoritative source.
 // An assistant tool_call carries its `arguments` as a JSON string: the caller
 // JSON.parses it before executing the tool.
 export interface ChatToolCall {
@@ -206,39 +206,48 @@ export type ChatMessage =
 	  }
 	| { role: "tool"; tool_call_id: string; name?: string; content: string }
 
-// AgentPendingQuery is one execute_sql the agent wants to run that is waiting on
-// the user's approval. The SQL is the exact query; the client renders each as a
-// checkbox in a single approval list and answers them all with
-// AgentApproval[] on the next request. The server pauses a turn and hands back
-// every pending query together, so the user reviews and approves them at once.
+// AgentPendingQuery is one consent-gated call the agent wants to run that is
+// waiting on the user's verdict. The client renders each as a checkbox in a
+// single approval list and answers them all with AgentApproval[] on the next
+// request. The server pauses a turn and hands back every pending call
+// together, so the user reviews and approves them at once.
 export interface AgentPendingQuery {
 	toolCallId: string
-	// The SQL to show (dashboard execute_sql), or a label for a pending call
-	// with nothing to show (a script run_script).
+	// The SQL to show (execute_sql), or a label for a pending call with
+	// nothing to show (a script run, a delete).
 	sql?: string
 	label?: string
-	// The database title the agent wants to query, when it named one (e.g. a
-	// dashboard agent's execute_sql against a db`Title` it references). Shown
-	// as a small muted "on Title" label next to the SQL.
+	// The database title the SQL would run against. Shown as a small muted
+	// "on Title" label next to the SQL.
 	database?: string
 }
 
-// AgentApproval is a user's verdict on one pending execute_sql (mirrors
-// internal/server agentApproval). Approved runs the query server-side
-// (read-only); denied records a denial the agent can read, with the user's
-// optional reason. The client sends a verdict for EVERY query it was asked
-// about — checked ones approved, the rest denied.
+// AgentApproval is a user's verdict on one pending call (mirrors
+// internal/server agentApproval). Approved runs it server-side; denied
+// records a denial the agent can read, with the user's optional reason. The
+// client sends a verdict for EVERY call it was asked about — checked ones
+// approved, the rest denied.
 export interface AgentApproval {
 	toolCallId: string
 	approved: boolean
 	reason?: string
 }
 
-// A thread of the global agent (the Agents page): one conversation across
-// the whole workspace. Titled from its first message; ordered by activity.
+// The entity a thread is about, when it was opened from an entity's page
+// (its agent pane): id 0 on a create page, until the agent creates the row.
+export interface ThreadFocus {
+	kind: "dashboard" | "script" | "api" | "database"
+	id: number
+}
+
+// A thread of the global agent: one conversation across the whole workspace,
+// optionally focused on one entity. Titled from its first message; ordered
+// by activity.
 export interface AgentThread {
 	id: number
 	title: string
+	focusKind?: ThreadFocus["kind"]
+	focusId?: number
 	createdAt: string
 	updatedAt: string
 }
@@ -254,6 +263,7 @@ export type ThreadEvent =
 	| { type: "tool"; text: string }
 	| {
 			type: "done"
+			thread: AgentThread
 			messages: ChatMessage[]
 			stopped: boolean
 			awaitingApproval: boolean

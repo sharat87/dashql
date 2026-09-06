@@ -1,0 +1,180 @@
+import { useRef, useState } from "preact/hooks"
+import type {
+	AgentApproval,
+	AgentPendingQuery,
+	AgentThread,
+	ChatMessage,
+	ThreadFocus,
+} from "../../types"
+import type { ProgressStep } from "../AgentChat"
+import { getThread, threadChat } from "./api"
+
+export interface UseThreadOptions {
+	// The entity a NEW thread is about (an edit page's agent pane); absent
+	// on the Agents page.
+	focus?: ThreadFocus
+	// Fired when the first message creates the thread.
+	onCreated?: (thread: AgentThread) => void
+	// Fired when a turn ends (done or error), with the thread as the server
+	// now has it — a create-page thread's focus is set by the turn that
+	// created the entity.
+	onTurnEnd?: (thread: AgentThread) => void
+}
+
+// useThread owns one conversation with the global agent: which thread is
+// open, its transcript and labels, a paused turn's approval list, and the
+// in-flight turn's progress. The server owns the transcript — a turn sends
+// only the new message (or the verdicts) and streams back what the agent
+// does, step by step, until the transcript arrives whole (see threadChat).
+export function useThread(opts: UseThreadOptions) {
+	const [thread, setThread] = useState<AgentThread | null>(null)
+	const [messages, setMessages] = useState<ChatMessage[]>([])
+	const [labels, setLabels] = useState<Record<string, string>>({})
+	const [pendingApproval, setPendingApproval] = useState<
+		AgentPendingQuery[] | null
+	>(null)
+	const [loading, setLoading] = useState(false)
+	const [sending, setSending] = useState(false)
+	const [progress, setProgress] = useState<ProgressStep[]>([])
+	const [error, setError] = useState("")
+	// The in-flight turn (and load), so a stream's events are ignored once
+	// the user has moved to another thread — the turn still finishes on the
+	// server.
+	const active = useRef<object | null>(null)
+
+	// open loads thread id, or resets to a fresh (unsaved) thread for 0.
+	function open(id: number) {
+		const token = {}
+		active.current = token
+		setSending(false)
+		setProgress([])
+		setError("")
+		setPendingApproval(null)
+		if (!id) {
+			setThread(null)
+			setMessages([])
+			setLabels({})
+			setLoading(false)
+			return
+		}
+		setLoading(true)
+		getThread(id)
+			.then((d) => {
+				if (active.current !== token) return
+				setThread(d.thread)
+				setMessages(d.messages)
+				setLabels(d.labels)
+				setPendingApproval(
+					d.pendingQueries && d.pendingQueries.length > 0
+						? d.pendingQueries
+						: null,
+				)
+				setLoading(false)
+			})
+			.catch((err: unknown) => {
+				if (active.current !== token) return
+				setError(err instanceof Error ? err.message : "Failed to load thread")
+				setLoading(false)
+			})
+	}
+
+	async function runTurn(body: {
+		message?: string
+		approvals?: AgentApproval[]
+	}) {
+		if (sending) return
+		setError("")
+		setSending(true)
+		setProgress([])
+		const turn = {}
+		active.current = turn
+		let current = thread
+		try {
+			await threadChat(
+				{
+					threadId: current?.id,
+					focus: current ? undefined : opts.focus,
+					...body,
+					clientTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+				},
+				(ev) => {
+					if (active.current !== turn) return
+					switch (ev.type) {
+						case "thread":
+							if (!current) {
+								current = ev.thread
+								setThread(ev.thread)
+								opts.onCreated?.(ev.thread)
+							}
+							break
+						case "thinking":
+						case "tool":
+							setProgress((p) => [...p, { kind: ev.type, text: ev.text }])
+							break
+						case "done":
+							current = ev.thread
+							setThread(ev.thread)
+							setMessages(ev.messages)
+							setLabels(ev.labels)
+							setPendingApproval(
+								ev.awaitingApproval && ev.pendingQueries?.length
+									? ev.pendingQueries
+									: null,
+							)
+							if (!ev.stopped && !ev.awaitingApproval)
+								setError("The agent stopped after too many steps.")
+							break
+						case "error":
+							if (ev.messages) setMessages(ev.messages)
+							if (ev.labels) setLabels(ev.labels)
+							setError(ev.error)
+							break
+					}
+				},
+			)
+		} catch (err) {
+			if (active.current === turn)
+				setError(err instanceof Error ? err.message : "Agent request failed")
+		} finally {
+			if (active.current === turn) {
+				setSending(false)
+				setProgress([])
+				if (current) opts.onTurnEnd?.(current)
+			}
+		}
+	}
+
+	function send(text: string) {
+		const t = text.trim()
+		if (!t || sending) return
+		setMessages((ms) => [...ms, { role: "user", content: t }])
+		runTurn({ message: t })
+	}
+
+	// Resume a paused turn with a verdict for every pending call: checked →
+	// approved, the rest denied (with the optional reason on a deny-all).
+	function resolve(approvedIds: ReadonlySet<string>, reason = "") {
+		if (!pendingApproval || pendingApproval.length === 0) return
+		const approvals: AgentApproval[] = pendingApproval.map((p) => ({
+			toolCallId: p.toolCallId,
+			approved: approvedIds.has(p.toolCallId),
+			reason: approvedIds.has(p.toolCallId) ? undefined : reason || undefined,
+		}))
+		runTurn({ approvals })
+	}
+
+	return {
+		thread,
+		messages,
+		labels,
+		pendingApproval,
+		loading,
+		sending,
+		progress,
+		error,
+		open,
+		send,
+		submitApprovals: (ids: ReadonlySet<string>) => resolve(ids),
+		denyAll: (reason: string) => resolve(new Set(), reason),
+	}
+}

@@ -1,20 +1,19 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type { ChatMessage } from "../types"
-import { AgentChat } from "./AgentChat"
+import {
+	AgentPaneDivider,
+	EntityAgentPane,
+	useAgentPane,
+} from "./EntityAgentPane"
 import {
 	createScript,
 	getScript,
-	getScriptChat,
-	type ScriptAgentForm,
-	saveScriptChat,
-	scriptAgentChat,
+	listScriptRuns,
 	testScript,
 	updateScript,
 } from "./lib/api"
 import { autoResize } from "./lib/autoResize"
 import { CodeEditor } from "./lib/codeEditor"
 import { formatDuration } from "./lib/time"
-import { pendingFromTranscript, useAgentChat } from "./lib/useAgentChat"
 import { Tabs } from "./Tabs"
 
 interface ScriptFormProps {
@@ -30,17 +29,10 @@ async function main(event) {
 }
 `
 
-function scriptApprovalKey(id: number): string {
-	return `dashql:script-approval:${id}`
-}
-
-// The browser's IANA zone, told to the agent so "7pm my time" becomes UTC.
-const browserTimezone =
-	Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
-
 // Handles /scripts/new and /scripts/{id}/edit. Two panes, side by side on
 // lg+ and stacked on phones. Left: the Code tab (the form) and the Output tab
-// (the last run's log). Right: the coding Agent and the sandbox Docs.
+// (the last run's log). Right: the agent focused on this script (it edits
+// the row; the form reloads after every turn) and the sandbox Docs.
 // Cmd/Ctrl+Enter runs the code, Cmd/Ctrl+S saves.
 export function ScriptForm({ mode, editId }: ScriptFormProps) {
 	const [title, setTitle] = useState("")
@@ -64,39 +56,10 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 
 	const [leftTab, setLeftTab] = useState<"code" | "output">("code")
 	const [rightTab, setRightTab] = useState<"agent" | "docs">("agent")
+	const [agentShown, toggleAgent] = useAgentPane()
 
 	const firstFieldRef = useRef<HTMLInputElement>(null)
 	const descriptionRef = useRef<HTMLTextAreaElement>(null)
-
-	const chat = useAgentChat<ScriptAgentForm>({
-		initialId: mode === "edit" && editId ? Number(editId) : 0,
-		run: (messages, scriptId, approvals) =>
-			scriptAgentChat({
-				messages,
-				form: {
-					title,
-					description,
-					schedule,
-					code,
-					clientTimezone: browserTimezone,
-				},
-				scriptId,
-				approvals,
-			}).then((res) => ({ ...res, targetId: res.scriptId })),
-		save: (id, messages) => saveScriptChat(id, messages),
-		onForm: (f) => {
-			setTitle(f.title)
-			setDescription(f.description)
-			setSchedule(f.schedule)
-			setCode(f.code)
-		},
-		onCreated: (id) => {
-			// The agent just created the row: land on its edit route without
-			// pushing history, so a refresh comes back here.
-			history.replaceState(null, "", `/scripts/${id}/edit`)
-		},
-		approvalKey: scriptApprovalKey,
-	})
 
 	useEffect(() => {
 		if (!loading) firstFieldRef.current?.focus()
@@ -107,25 +70,21 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 		if (!loading && el) autoResize(el)
 	}, [loading, description, leftTab])
 
+	// Load the script when editing, and again after every agent turn (the
+	// agent edits the row; the form is a view of it). A run the agent made
+	// lands in the Output tab, so it is readable outside the chat too.
+	const [rowVersion, setRowVersion] = useState(0)
 	useEffect(() => {
 		if (mode !== "edit" || !editId) return
 		let cancelled = false
-		Promise.all([getScript(editId), getScriptChat(editId)])
-			.then(([s, msgs]) => {
+		getScript(editId)
+			.then((s) => {
 				if (cancelled) return
 				setTitle(s.title)
 				setDescription(s.description)
 				setSchedule(s.schedule)
 				setEnabled(s.enabled)
 				setCode(s.code ?? "")
-				chat.load(
-					msgs,
-					pendingFromTranscript(msgs, "run_script", (_args, toolCallId) => ({
-						toolCallId,
-						label: "Run the script's current code",
-					})),
-				)
-				showAgentRun(msgs)
 				setLoading(false)
 			})
 			.catch((err: unknown) => {
@@ -133,26 +92,27 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 				setError(err instanceof Error ? err.message : "Failed to load script")
 				setLoading(false)
 			})
+		if (rowVersion > 0) {
+			listScriptRuns(editId)
+				.then((runs) => {
+					if (cancelled || runs.length === 0) return
+					const run = runs[0]
+					if (run.trigger !== "manual" || run.status === "running") return
+					const text = run.error
+						? `${run.log}${run.log ? "\n" : ""}${run.error}`
+						: run.log || "(no output — use console.log)"
+					setOutput({
+						text,
+						ok: run.status === "ok",
+						durationMs: run.durationMs,
+					})
+				})
+				.catch(() => {})
+		}
 		return () => {
 			cancelled = true
 		}
-	}, [mode, editId])
-
-	// The latest run_script result in the transcript becomes the Output tab's
-	// content, so an agent-triggered run is readable outside the chat too.
-	function showAgentRun(msgs: ChatMessage[]) {
-		for (let i = msgs.length - 1; i >= 0; i--) {
-			const m = msgs[i]
-			if (m.role === "tool" && m.name === "run_script" && m.content) {
-				if (m.content.startsWith("denied")) return
-				setOutput({ text: m.content, ok: m.content.startsWith("status: ok") })
-				return
-			}
-		}
-	}
-	useEffect(() => {
-		showAgentRun(chat.messages)
-	}, [chat.messages])
+	}, [mode, editId, rowVersion])
 
 	async function handleRun() {
 		if (running) return
@@ -181,20 +141,12 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 		setSaving(true)
 		const spec = { title, description, schedule, enabled, code }
 		try {
-			// The agent may already have created the row in create mode.
 			let id: number | string
-			if (chat.targetId !== 0) {
-				await updateScript(chat.targetId, spec)
-				id = chat.targetId
+			if (mode === "edit" && editId) {
+				await updateScript(editId, spec)
+				id = editId
 			} else {
 				id = (await createScript(spec)).id
-			}
-			if (chat.messages.length > 0) {
-				try {
-					await saveScriptChat(id, chat.messages)
-				} catch (err) {
-					console.error("Failed to save agent chat", err)
-				}
 			}
 			// Full reload so the sidebar picks up the new/renamed script.
 			window.location.assign(`/scripts/${id}`)
@@ -212,7 +164,8 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 		)
 	}
 
-	const cancelHref = chat.targetId ? `/scripts/${chat.targetId}` : "/scripts"
+	const cancelHref =
+		mode === "edit" && editId ? `/scripts/${editId}` : "/scripts"
 
 	return (
 		<div class="h-100 overflow-auto">
@@ -235,9 +188,7 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 									>
 										<header class="d-flex flex-wrap align-items-center gap-2">
 											<h1 class="h3 mb-0 flex-grow-1">
-												{mode === "create" && !chat.targetId
-													? "New script"
-													: "Edit script"}
+												{mode === "create" ? "New script" : "Edit script"}
 											</h1>
 											<a
 												role="button"
@@ -408,41 +359,48 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 					/>
 				</div>
 
-				<div class="query-form-divider" aria-hidden="true" />
+				<AgentPaneDivider shown={agentShown} onToggle={toggleAgent} />
 
-				<div class="query-form-pane d-flex flex-column">
-					<Tabs
-						label="Agent tabs"
-						activeKey={rightTab}
-						onTabChange={(k) => setRightTab(k as "agent" | "docs")}
-						tabs={[
-							{
-								key: "agent",
-								label: "Agent",
-								bodyClass: "d-flex flex-column",
-								children: (
-									<AgentChat
-										messages={chat.messages}
-										sending={chat.sending}
-										error={chat.error}
-										onSend={chat.send}
-										pendingApproval={chat.pendingApproval}
-										onSubmitApprovals={chat.submitApprovals}
-										onDenyAll={chat.denyAll}
-										intro="Tell me what this script should do. I write and fix the code, keep the title, description and schedule right, and can run it (with your approval) to check it works."
-										placeholder="What should this script do?"
-									/>
-								),
-							},
-							{
-								key: "docs",
-								label: "Docs",
-								bodyClass: "container py-3",
-								children: <SandboxDocs />,
-							},
-						]}
-					/>
-				</div>
+				{agentShown && (
+					<div class="query-form-pane d-flex flex-column">
+						<Tabs
+							label="Agent tabs"
+							activeKey={rightTab}
+							onTabChange={(k) => setRightTab(k as "agent" | "docs")}
+							tabs={[
+								{
+									key: "agent",
+									label: "Agent",
+									bodyClass: "d-flex flex-column",
+									children: (
+										<EntityAgentPane
+											focus={{
+												kind: "script",
+												id: editId ? Number(editId) : 0,
+											}}
+											onChanged={() => setRowVersion((v) => v + 1)}
+											onCreated={(id) =>
+												window.location.assign(`/scripts/${id}/edit`)
+											}
+											intro={
+												mode === "create"
+													? "Tell me what this script should do. I write the code, create the script, and this page follows it. I keep the title, description and schedule right, and can run it (with your approval) to check it works."
+													: "Tell me what this script should do. I write and fix the code directly — the form follows. I keep the title, description and schedule right, and can run it (with your approval) to check it works."
+											}
+											placeholder="What should this script do?"
+										/>
+									),
+								},
+								{
+									key: "docs",
+									label: "Docs",
+									bodyClass: "container py-3",
+									children: <SandboxDocs />,
+								},
+							]}
+						/>
+					</div>
+				)}
 			</div>
 		</div>
 	)

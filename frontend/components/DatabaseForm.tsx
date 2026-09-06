@@ -1,25 +1,21 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type { ChatMessage, Database, SchemaTable } from "../types"
-import { AgentChat } from "./AgentChat"
+import type { SchemaTable } from "../types"
+import {
+	AgentPaneDivider,
+	EntityAgentPane,
+	useAgentPane,
+} from "./EntityAgentPane"
 import {
 	createDatabase,
-	databaseAgentChat,
 	type DatabaseSpec,
 	deleteDatabase,
 	getDatabase,
-	getDatabaseChat,
 	getSchema,
-	saveDatabaseChat,
 	updateDatabase,
 } from "./lib/api"
-import { pendingFromTranscript, useAgentChat } from "./lib/useAgentChat"
 import { Modal } from "./Modal"
 import { SchemaPane } from "./SchemaPane"
 import { Tabs } from "./Tabs"
-
-function databaseApprovalKey(id: number): string {
-	return `dashql:database-approval:${id}`
-}
 
 interface DatabaseFormProps {
 	mode: "create" | "edit"
@@ -82,9 +78,10 @@ function parseUrlSpec(raw: string): Omit<DatabaseSpec, "title"> {
 //
 // Create stays the narrow form it always was — there is nothing yet for an
 // agent to look at or a schema to show. Edit mode adds the same right-hand
-// Agent/Schema split every other edit page has: the agent can inspect and
-// change the live schema (DDL, run only after approval); the Schema tab shows
-// it and refetches after every agent turn since the agent may have changed it.
+// Agent/Schema split every other edit page has: the agent, focused on this
+// database, can inspect and change the live schema (DDL, run only after
+// approval); the Schema tab shows it and refetches after every agent turn
+// since the agent may have changed it.
 export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 	const [title, setTitle] = useState("")
 	const [host, setHost] = useState("localhost")
@@ -104,33 +101,14 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 	const [urlError, setUrlError] = useState("")
 
 	// Edit mode only: which right-hand tab is active, and the schema shown in
-	// it. schemaVersion is bumped after every agent turn (the agent has no
-	// form to hand back — `onForm` fires on an empty object — but it may have
-	// just changed the schema) so the Schema tab's effect refetches.
+	// it. schemaVersion is bumped after every agent turn (it may have changed
+	// the schema) so the Schema tab's effect refetches.
 	const [rightTab, setRightTab] = useState<"agent" | "schema">("agent")
+	const [agentShown, toggleAgent] = useAgentPane()
 	const [schema, setSchema] = useState<SchemaTable[] | null>(null)
 	const [schemaLoading, setSchemaLoading] = useState(false)
 	const [schemaError, setSchemaError] = useState("")
 	const [schemaVersion, setSchemaVersion] = useState(0)
-
-	// The database agent edits the live schema directly (there is no form for
-	// it to fill in — every field here stays the user's own). Only wired up in
-	// edit mode; create has no row yet for it to act on.
-	const chat = useAgentChat<Record<string, never>>({
-		initialId: editId ? Number(editId) : 0,
-		run: (messages, databaseId, approvals) =>
-			databaseAgentChat({ messages, databaseId, approvals }).then((res) => ({
-				...res,
-				targetId: res.databaseId,
-			})),
-		save: saveDatabaseChat,
-		onForm: () => {
-			setSchemaVersion((v) => v + 1)
-		},
-		// Never fires: the agent only ever runs against an existing database.
-		onCreated: () => {},
-		approvalKey: databaseApprovalKey,
-	})
 
 	// Focus targets.
 	const titleRef = useRef<HTMLInputElement | null>(null)
@@ -140,12 +118,12 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 		if (!loading) titleRef.current?.focus()
 	}, [loading])
 
-	// Load the existing database — and its agent transcript — when editing.
+	// Load the existing database when editing.
 	useEffect(() => {
 		if (mode !== "edit" || !editId) return
 		let cancelled = false
-		Promise.all([getDatabase(editId), getDatabaseChat(editId)])
-			.then(([d, msgs]: [Database, ChatMessage[]]) => {
+		getDatabase(editId)
+			.then((d) => {
 				if (cancelled) return
 				setTitle(d.title)
 				setHost(d.host)
@@ -153,18 +131,6 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 				setDatabase(d.database)
 				setUser(d.user)
 				setPassword("")
-				chat.load(
-					msgs,
-					pendingFromTranscript(msgs, "execute_sql", (args, toolCallId) => {
-						let sql = ""
-						try {
-							sql = (JSON.parse(args) as { sql?: string }).sql ?? ""
-						} catch {
-							sql = ""
-						}
-						return { toolCallId, sql }
-					}),
-				)
 				setLoading(false)
 			})
 			.catch((err: unknown) => {
@@ -495,49 +461,47 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 					<div class="container py-4">{formSection}</div>
 				</div>
 
-				<div class="query-form-divider" aria-hidden="true" />
+				<AgentPaneDivider shown={agentShown} onToggle={toggleAgent} />
 
-				{/* Right: the agent, and this database's schema. */}
-				<div class="query-form-pane d-flex flex-column">
-					<Tabs
-						label="Database tabs"
-						activeKey={rightTab}
-						onTabChange={(k) => setRightTab(k as "agent" | "schema")}
-						tabs={[
-							{
-								key: "agent",
-								label: "Agent",
-								bodyClass: "d-flex flex-column",
-								children: (
-									<AgentChat
-										messages={chat.messages}
-										sending={chat.sending}
-										error={chat.error}
-										onSend={chat.send}
-										pendingApproval={chat.pendingApproval}
-										onSubmitApprovals={chat.submitApprovals}
-										onDenyAll={chat.denyAll}
-										intro="Ask about this database's schema, or tell me what to change — add a column, create or drop an index, write or edit a trigger. I show you every statement and run it only after you approve."
-										placeholder="What should we look at or change?"
-									/>
-								),
-							},
-							{
-								key: "schema",
-								label: "Schema",
-								bodyClass: "container py-4",
-								children: (
-									<SchemaPane
-										hasDatabase={true}
-										loading={schemaLoading}
-										error={schemaError}
-										schema={schema}
-									/>
-								),
-							},
-						]}
-					/>
-				</div>
+				{/* Right: the agent focused on this database, and its schema. */}
+				{agentShown && (
+					<div class="query-form-pane d-flex flex-column">
+						<Tabs
+							label="Database tabs"
+							activeKey={rightTab}
+							onTabChange={(k) => setRightTab(k as "agent" | "schema")}
+							tabs={[
+								{
+									key: "agent",
+									label: "Agent",
+									bodyClass: "d-flex flex-column",
+									children: (
+										<EntityAgentPane
+											focus={{ kind: "database", id: Number(editId) }}
+											onChanged={() => setSchemaVersion((v) => v + 1)}
+											onCreated={() => {}}
+											intro="Ask about this database's schema, or tell me what to change — add a column, create or drop an index, write or edit a trigger. I show you every statement and run it only after you approve."
+											placeholder="What should we look at or change?"
+										/>
+									),
+								},
+								{
+									key: "schema",
+									label: "Schema",
+									bodyClass: "container py-4",
+									children: (
+										<SchemaPane
+											hasDatabase={true}
+											loading={schemaLoading}
+											error={schemaError}
+											schema={schema}
+										/>
+									),
+								},
+							]}
+						/>
+					</div>
+				)}
 			</div>
 
 			{urlModal}
