@@ -1,7 +1,14 @@
 import { useEffect, useState } from "preact/hooks"
-import type { AgentThread } from "../types"
+import type { AgentThread, ThreadFocus } from "../types"
 import { AgentChat } from "./AgentChat"
-import { deleteThread, listThreads } from "./lib/api"
+import {
+	deleteThread,
+	getApi,
+	getDashboard,
+	getDatabase,
+	getScript,
+	listThreads,
+} from "./lib/api"
 import { relativeTime } from "./lib/time"
 import { useThread } from "./lib/useThread"
 
@@ -11,6 +18,30 @@ const focusIcons: Record<string, string> = {
 	script: "bi-code-slash",
 	api: "bi-hdd-network",
 	database: "bi-database",
+}
+
+// A human noun for each focus kind, and where its edit page lives — used to
+// label and link the "linked to X" banner above the composer.
+const focusNouns: Record<ThreadFocus["kind"], string> = {
+	dashboard: "dashboard",
+	script: "script",
+	api: "API",
+	database: "database",
+}
+const focusHrefs: Record<ThreadFocus["kind"], (id: number) => string> = {
+	dashboard: (id) => `/d/${id}/edit`,
+	script: (id) => `/scripts/${id}/edit`,
+	api: (id) => `/apis/${id}/edit`,
+	database: (id) => `/databases/${id}/edit`,
+}
+const focusFetchers: Record<
+	ThreadFocus["kind"],
+	(id: number) => Promise<{ title: string }>
+> = {
+	dashboard: getDashboard,
+	script: getScript,
+	api: getApi,
+	database: getDatabase,
 }
 
 // The Agents page: every thread with the global agent, the ones opened from
@@ -25,6 +56,17 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 	const [listError, setListError] = useState("")
 	// Phone only: the thread list shown in place of the chat.
 	const [listOpen, setListOpen] = useState(false)
+	// The entity the open thread is linked to, if any — resolved by id so the
+	// composer banner can name it (the thread itself only carries the id, and
+	// that link is permanent, so it's worth surfacing even off the entity's
+	// own page). null while there's no focus, or once resolving it fails
+	// (most likely the entity was since deleted).
+	const [focusEntity, setFocusEntity] = useState<{
+		kind: ThreadFocus["kind"]
+		id: number
+		title: string
+	} | null>(null)
+	const [focusMissing, setFocusMissing] = useState(false)
 
 	// Moves the URL without a page load and tells the router (App listens
 	// for popstate), so the sidebar and the route-following effect below
@@ -49,6 +91,32 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 			]),
 	})
 	const threadId = chat.thread?.id ?? 0
+
+	// Resolve the open thread's focus (if any) to the entity's current title,
+	// for the composer banner.
+	const focusKind = chat.thread?.focusKind
+	const focusId = chat.thread?.focusId
+	useEffect(() => {
+		setFocusMissing(false)
+		if (!focusKind || !focusId) {
+			setFocusEntity(null)
+			return
+		}
+		let cancelled = false
+		focusFetchers[focusKind](focusId)
+			.then((e) => {
+				if (!cancelled)
+					setFocusEntity({ kind: focusKind, id: focusId, title: e.title })
+			})
+			.catch(() => {
+				if (cancelled) return
+				setFocusEntity(null)
+				setFocusMissing(true)
+			})
+		return () => {
+			cancelled = true
+		}
+	}, [focusKind, focusId])
 
 	// The open thread's row follows the turn: a spinner while it runs (the
 	// server's flag arrives with the turn's end).
@@ -199,16 +267,6 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 					<span class="text-truncate fw-bold" style={{ minWidth: 0 }}>
 						{chat.thread ? chat.thread.title || "Untitled" : "New thread"}
 					</span>
-					{chat.sending && chat.thread && (
-						<button
-							type="button"
-							class="btn btn-outline-secondary small ms-auto"
-							onClick={chat.stop}
-						>
-							<i class="bi bi-stop-fill" />
-							Stop
-						</button>
-					)}
 				</div>
 				{chat.loading ? (
 					<div class="flex-fill d-flex align-items-center justify-content-center">
@@ -226,6 +284,20 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 						progress={chat.progress}
 						labels={chat.labels}
 						onStop={chat.stop}
+						focusInfo={
+							focusEntity
+								? {
+										icon: focusIcons[focusEntity.kind],
+										label: `Linked to ${focusNouns[focusEntity.kind]} “${focusEntity.title || "Untitled"}”`,
+										href: focusHrefs[focusEntity.kind](focusEntity.id),
+									}
+								: focusMissing && focusKind
+									? {
+											icon: focusIcons[focusKind],
+											label: `Linked to a ${focusNouns[focusKind]} that's since been deleted`,
+										}
+									: null
+						}
 						intro="Ask about anything in your workspace, or tell me what to build or change: a dashboard over some table, a script that runs nightly, an API that records something, a schema change. I read and edit everything myself and ask before running SQL, running a script, or deleting anything."
 						placeholder="What do you want to know or do?"
 					/>

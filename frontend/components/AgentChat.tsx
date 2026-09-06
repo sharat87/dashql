@@ -26,8 +26,14 @@ interface AgentChatProps {
 	// A label per tool call (by tool_call id) from the server, preferred over
 	// the client's name-based guess when present.
 	labels?: Record<string, string>
-	// Cancels the in-flight turn; shown as a Stop button while sending.
+	// Cancels the in-flight turn; while sending, this replaces the composer's
+	// Send button.
 	onStop?: () => void
+	// A small "linked to X" banner shown just above the composer, when the
+	// thread was opened from an entity's page — the link is permanent, and
+	// the global Agents page (unlike an entity's own agent pane) has no
+	// other way to say what a thread is about.
+	focusInfo?: { icon: string; label: string; href?: string } | null
 }
 
 export interface ProgressStep {
@@ -53,6 +59,7 @@ export function AgentChat({
 	progress,
 	labels,
 	onStop,
+	focusInfo,
 }: AgentChatProps) {
 	const textareaRef = useRef<HTMLTextAreaElement>(null)
 	const threadRef = useRef<HTMLDivElement>(null)
@@ -122,7 +129,6 @@ export function AgentChat({
 								? progress
 								: [{ kind: "thinking", text: "" }]
 						}
-						onStop={onStop}
 					/>
 				)}
 				{pendingApproval && (
@@ -145,34 +151,56 @@ export function AgentChat({
 				<div class="alert alert-danger py-2 small mb-0 mx-3">{error}</div>
 			)}
 
-			{/* Composer. Disabled while queries await approval so the transcript
-					stays on a single branch until the user decides. */}
-			<div class="d-flex gap-2 p-3 border-top align-items-start">
-				<textarea
-					ref={textareaRef}
-					class="form-control flex-grow-1"
-					rows={2}
-					style={{ maxHeight: "25dvh", overflowY: "auto", resize: "none" }}
-					onInput={(e) => autogrow(e.currentTarget)}
-					disabled={!!pendingApproval}
-					placeholder={
-						pendingApproval ? "Waiting for your approval above…" : placeholder
-					}
-					onKeyDown={(e) => {
-						if (e.key === "Enter" && !e.shiftKey) {
-							e.preventDefault()
-							submit()
+			{/* Composer. The textarea is disabled while queries await approval so
+					the transcript stays on a single branch until the user decides; the
+					send button itself is never disabled for that (it's needed as the
+					Stop button through the busy approval round too — see onClick). */}
+			<div class="border-top">
+				{focusInfo && (
+					<div class="px-3 pt-2 small text-body-secondary">
+						{focusInfo.href ? (
+							<a
+								href={focusInfo.href}
+								class="text-body-secondary d-inline-flex align-items-center gap-1"
+							>
+								<i class={`bi ${focusInfo.icon}`} />
+								{focusInfo.label}
+							</a>
+						) : (
+							<span class="d-inline-flex align-items-center gap-1">
+								<i class={`bi ${focusInfo.icon}`} />
+								{focusInfo.label}
+							</span>
+						)}
+					</div>
+				)}
+				<div class="d-flex gap-2 p-3 align-items-start">
+					<textarea
+						ref={textareaRef}
+						class="form-control flex-grow-1"
+						rows={2}
+						style={{ maxHeight: "25dvh", overflowY: "auto", resize: "none" }}
+						onInput={(e) => autogrow(e.currentTarget)}
+						disabled={!!pendingApproval}
+						placeholder={
+							pendingApproval ? "Waiting for your approval above…" : placeholder
 						}
-					}}
-				/>
-				<button
-					type="button"
-					class="btn btn-primary text-nowrap"
-					disabled={sending || !!pendingApproval}
-					onClick={submit}
-				>
-					<i class="bi bi-send" />
-				</button>
+						onKeyDown={(e) => {
+							if (e.key === "Enter" && !e.shiftKey) {
+								e.preventDefault()
+								submit()
+							}
+						}}
+					/>
+					<button
+						type="button"
+						class="btn btn-primary text-nowrap"
+						disabled={sending ? !onStop : !!pendingApproval}
+						onClick={() => (sending ? onStop?.() : submit())}
+					>
+						<i class={`bi ${sending ? "bi-stop-fill" : "bi-send"}`} />
+					</button>
+				</div>
 			</div>
 		</div>
 	)
@@ -180,14 +208,11 @@ export function AgentChat({
 
 // The in-flight turn: every step so far, the current one with a spinner and
 // the finished ones ticked, so a long multi-step turn reads as progress
-// rather than a stalled spinner — and a Stop button.
-function Progress({
-	steps,
-	onStop,
-}: {
-	steps: ProgressStep[]
-	onStop?: () => void
-}) {
+// rather than a stalled spinner. The composer's Send button doubles as Stop
+// while a turn is running (including while a just-approved batch is
+// executing, before the next round's steps arrive) so there's one obvious
+// place to cancel from, not a second button here.
+function Progress({ steps }: { steps: ProgressStep[] }) {
 	return (
 		<div class="vstack gap-1 text-body-secondary small">
 			{steps.map((step, i) => {
@@ -207,18 +232,6 @@ function Progress({
 					</div>
 				)
 			})}
-			{onStop && (
-				<div>
-					<button
-						type="button"
-						class="btn btn-outline-secondary small"
-						onClick={onStop}
-					>
-						<i class="bi bi-stop-fill" />
-						Stop
-					</button>
-				</div>
-			)}
 		</div>
 	)
 }
