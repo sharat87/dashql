@@ -112,15 +112,20 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"bad payload"}`, http.StatusBadRequest)
 		return
 	}
+	// Log the metadata of every verified delivery so a dropped webhook is
+	// diagnosable from the server log (the response body stays quiet below).
+	log.Printf("inbound email: type=%q email_id=%q to=%v", ev.Type, ev.Data.EmailID, ev.Data.To)
 	if ev.Type != "email.received" {
 		// Other event types (delivered, bounced, …) are not ours to act on.
-		w.WriteHeader(http.StatusOK)
+		w.Header().Set("Content-Type", "application/json")
+		writeJSON(w, http.StatusOK, map[string]any{"type": ev.Type, "handled": false})
 		return
 	}
 
 	// Dedupe: any repeat of this email_id is a retry we must not re-run.
 	if !s.claimInboundEmail(r.Context(), ev.Data.EmailID) {
-		w.WriteHeader(http.StatusNoContent)
+		w.Header().Set("Content-Type", "application/json")
+		writeJSON(w, http.StatusNoContent, map[string]any{"duplicate": true, "handled": false})
 		return
 	}
 
@@ -128,8 +133,11 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		// No script owns this address (unknown token, disabled, another
 		// user's). Quiet success: Resend considers it delivered and we leak
-		// nothing about which tokens exist.
-		w.WriteHeader(http.StatusNoContent)
+		// nothing about which tokens exist — but log it so the owner can see
+		// the near miss.
+		log.Printf("inbound email %q: no script matches recipients %v", ev.Data.EmailID, ev.Data.To)
+		w.Header().Set("Content-Type", "application/json")
+		writeJSON(w, http.StatusNoContent, map[string]any{"scriptFound": false, "handled": false})
 		return
 	}
 
@@ -161,7 +169,8 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 	opts := s.scriptOptions(sc.UserID, sc.ID, jsrun.DefaultLimits, event)
 	go s.finishScriptRun(context.Background(), run, sc.Code, opts)
 
-	w.WriteHeader(http.StatusOK)
+	w.Header().Set("Content-Type", "application/json")
+	writeJSON(w, http.StatusOK, map[string]any{"scriptFound": true, "handled": true, "runId": run.ID})
 }
 
 // verifySvixSignature checks the webhook's Svix signature over the raw body.
