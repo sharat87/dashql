@@ -305,12 +305,12 @@ func (s *Server) callDeepInfra(ctx context.Context, apiKey, prompt string, tools
 
 // --- transcript storage --------------------------------------------------------
 
-// loadChat reads the transcript owned by ownerCol = ownerID, in order. A
-// transcript that doesn't exist is empty, not an error.
-func (s *Server) loadChat(ctx context.Context, ownerCol string, ownerID int64) ([]ChatMessage, error) {
+// loadChat reads thread threadID's transcript, in order. A transcript that
+// doesn't exist is empty, not an error.
+func (s *Server) loadChat(ctx context.Context, threadID int64) ([]ChatMessage, error) {
 	rows, err := s.db.Query(ctx, `
 		SELECT role, content, tool_calls, tool_call_id, name
-		FROM llm_messages WHERE `+ownerCol+` = $1 ORDER BY seq`, ownerID)
+		FROM llm_messages WHERE thread_id = $1 ORDER BY seq`, threadID)
 	if err != nil {
 		return nil, err
 	}
@@ -343,9 +343,9 @@ func (s *Server) loadChat(ctx context.Context, ownerCol string, ownerID int64) (
 	return messages, rows.Err()
 }
 
-// saveChat atomically replaces the transcript owned by ownerCol = ownerID:
-// DELETE + INSERT in one transaction with seq equal to the array index.
-func (s *Server) saveChat(ctx context.Context, ownerCol string, ownerID int64, messages []ChatMessage) error {
+// saveChat atomically replaces thread threadID's transcript: DELETE + INSERT
+// in one transaction with seq equal to the array index.
+func (s *Server) saveChat(ctx context.Context, threadID int64, messages []ChatMessage) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -353,7 +353,7 @@ func (s *Server) saveChat(ctx context.Context, ownerCol string, ownerID int64, m
 	defer tx.Rollback(ctx)
 
 	if _, err := tx.Exec(ctx,
-		`DELETE FROM llm_messages WHERE `+ownerCol+` = $1`, ownerID); err != nil {
+		`DELETE FROM llm_messages WHERE thread_id = $1`, threadID); err != nil {
 		return err
 	}
 	for i, m := range messages {
@@ -372,9 +372,9 @@ func (s *Server) saveChat(ctx context.Context, ownerCol string, ownerID int64, m
 			name = &m.Name
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO llm_messages (`+ownerCol+`, seq, role, content, tool_calls, tool_call_id, name)
+			INSERT INTO llm_messages (thread_id, seq, role, content, tool_calls, tool_call_id, name)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			ownerID, i, m.Role, m.Content, toolCalls, toolCallID, name); err != nil {
+			threadID, i, m.Role, m.Content, toolCalls, toolCallID, name); err != nil {
 			return err
 		}
 	}

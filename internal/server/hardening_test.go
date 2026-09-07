@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -161,5 +162,44 @@ func TestHashPasswordMinimumLength(t *testing.T) {
 	}
 	if _, err := hashPassword("abcd"); err != nil {
 		t.Errorf("valid password: unexpected error %v", err)
+	}
+}
+
+// TestAPIErrorsAreJSON pins the thing that was quietly wrong for a long time:
+// every error under /api/ must be a JSON body served as application/json.
+// http.Error unconditionally sets text/plain, so reaching for it here (or for
+// http.NotFound, which wraps it) silently breaks the contract even though the
+// body still looks like JSON. writeJSONError is the only correct route.
+//
+// Both paths below are answered before the session lookup, so no database is
+// needed. The signed-in-only case — an unknown /api/ path, which 404s only
+// once a session has been resolved — is covered in session_test.go.
+func TestAPIErrorsAreJSON(t *testing.T) {
+	t.Setenv("BASE_URL", "http://localhost:7050")
+	s := New(nil)
+
+	crossOrigin := httptest.NewRequest(http.MethodPost, "/api/dashboards", nil)
+	crossOrigin.Header.Set("Origin", "https://evil.example.com")
+
+	for name, req := range map[string]*http.Request{
+		"cross-origin refusal": crossOrigin,
+		"signed-out 401":       httptest.NewRequest(http.MethodGet, "/api/dashboards", nil),
+	} {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code < 400 {
+			t.Fatalf("%s: got status %d, want an error status", name, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+			t.Errorf("%s: Content-Type = %q, want application/json", name, ct)
+		}
+		var body struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Errorf("%s: body is not JSON (%v): %q", name, err, rec.Body.String())
+		} else if body.Error == "" {
+			t.Errorf("%s: body has no \"error\" message: %q", name, rec.Body.String())
+		}
 	}
 }

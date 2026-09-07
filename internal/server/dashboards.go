@@ -155,7 +155,7 @@ func (s *Server) routeDashboards(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		s.createDashboard(w, r)
 	default:
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -174,7 +174,7 @@ func (s *Server) routeDashboardDetail(w http.ResponseWriter, r *http.Request) {
 		case http.MethodDelete:
 			s.deleteDashboard(w, r)
 		default:
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
 	}
 }
@@ -211,17 +211,17 @@ func (s *Server) listDashboards(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 	var d Dashboard
 	if err := json.NewDecoder(r.Body).Decode(&d); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := validateDashboardSpec(&d); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	uid := currentUser(r).ID
 	res, err := s.evalDashboard(r.Context(), uid, d.Code)
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	// Params: names are a pure function of the table SQL returned by the
@@ -313,7 +313,7 @@ func (s *Server) getDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	d, err := s.fetchDashboard(r.Context(), currentUser(r).ID, id)
 	if err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"dashboard": d})
@@ -329,16 +329,16 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 	uid := currentUser(r).ID
 	d, err := s.fetchDashboard(r.Context(), uid, id)
 	if err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	var in Dashboard
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := validateDashboardSpec(&in); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	d.Title = in.Title
@@ -346,7 +346,7 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 	d.Code = in.Code
 	res, err := s.evalDashboard(r.Context(), uid, d.Code)
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	// Params: names are a pure function of the table SQL returned by the new
@@ -381,7 +381,7 @@ func (s *Server) deleteDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if tag.RowsAffected() == 0 {
-		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -555,17 +555,17 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 	uid := currentUser(r).ID
 	d, err := s.fetchDashboard(ctx, uid, id)
 	if err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 
 	var req runRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := req.validate(maxDashboardRows); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if req.Params == nil {
@@ -574,12 +574,12 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 
 	res, err := s.evalDashboard(r.Context(), uid, d.Code)
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	widget, err := res.tableWidget(req.Widget)
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	params := joinParamTypes(widget.SQL, d.Params)
@@ -587,7 +587,7 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 
 	conn, err := s.connectWidgetDatabase(ctx, uid, widget)
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	defer conn.Close(ctx)

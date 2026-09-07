@@ -153,11 +153,6 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
-func jsonError(err error) string {
-	b, _ := json.Marshal(err.Error())
-	return `{"error":` + string(b) + `}`
-}
-
 func (s *Server) routeAuth(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/auth/signup":
@@ -210,30 +205,29 @@ func (s *Server) routeAuth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
 	var req struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	if !emailPattern.MatchString(email) {
-		http.Error(w, `{"error":"invalid email address"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "invalid email address")
 		return
 	}
 	// The signup allowlist: only the hardcoded email may create an account.
 	// See allowlist.go — removing that restriction is a one-line change.
 	if !isAllowedEmail(email) {
-		http.Error(w, `{"error":"signup is not open — this email is not allowed"}`, http.StatusForbidden)
+		writeJSONError(w, http.StatusForbidden, "signup is not open — this email is not allowed")
 		return
 	}
 
 	hash, err := hashPassword(req.Password)
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -248,30 +242,29 @@ func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
 	`, email, hash, verified).Scan(&userID)
 	if err != nil {
 		if isUniqueViolation(err) {
-			http.Error(w, `{"error":"an account with this email already exists"}`, http.StatusConflict)
+			writeJSONError(w, http.StatusConflict, "an account with this email already exists")
 			return
 		}
-		http.Error(w, jsonError(err), http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// The account and session exist before the mail goes out, so if sending
 	// fails the user is still signed in and can hit resend-verification.
 	if err := s.createSession(w, r, userID); err != nil {
-		http.Error(w, jsonError(err), http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if !verified {
 		if err := s.sendVerificationEmail(r, userID, email); err != nil {
-			http.Error(w, jsonError(err), http.StatusInternalServerError)
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 	}
-	json.NewEncoder(w).Encode(map[string]any{"user": User{ID: userID, Email: email, EmailVerified: verified}})
+	writeJSON(w, http.StatusOK, map[string]any{"user": User{ID: userID, Email: email, EmailVerified: verified}})
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
 	// Bound password guessing. Keyed by IP only: a per-email limit would let
 	// anyone lock the owner out by hammering their address.
 	if !s.loginLimit.allow(clientIP(r)) {
@@ -283,7 +276,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(req.Email))
@@ -295,23 +288,23 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		`SELECT id, password_hash, email_verified_at IS NOT NULL FROM users WHERE email = $1`, email,
 	).Scan(&userID, &hash, &verified)
 	if errors.Is(err, pgx.ErrNoRows) {
-		http.Error(w, `{"error":"invalid email or password"}`, http.StatusUnauthorized)
+		writeJSONError(w, http.StatusUnauthorized, "invalid email or password")
 		return
 	}
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
-		http.Error(w, `{"error":"invalid email or password"}`, http.StatusUnauthorized)
+		writeJSONError(w, http.StatusUnauthorized, "invalid email or password")
 		return
 	}
 
 	if err := s.createSession(w, r, userID); err != nil {
-		http.Error(w, jsonError(err), http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{"user": User{ID: userID, Email: email, EmailVerified: verified}})
+	writeJSON(w, http.StatusOK, map[string]any{"user": User{ID: userID, Email: email, EmailVerified: verified}})
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request, userID int64) error {
@@ -330,25 +323,23 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, userID in
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
 	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
 		if _, err := s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, sessionTokenHash(c.Value)); err != nil {
-			http.Error(w, jsonError(err), http.StatusInternalServerError)
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 	}
 	clearSessionCookie(w, r)
-	w.Write([]byte(`{"ok":true}`))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
 	u := currentUser(r)
 	if u == nil {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{"user": u})
+	writeJSON(w, http.StatusOK, map[string]any{"user": u})
 }
 
 // hashPassword bcrypt-hashes a new password, mapping an over-long input to a
@@ -376,10 +367,9 @@ func hashPassword(password string) (string, error) {
 // verifies the current password, then replaces the stored hash with the new
 // password's. The current session is left valid; the user stays logged in.
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
 	u := currentUser(r)
 	if u == nil {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	var req struct {
@@ -387,7 +377,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		NewPassword     string `json:"newPassword"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -399,13 +389,13 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(req.CurrentPassword)); err != nil {
-		http.Error(w, `{"error":"current password is incorrect"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "current password is incorrect")
 		return
 	}
 
 	newHash, err := hashPassword(req.NewPassword)
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if _, err := s.db.Exec(r.Context(),
@@ -414,5 +404,5 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

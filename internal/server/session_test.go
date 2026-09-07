@@ -113,3 +113,82 @@ func TestSessionTokenStoredHashed(t *testing.T) {
 		t.Errorf("me after logout: status %d, want 401", rec.Code)
 	}
 }
+
+// TestUnknownAPIPathIsJSON404 covers the one /api/ error that a signed-out
+// request can never reach: an unknown path only 404s once a session has been
+// resolved (without one it is a 401 first). Like every other error under
+// /api/, it must be JSON — http.NotFound wraps http.Error and would serve
+// text/plain. The rest of the contract is in hardening_test.go.
+func TestUnknownAPIPathIsJSON404(t *testing.T) {
+	dbURL := os.Getenv("DB_URL")
+	if dbURL == "" {
+		t.Skip("DB_URL not set; skipping DB-backed test")
+	}
+	s, cookie := signedInServer(t, dbURL)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/nope", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 (body %s)", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Error == "" {
+		t.Errorf("body is not a JSON error: %q (%v)", rec.Body.String(), err)
+	}
+}
+
+// signedInServer brings up a Server on the real database with a fresh,
+// verified user and logs it in, returning the server and the session cookie —
+// the setup any test that needs an authenticated request through ServeHTTP
+// would otherwise repeat. The user is deleted on cleanup.
+func signedInServer(t *testing.T, dbURL string) (*Server, *http.Cookie) {
+	t.Helper()
+	pool, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if err := migrations.Run(pool); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	const password = "correct horse battery"
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	email := fmt.Sprintf("sess-%d-%d@dashql.local", time.Now().UnixNano(), atomic.AddInt64(&testUserSeq, 1))
+	var userID int64
+	if err := pool.QueryRow(context.Background(),
+		`INSERT INTO users (email, password_hash, email_verified_at) VALUES ($1, $2, NOW()) RETURNING id`,
+		email, string(hash),
+	).Scan(&userID); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID)
+	})
+
+	s := New(pool)
+	body, _ := json.Marshal(map[string]string{"email": email, "password": password})
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(string(body))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login: status %d body %s", rec.Code, rec.Body.String())
+	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == sessionCookieName && c.Value != "" {
+			return s, c
+		}
+	}
+	t.Fatal("login did not set the session cookie")
+	return nil, nil
+}

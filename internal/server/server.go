@@ -83,8 +83,7 @@ func isUnverifiedAllowedPath(r *http.Request) bool {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w)
 	if isStateChanging(r) && !isSameOrigin(r) {
-		w.Header().Set("Content-Type", "application/json")
-		http.Error(w, `{"error":"cross-origin request refused"}`, http.StatusForbidden)
+		writeJSONError(w, http.StatusForbidden, "cross-origin request refused")
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -96,8 +95,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// A DB hiccup during session lookup must not be silently treated as
 		// "not logged in" — fail loudly instead of guessing.
 		log.Printf("session lookup: %v", err)
-		w.Header().Set("Content-Type", "application/json")
-		http.Error(w, `{"error":"internal error"}`, http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	if u != nil {
@@ -105,16 +103,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !isPublicPath(r) && currentUser(r) == nil {
-		w.Header().Set("Content-Type", "application/json")
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	// A signed-in but unverified account is held at the verify-your-email
 	// screen. isPublicPath already lets everything outside /api/ through, so
 	// static assets and the SPA shell are never gated.
 	if u := currentUser(r); u != nil && !u.EmailVerified && !isPublicPath(r) && !isUnverifiedAllowedPath(r) {
-		w.Header().Set("Content-Type", "application/json")
-		http.Error(w, `{"error":"email not verified"}`, http.StatusForbidden)
+		writeJSONError(w, http.StatusForbidden, "email not verified")
 		return
 	}
 
@@ -188,8 +184,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	default:
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			w.Header().Set("Content-Type", "application/json")
-			http.NotFound(w, r)
+			writeJSONError(w, http.StatusNotFound, "not found")
 			return
 		}
 		f, err := dashql.StaticFS().Open("index.html")

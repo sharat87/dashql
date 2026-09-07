@@ -203,7 +203,7 @@ func (s *Server) routeScripts(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		s.createScript(w, r)
 	default:
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -226,7 +226,7 @@ func (s *Server) routeScriptDetail(w http.ResponseWriter, r *http.Request) {
 		case http.MethodDelete:
 			s.deleteScript(w, r)
 		default:
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
 	}
 }
@@ -287,11 +287,11 @@ func (s *Server) listScripts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createScript(w http.ResponseWriter, r *http.Request) {
 	var sc Script
 	if err := json.NewDecoder(r.Body).Decode(&sc); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := validateScriptSpec(&sc); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	saved, err := s.insertScriptRow(r.Context(), currentUser(r).ID, &sc)
@@ -360,7 +360,7 @@ func (s *Server) getScript(w http.ResponseWriter, r *http.Request) {
 	}
 	sc, err := s.fetchScript(r.Context(), currentUser(r).ID, id)
 	if err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	// Name the databases this script's code references, for the view page.
@@ -370,20 +370,20 @@ func (s *Server) getScript(w http.ResponseWriter, r *http.Request) {
 		WHERE sd.script_id = $1
 		ORDER BY db.title`, id)
 	if err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var title string
 		if err := rows.Scan(&title); err != nil {
-			handleQueryErr(w, err)
+			writeErr(w, err)
 			return
 		}
 		sc.Databases = append(sc.Databases, title)
 	}
 	if err := rows.Err(); err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"script": sc})
@@ -399,22 +399,22 @@ func (s *Server) updateScript(w http.ResponseWriter, r *http.Request) {
 	}
 	uid := currentUser(r).ID
 	if _, err := s.fetchScript(r.Context(), uid, id); err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	var in Script
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := validateScriptSpec(&in); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	in.ID = id
 	saved, err := s.updateScriptRow(r.Context(), uid, &in)
 	if err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"script": saved})
@@ -432,7 +432,7 @@ func (s *Server) regenerateEmailToken(w http.ResponseWriter, r *http.Request) {
 	}
 	uid := currentUser(r).ID
 	if _, err := s.fetchScript(r.Context(), uid, id); err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	token, err := newEmailToken()
@@ -462,7 +462,7 @@ func (s *Server) deleteScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if tag.RowsAffected() == 0 {
-		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -479,7 +479,7 @@ func (s *Server) runScriptNow(w http.ResponseWriter, r *http.Request) {
 	}
 	sc, err := s.fetchScript(r.Context(), currentUser(r).ID, id)
 	if err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	run, err := s.startScriptRun(r.Context(), sc.ID, "manual")
@@ -501,7 +501,7 @@ func (s *Server) listScriptRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.fetchScript(r.Context(), currentUser(r).ID, id); err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	rows, err := s.db.Query(r.Context(),
@@ -533,18 +533,18 @@ func (s *Server) listScriptRuns(w http.ResponseWriter, r *http.Request) {
 // the log/error. Nothing is persisted — this is the edit form's "Run" button.
 func (s *Server) testScript(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var in struct {
 		Code string `json:"code"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if strings.TrimSpace(in.Code) == "" {
-		http.Error(w, `{"error":"code is required"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "code is required")
 		return
 	}
 	lim := jsrun.DefaultLimits

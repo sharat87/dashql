@@ -117,7 +117,7 @@ func (s *Server) routeApis(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		s.createApi(w, r)
 	default:
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -136,7 +136,7 @@ func (s *Server) routeApiDetail(w http.ResponseWriter, r *http.Request) {
 		case http.MethodDelete:
 			s.deleteApi(w, r)
 		default:
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
 	}
 }
@@ -177,11 +177,11 @@ func (s *Server) listApis(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 	var a Api
 	if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := validateApiSpec(&a); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	uid := currentUser(r).ID
@@ -198,7 +198,7 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.insertApiRow(r.Context(), uid, &a); err != nil {
 		if isUniqueViolation(err) {
-			http.Error(w, `{"error":"an api with this name already exists"}`, http.StatusConflict)
+			writeJSONError(w, http.StatusConflict, "an api with this name already exists")
 			return
 		}
 		writeErr(w, err)
@@ -255,7 +255,7 @@ func (s *Server) getApi(w http.ResponseWriter, r *http.Request) {
 	}
 	a, err := s.fetchApi(r.Context(), currentUser(r).ID, id)
 	if err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	// Name the database this endpoint writes to, for the view page.
@@ -279,17 +279,17 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 	uid := currentUser(r).ID
 	a, err := s.fetchApi(r.Context(), uid, id)
 	if err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	var in Api
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	// The name, template and schema all edit; the API key is unchanged.
 	if err := validateApiSpec(&in); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	a.Name = in.Name
@@ -310,7 +310,7 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.updateApiRow(r.Context(), uid, a); err != nil {
 		if isUniqueViolation(err) {
-			http.Error(w, `{"error":"an api with this name already exists"}`, http.StatusConflict)
+			writeJSONError(w, http.StatusConflict, "an api with this name already exists")
 			return
 		}
 		writeErr(w, err)
@@ -332,7 +332,7 @@ func (s *Server) deleteApi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if tag.RowsAffected() == 0 {
-		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -349,7 +349,7 @@ func (s *Server) regenerateApiKey(w http.ResponseWriter, r *http.Request) {
 	}
 	uid := currentUser(r).ID
 	if _, err := s.fetchApi(r.Context(), uid, id); err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	key, err := newApiKey()
@@ -383,12 +383,12 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 
 	key := bearerKey(r.Header.Get(apiKeyHeader))
 	if key == "" {
-		http.Error(w, `{"error":"missing API key"}`, http.StatusUnauthorized)
+		writeJSONError(w, http.StatusUnauthorized, "missing API key")
 		return
 	}
 	a, err := s.fetchApiByKey(r.Context(), key)
 	if errors.Is(err, errNotFound) {
-		http.Error(w, `{"error":"invalid API key"}`, http.StatusUnauthorized)
+		writeJSONError(w, http.StatusUnauthorized, "invalid API key")
 		return
 	}
 	if err != nil {
@@ -401,13 +401,13 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
 	var params map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&params); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if params == nil {
@@ -415,7 +415,7 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 	}
 	binds := bindParams(a.Params, params)
 	if a.DatabaseID == nil {
-		http.Error(w, `{"error":"this api has no database"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "this api has no database")
 		return
 	}
 	// No session here — the Bearer key authorized the call. Connect to the
@@ -423,7 +423,7 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 	// scoped fetchDatabase inside connectDatabase finds the row.
 	conn, err := s.connectDatabase(r.Context(), a.UserID, *a.DatabaseID)
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	defer conn.Close(r.Context())

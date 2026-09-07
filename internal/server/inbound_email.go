@@ -92,25 +92,23 @@ type receivedAttachment struct {
 //     500 with the email left unclaimed — Resend's retry can fetch it again.
 func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		w.Header().Set("Content-Type", "application/json")
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		http.Error(w, `{"error":"reading body"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "reading body")
 		return
 	}
 	if !verifySvixSignature(raw, r.Header.Get("svix-id"), r.Header.Get("svix-timestamp"), r.Header.Get("svix-signature")) {
-		w.Header().Set("Content-Type", "application/json")
-		http.Error(w, `{"error":"invalid signature"}`, http.StatusUnauthorized)
+		writeJSONError(w, http.StatusUnauthorized, "invalid signature")
 		return
 	}
 
 	var ev receivedEmail
 	if err := json.Unmarshal(raw, &ev); err != nil {
-		http.Error(w, `{"error":"bad payload"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "bad payload")
 		return
 	}
 	// Log the metadata of every verified delivery so a dropped webhook is
@@ -118,7 +116,6 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 	log.Printf("inbound email: type=%q email_id=%q to=%v", ev.Type, ev.Data.EmailID, ev.Data.To)
 	if ev.Type != "email.received" {
 		// Other event types (delivered, bounced, …) are not ours to act on.
-		w.Header().Set("Content-Type", "application/json")
 		writeJSON(w, http.StatusOK, map[string]any{"type": ev.Type, "handled": false})
 		return
 	}
@@ -130,7 +127,6 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 		// nothing about which tokens exist — but log it so the owner can see
 		// the near miss.
 		log.Printf("inbound email %q: no script matches recipients %v", ev.Data.EmailID, ev.Data.To)
-		w.Header().Set("Content-Type", "application/json")
 		writeJSON(w, http.StatusNoContent, map[string]any{"scriptFound": false, "handled": false})
 		return
 	}
@@ -144,8 +140,7 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 		// 500 so Resend retries the delivery instead of treating it as
 		// handled or as the requester's fault.
 		log.Printf("inbound email %s: fetching body: %v", ev.Data.EmailID, err)
-		w.Header().Set("Content-Type", "application/json")
-		http.Error(w, `{"error":"fetching email body"}`, http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, "fetching email body")
 		return
 	}
 
@@ -154,7 +149,6 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 	// wrong key) returns 500 unclaimed and Resend's retry can fetch it again
 	// rather than hitting a 204 duplicate forever.
 	if !s.claimInboundEmail(r.Context(), ev.Data.EmailID) {
-		w.Header().Set("Content-Type", "application/json")
 		writeJSON(w, http.StatusNoContent, map[string]any{"duplicate": true, "handled": false})
 		return
 	}
@@ -170,14 +164,12 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 	run, err := s.startScriptRun(r.Context(), sc.ID, "email")
 	if err != nil {
 		log.Printf("inbound email %s: start run: %v", ev.Data.EmailID, err)
-		w.Header().Set("Content-Type", "application/json")
-		http.Error(w, `{"error":"starting run"}`, http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, "starting run")
 		return
 	}
 	opts := s.scriptOptions(sc.UserID, sc.ID, jsrun.DefaultLimits, event)
 	go s.finishScriptRun(context.Background(), run, sc.Code, opts)
 
-	w.Header().Set("Content-Type", "application/json")
 	writeJSON(w, http.StatusOK, map[string]any{"scriptFound": true, "handled": true, "runId": run.ID})
 }
 

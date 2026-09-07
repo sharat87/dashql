@@ -14,7 +14,7 @@ import { format as formatSQL } from "sql-formatter"
 // formatSql pretty-prints a SQL query. sql-formatter throws on input it can't
 // parse; an approval card must never fail to render because the query is
 // unruly, so a formatting error falls back to the raw SQL.
-export function formatSql(sql: string): string {
+function formatSql(sql: string): string {
 	try {
 		return formatSQL(sql, { language: "postgresql" })
 	} catch {

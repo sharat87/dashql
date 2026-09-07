@@ -409,7 +409,7 @@ function formatResult(value: unknown): string {
 // One glyph per status, shared with the Scripts list and the sidebar.
 // A run's trigger as a glyph: what started this run, in the width of an
 // icon, since the row's words are better spent on time and errors.
-export function RunTrigger({ trigger }: { trigger: ScriptRun["trigger"] }) {
+function RunTrigger({ trigger }: { trigger: ScriptRun["trigger"] }) {
 	switch (trigger) {
 		case "email":
 			return <i class="bi bi-envelope text-body-tertiary" title="email" />

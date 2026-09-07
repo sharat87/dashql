@@ -22,21 +22,32 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
+// writeJSONError writes msg as a JSON error body — `{"error": msg}` — with
+// the given status.
+//
+// It exists because http.Error is the wrong tool for a JSON API: it
+// unconditionally does `Header().Set("Content-Type", "text/plain; charset=utf-8")`,
+// which silently overwrites any Content-Type set beforehand. Every error
+// response in this package is a JSON body, so every one of them used to go
+// out mislabelled as text/plain, contradicting the `/api/*` returns JSON
+// contract. Use this for anything under /api/; http.Error is still right for
+// the non-API paths (the static shell), which really are text.
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
 // writeErr maps a DB/query error to an HTTP response. Not-found and
 // validation-shaped errors get their natural status; anything else is treated
 // as an internal error and logged, never echoed to the client verbatim.
 func writeErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errNotFound):
-		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		writeJSONError(w, http.StatusNotFound, "not found")
 	default:
 		log.Printf("query error: %v", err)
-		http.Error(w, `{"error":"internal error"}`, http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, "internal error")
 	}
 }
-
-// handleQueryErr is a thin wrapper over writeErr so call sites read cleanly.
-func handleQueryErr(w http.ResponseWriter, err error) { writeErr(w, err) }
 
 // writeRunErr writes the error from executing a user's query (the SQL that
 // runs against a configured database, not the app's own DB). A Postgres /
@@ -47,7 +58,7 @@ func handleQueryErr(w http.ResponseWriter, err error) { writeErr(w, err) }
 func writeRunErr(w http.ResponseWriter, err error) {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		http.Error(w, jsonError(errors.New(pgErr.Message)), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, errors.New(pgErr.Message).Error())
 		return
 	}
 	writeErr(w, err)
@@ -63,17 +74,17 @@ func writeRunErr(w http.ResponseWriter, err error) {
 func writeInferErr(w http.ResponseWriter, err error) {
 	var te *databaseTitleError
 	if errors.As(err, &te) {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		http.Error(w, jsonError(errors.New(pgErr.Message)), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, errors.New(pgErr.Message).Error())
 		return
 	}
 	var ce *pgconn.ConnectError
 	if errors.As(err, &ce) {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeErr(w, err)

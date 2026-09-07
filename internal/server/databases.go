@@ -154,7 +154,7 @@ func (s *Server) routeDatabases(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		s.createDatabase(w, r)
 	default:
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -168,7 +168,7 @@ func (s *Server) routeDatabaseDetail(w http.ResponseWriter, r *http.Request) {
 	case http.MethodDelete:
 		s.deleteDatabase(w, r)
 	default:
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -226,15 +226,15 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 	var spec databaseSpec
 	if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := validateDatabaseSpec(&spec); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if _, err := s.pingDatabase(r.Context(), &spec); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -249,7 +249,7 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
-			http.Error(w, `{"error":"a database with this title already exists"}`, http.StatusConflict)
+			writeJSONError(w, http.StatusConflict, "a database with this title already exists")
 			return
 		}
 		writeErr(w, err)
@@ -271,7 +271,7 @@ func (s *Server) getDatabase(w http.ResponseWriter, r *http.Request) {
 	}
 	row, err := s.fetchDatabase(r.Context(), currentUser(r).ID, id)
 	if err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"database": row.Database})
@@ -296,23 +296,23 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 	uid := currentUser(r).ID
 	existing, err := s.fetchDatabase(r.Context(), uid, id)
 	if err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	var spec databaseSpec
 	if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := validateDatabaseSpec(&spec); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if spec.Password == "" {
 		spec.Password = existing.Password
 	}
 	if _, err := s.pingDatabase(r.Context(), &spec); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -334,7 +334,7 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
-			http.Error(w, `{"error":"a database with this title already exists"}`, http.StatusConflict)
+			writeJSONError(w, http.StatusConflict, "a database with this title already exists")
 			return
 		}
 		writeErr(w, err)
@@ -373,7 +373,7 @@ func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if refCount > 0 {
-		http.Error(w, `{"error":"this database still has dashboards, apis or scripts using it; move or delete them first"}`, http.StatusConflict)
+		writeJSONError(w, http.StatusConflict, "this database still has dashboards, apis or scripts using it; move or delete them first")
 		return
 	}
 	tag, err := s.db.Exec(r.Context(), `DELETE FROM databases WHERE id = $1 AND user_id = $2`, id, uid)
@@ -382,7 +382,7 @@ func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if tag.RowsAffected() == 0 {
-		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

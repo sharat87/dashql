@@ -28,22 +28,22 @@ type previewRequest struct {
 func (s *Server) handleDashboardPreview(w http.ResponseWriter, r *http.Request) {
 	var req previewRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if req.Code == "" {
-		http.Error(w, `{"error":"write dashboard code to preview"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "write dashboard code to preview")
 		return
 	}
 	uid := currentUser(r).ID
 	res, err := s.evalDashboard(r.Context(), uid, req.Code)
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	widget, err := res.tableWidget(req.Widget)
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	params := joinParamTypes(widget.SQL, req.Params)
@@ -56,7 +56,7 @@ func (s *Server) handleDashboardPreview(w http.ResponseWriter, r *http.Request) 
 		Offset: req.Offset,
 	}
 	if err := run.validate(maxDashboardRows); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if run.Params == nil {
@@ -66,7 +66,7 @@ func (s *Server) handleDashboardPreview(w http.ResponseWriter, r *http.Request) 
 
 	conn, err := s.connectWidgetDatabase(r.Context(), uid, widget)
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	defer conn.Close(r.Context())
@@ -94,17 +94,17 @@ type layoutRequest struct {
 // out and show the param inputs as the author types, before anything runs.
 func (s *Server) handleDashboardLayout(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req layoutRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	res, err := s.evalDashboard(r.Context(), currentUser(r).ID, req.Code)
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

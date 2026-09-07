@@ -93,12 +93,11 @@ func consumeEmailToken(ctx context.Context, q pgxQueryer, token, purpose string)
 // browser with no session. It marks the email verified and does not create a
 // session; the client sends the user on to log in.
 func (s *Server) verifyEmail(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
 	var req struct {
 		Token string `json:"token"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -111,7 +110,7 @@ func (s *Server) verifyEmail(w http.ResponseWriter, r *http.Request) {
 
 	userID, err := consumeEmailToken(r.Context(), tx, req.Token, purposeVerify)
 	if errors.Is(err, errBadToken) {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err != nil {
@@ -128,21 +127,20 @@ func (s *Server) verifyEmail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // resendVerification handles POST /api/auth/resend-verification. It needs a
 // session but is exempt from the unverified gate (see isUnverifiedAllowedPath)
 // — an unverified user is exactly who needs it.
 func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
 	u := currentUser(r)
 	if u == nil {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if u.EmailVerified {
-		http.Error(w, `{"error":"email is already verified"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "email is already verified")
 		return
 	}
 	if !s.resendLimit.allow(strconv.FormatInt(u.ID, 10)) {
@@ -150,10 +148,10 @@ func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.sendVerificationEmail(r, u.ID, u.Email); err != nil {
-		http.Error(w, jsonError(err), http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // forgotPassword handles POST /api/auth/forgot. It is public and answers
@@ -161,12 +159,11 @@ func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request) {
 // to probe which addresses are registered. A failure to actually send the
 // mail is still a 500 — that is our problem, not a leak.
 func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
 	var req struct {
 		Email string `json:"email"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(req.Email))
@@ -184,7 +181,7 @@ func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 		`SELECT id FROM users WHERE email = $1`, email,
 	).Scan(&userID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
 	if err != nil {
@@ -192,10 +189,10 @@ func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.sendResetEmail(r, userID, email); err != nil {
-		http.Error(w, jsonError(err), http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // resetPassword handles POST /api/auth/reset — the link from the reset email
@@ -205,20 +202,19 @@ func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 // outstanding token, then a fresh session is created so the user lands
 // signed in.
 func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
 	var req struct {
 		Token    string `json:"token"`
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	// Validate the password before redeeming the token, so an empty or
 	// over-long password doesn't burn the link.
 	hash, err := hashPassword(req.Password)
 	if err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -231,7 +227,7 @@ func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request) {
 
 	userID, err := consumeEmailToken(r.Context(), tx, req.Token, purposeReset)
 	if errors.Is(err, errBadToken) {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err != nil {
@@ -262,8 +258,8 @@ func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.createSession(w, r, userID); err != nil {
-		http.Error(w, jsonError(err), http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{"user": User{ID: userID, Email: email, EmailVerified: true}})
+	writeJSON(w, http.StatusOK, map[string]any{"user": User{ID: userID, Email: email, EmailVerified: true}})
 }

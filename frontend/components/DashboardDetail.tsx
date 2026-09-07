@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks"
 import type { Dashboard, Param, RunResult, SortSpec, Widget } from "../types"
 import { getDashboard, runDashboard } from "./lib/api"
 import { titleSlug } from "./lib/slug"
+import { localTimeZoneAbbr } from "./lib/time"
 import { Markdown } from "./Markdown"
 
 interface DashboardDetailProps {
@@ -69,7 +70,7 @@ export function DashboardDetail({ id }: DashboardDetailProps) {
 }
 
 // PAGE_SIZE is the rows requested per run — the server's maxDashboardRows.
-export const PAGE_SIZE = 100
+const PAGE_SIZE = 100
 
 // paramsBody builds the run/preview bind-values object from the declared
 // param specs and the form's string values: a bool sends a boolean, a number
@@ -514,7 +515,7 @@ function TableWidgetBody({
 
 	// The viewer's local zone code (e.g. "IST"), shown once on timestamptz
 	// column headers since the cells themselves are in that zone.
-	const tz = tzAbbr()
+	const tz = localTimeZoneAbbr()
 
 	// Per decimal column, the widest fractional precision seen in its cells.
 	// formatNumber pads every value in that column to this many decimals so
@@ -606,11 +607,7 @@ function rowCountText(result: RunResult): string {
 // and reuses the same cell formatting/alignment (`cellDisplay`,
 // `isNumericType`) so a data widget looks identical to a SQL table widget.
 // Exported so the edit page's preview renders the same thing.
-export function DataWidget({
-	widget,
-}: {
-	widget: Extract<Widget, { type: "data" }>
-}) {
+function DataWidget({ widget }: { widget: Extract<Widget, { type: "data" }> }) {
 	const [sort, setSort] = useState<SortSpec | null>(null)
 
 	if (widget.rows.length === 0) {
@@ -723,7 +720,7 @@ export function DataWidget({
 // Pager renders the prev/next toolbar BELOW the table (so it never covers
 // rows). It is hidden entirely on a single page (offset 0 + no more) so
 // simple dashboards look exactly as before.
-export function Pager({
+function Pager({
 	result,
 	running,
 	onPage,
@@ -883,181 +880,4 @@ function dashed(t: Date, opts: { utc: boolean; time: boolean }): string {
 		s += ` ${h}:${mi}:${sec}`
 	}
 	return s
-}
-
-// Timezone abbreviations for the viewer's local zone, shown once next to each
-// timestamptz column header (e.g. `created_at (IST)`). Each IANA id maps to
-// [offsetMinutesEastOfUTC, abbreviation] pairs — the entry whose offset matches
-// the current wall-clock offset wins, so DST is handled (EST/EDT, GMT/BST, …).
-// Unlisted zones fall back to an offset code like `GMT+5:30`.
-const TZ_ABBR: Record<string, [number, string][]> = {
-	// India
-	"Asia/Kolkata": [[330, "IST"]],
-	"Asia/Calcutta": [[330, "IST"]],
-	"Asia/Delhi": [[330, "IST"]],
-	"Asia/Mumbai": [[330, "IST"]],
-	// North America
-	"America/New_York": [
-		[-300, "EST"],
-		[-240, "EDT"],
-	],
-	"America/Detroit": [
-		[-300, "EST"],
-		[-240, "EDT"],
-	],
-	"America/Toronto": [
-		[-300, "EST"],
-		[-240, "EDT"],
-	],
-	"America/Chicago": [
-		[-360, "CST"],
-		[-300, "CDT"],
-	],
-	"America/Denver": [
-		[-420, "MST"],
-		[-360, "MDT"],
-	],
-	"America/Phoenix": [[-420, "MST"]],
-	"America/Los_Angeles": [
-		[-480, "PST"],
-		[-420, "PDT"],
-	],
-	"America/Anchorage": [
-		[-540, "AKST"],
-		[-480, "AKDT"],
-	],
-	"Pacific/Honolulu": [[-600, "HST"]],
-	// Europe
-	"Europe/London": [
-		[0, "GMT"],
-		[60, "BST"],
-	],
-	"Europe/Dublin": [
-		[0, "GMT"],
-		[60, "IST"],
-	],
-	"Europe/Lisbon": [
-		[0, "WET"],
-		[60, "WEST"],
-	],
-	"Europe/Paris": [
-		[60, "CET"],
-		[120, "CEST"],
-	],
-	"Europe/Berlin": [
-		[60, "CET"],
-		[120, "CEST"],
-	],
-	"Europe/Madrid": [
-		[60, "CET"],
-		[120, "CEST"],
-	],
-	"Europe/Rome": [
-		[60, "CET"],
-		[120, "CEST"],
-	],
-	"Europe/Amsterdam": [
-		[60, "CET"],
-		[120, "CEST"],
-	],
-	"Europe/Brussels": [
-		[60, "CET"],
-		[120, "CEST"],
-	],
-	"Europe/Vienna": [
-		[60, "CET"],
-		[120, "CEST"],
-	],
-	"Europe/Prague": [
-		[60, "CET"],
-		[120, "CEST"],
-	],
-	"Europe/Warsaw": [
-		[60, "CET"],
-		[120, "CEST"],
-	],
-	"Europe/Stockholm": [
-		[60, "CET"],
-		[120, "CEST"],
-	],
-	"Europe/Athens": [
-		[120, "EET"],
-		[180, "EEST"],
-	],
-	"Europe/Helsinki": [
-		[120, "EET"],
-		[180, "EEST"],
-	],
-	"Europe/Bucharest": [
-		[120, "EET"],
-		[180, "EEST"],
-	],
-	"Europe/Moscow": [[180, "MSK"]],
-	"Europe/Istanbul": [[180, "TRT"]],
-	// Asia
-	"Asia/Karachi": [[300, "PKT"]],
-	"Asia/Dhaka": [[360, "BST"]],
-	"Asia/Bangkok": [[420, "ICT"]],
-	"Asia/Jakarta": [[420, "WIB"]],
-	"Asia/Ho_Chi_Minh": [[420, "ICT"]],
-	"Asia/Singapore": [[480, "SGT"]],
-	"Asia/Kuala_Lumpur": [[480, "MYT"]],
-	"Asia/Shanghai": [[480, "CST"]],
-	"Asia/Hong_Kong": [[480, "HKT"]],
-	"Asia/Taipei": [[480, "CST"]],
-	"Asia/Manila": [[480, "PHT"]],
-	"Asia/Tokyo": [[540, "JST"]],
-	"Asia/Seoul": [[540, "KST"]],
-	"Asia/Dubai": [[240, "GST"]],
-	"Asia/Jerusalem": [
-		[120, "IST"],
-		[180, "IDT"],
-	],
-	"Asia/Tehran": [
-		[210, "IRST"],
-		[270, "IRDT"],
-	],
-	// Australia / Pacific
-	"Australia/Sydney": [
-		[600, "AEST"],
-		[660, "AEDT"],
-	],
-	"Australia/Melbourne": [
-		[600, "AEST"],
-		[660, "AEDT"],
-	],
-	"Australia/Brisbane": [[600, "AEST"]],
-	"Australia/Adelaide": [
-		[570, "ACST"],
-		[630, "ACDT"],
-	],
-	"Australia/Perth": [[480, "AWST"]],
-	"Pacific/Auckland": [
-		[720, "NZST"],
-		[780, "NZDT"],
-	],
-	// UTC
-	"Etc/UTC": [[0, "UTC"]],
-	UTC: [[0, "UTC"]],
-}
-
-// tzAbbr returns a short code for the viewer's local timezone, e.g. `IST`,
-// used to label timestamp columns. Falls back to an offset code like
-// `GMT+5:30` when the zone isn't in the curated map.
-function tzAbbr(): string {
-	let id = ""
-	try {
-		id = Intl.DateTimeFormat().resolvedOptions().timeZone || ""
-	} catch {
-		/* ignore; no IANA id available */
-	}
-	const east = -new Date().getTimezoneOffset() // minutes east of UTC now
-	if (TZ_ABBR[id]) {
-		for (const [o, abbr] of TZ_ABBR[id]) {
-			if (o === east) return abbr
-		}
-	}
-	const sign = east >= 0 ? "+" : "-"
-	const abs = Math.abs(east)
-	return `GMT${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
 }

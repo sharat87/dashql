@@ -386,7 +386,7 @@ func TestThreadHandlers(t *testing.T) {
 		{Role: "user", Content: &content},
 		{Role: "assistant", ToolCalls: []ChatToolCall{threadCall("c1", toolExecuteSQL, map[string]any{"database": "Main", "sql": "SELECT 1"})}},
 	}
-	if err := s.saveChat(ctx, "thread_id", id, transcript); err != nil {
+	if err := s.saveChat(ctx, id, transcript); err != nil {
 		t.Fatal(err)
 	}
 
@@ -620,7 +620,7 @@ func TestThreadRunningAndRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := "go"
-	if err := s.saveChat(ctx, "thread_id", id, []ChatMessage{
+	if err := s.saveChat(ctx, id, []ChatMessage{
 		{Role: "user", Content: &content},
 		{Role: "assistant", ToolCalls: []ChatToolCall{threadCall("a", "get_script", map[string]any{"id": 1})}},
 	}); err != nil {

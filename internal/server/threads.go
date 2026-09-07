@@ -170,7 +170,7 @@ func (s *Server) routeThreads(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/agent/threads":
 		if r.Method != http.MethodGet {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
 		s.listThreads(w, r)
@@ -190,7 +190,7 @@ func (s *Server) routeThreads(w http.ResponseWriter, r *http.Request) {
 		case r.Method == http.MethodDelete:
 			s.deleteThread(w, r, id)
 		default:
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
 	}
 }
@@ -204,7 +204,7 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
 	if kind := q.Get("focusKind"); kind != "" {
 		id, err := strconv.ParseInt(q.Get("focusId"), 10, 64)
 		if !validFocusKind(kind) || err != nil {
-			http.Error(w, `{"error":"invalid focus"}`, http.StatusBadRequest)
+			writeJSONError(w, http.StatusBadRequest, "invalid focus")
 			return
 		}
 		where += ` AND focus_kind = $2 AND focus_id = $3`
@@ -241,10 +241,10 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request, id int64) {
 	uid := currentUser(r).ID
 	th, err := s.fetchThread(r.Context(), uid, id)
 	if err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
-	messages, err := s.loadChat(r.Context(), "thread_id", id)
+	messages, err := s.loadChat(r.Context(), id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -268,7 +268,7 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request, id int64) {
 // only says whether there was anything to stop.
 func (s *Server) stopThread(w http.ResponseWriter, r *http.Request, id int64) {
 	if _, err := s.fetchThread(r.Context(), currentUser(r).ID, id); err != nil {
-		handleQueryErr(w, err)
+		writeErr(w, err)
 		return
 	}
 	rt := runningTurnFor(id)
@@ -314,14 +314,14 @@ func (s *Server) RepairThreads(ctx context.Context) error {
 		return err
 	}
 	for _, st := range found {
-		transcript, err := s.loadChat(ctx, "thread_id", st.id)
+		transcript, err := s.loadChat(ctx, st.id)
 		if err != nil {
 			return err
 		}
 		t := &threadTarget{s: s, userID: st.userID}
 		repaired := closeOutInterrupted(t, transcript, "interrupted: the server restarted before this finished")
 		if len(repaired) != len(transcript) {
-			if err := s.saveChat(ctx, "thread_id", st.id, repaired); err != nil {
+			if err := s.saveChat(ctx, st.id, repaired); err != nil {
 				return err
 			}
 		}
@@ -341,7 +341,7 @@ func (s *Server) deleteThread(w http.ResponseWriter, r *http.Request, id int64) 
 		return
 	}
 	if tag.RowsAffected() == 0 {
-		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -364,26 +364,26 @@ func (s *Server) deleteThread(w http.ResponseWriter, r *http.Request, id int64) 
 // leaves half a turn unsaved; the transcript is checkpointed as it grows.
 func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req threadChatRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	req.Message = strings.TrimSpace(req.Message)
 	if req.Message == "" && len(req.Approvals) == 0 {
-		http.Error(w, `{"error":"message or approvals required"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "message or approvals required")
 		return
 	}
 	if req.Message != "" && len(req.Approvals) > 0 {
-		http.Error(w, `{"error":"send a message or approvals, not both"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "send a message or approvals, not both")
 		return
 	}
 	apiKey := os.Getenv("DEEPINFRA_API_KEY")
 	if apiKey == "" {
-		http.Error(w, `{"error":"DEEPINFRA_API_KEY is not set"}`, http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, "DEEPINFRA_API_KEY is not set")
 		return
 	}
 	uid := currentUser(r).ID
@@ -393,20 +393,20 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 	if req.ThreadID > 0 {
 		t, err := s.fetchThread(ctx, uid, req.ThreadID)
 		if err != nil {
-			handleQueryErr(w, err)
+			writeErr(w, err)
 			return
 		}
 		th = t
 	} else {
 		if req.Message == "" {
-			http.Error(w, `{"error":"a new thread starts with a message"}`, http.StatusBadRequest)
+			writeJSONError(w, http.StatusBadRequest, "a new thread starts with a message")
 			return
 		}
 		var kind *string
 		var focusID *int64
 		if req.Focus != nil {
 			if !validFocusKind(req.Focus.Kind) || req.Focus.ID < 0 {
-				http.Error(w, `{"error":"invalid focus"}`, http.StatusBadRequest)
+				writeJSONError(w, http.StatusBadRequest, "invalid focus")
 				return
 			}
 			kind, focusID = &req.Focus.Kind, &req.Focus.ID
@@ -424,19 +424,19 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 	// The turn runs detached from the request's context (threadTurnTimeout)
 	// so a closed tab never leaves half a turn unsaved; a stop cancels it.
 	if th.Running {
-		http.Error(w, `{"error":"the previous message is still being handled; stop it or wait for it to finish"}`, http.StatusConflict)
+		writeJSONError(w, http.StatusConflict, "the previous message is still being handled; stop it or wait for it to finish")
 		return
 	}
 	turnCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), threadTurnTimeout)
 	defer cancel()
 	rt, ok := startTurn(th.ID, cancel)
 	if !ok {
-		http.Error(w, `{"error":"the previous message is still being handled; stop it or wait for it to finish"}`, http.StatusConflict)
+		writeJSONError(w, http.StatusConflict, "the previous message is still being handled; stop it or wait for it to finish")
 		return
 	}
 	defer endTurn(th.ID)
 
-	transcript, err := s.loadChat(ctx, "thread_id", th.ID)
+	transcript, err := s.loadChat(ctx, th.ID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -447,7 +447,7 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Message != "" {
 		if pendingFor(target, transcript) != nil {
-			http.Error(w, `{"error":"approve or deny the pending calls first"}`, http.StatusBadRequest)
+			writeJSONError(w, http.StatusBadRequest, "approve or deny the pending calls first")
 			return
 		}
 		msg := req.Message
@@ -455,7 +455,7 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 	}
 	// The message is on record before anything runs, and the thread is
 	// marked running for every other client.
-	if err := s.saveChat(ctx, "thread_id", th.ID, transcript); err != nil {
+	if err := s.saveChat(ctx, th.ID, transcript); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -507,7 +507,7 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 		rt.setProgress(kind, text)
 		emit(map[string]any{"type": kind, "text": text})
 	}, func(transcript []ChatMessage) error {
-		return s.saveChat(saveCtx, "thread_id", th.ID, transcript)
+		return s.saveChat(saveCtx, th.ID, transcript)
 	})
 	// A turn that didn't run to completion — a stop, the deadline, an
 	// upstream or checkpoint failure — may have left the assistant's calls
@@ -522,7 +522,7 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 
 	// Save whatever the turn produced — every tool that ran is in it — and
 	// clear the running mark (which bumps the thread's updated_at).
-	if err := s.saveChat(saveCtx, "thread_id", th.ID, res.Transcript); err != nil {
+	if err := s.saveChat(saveCtx, th.ID, res.Transcript); err != nil {
 		log.Printf("thread %d: saving transcript: %v", th.ID, err)
 		emit(map[string]any{"type": "error", "error": "failed to save the conversation: " + err.Error(), "messages": res.Transcript})
 		return

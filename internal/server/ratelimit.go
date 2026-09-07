@@ -74,6 +74,5 @@ func clientIP(r *http.Request) string {
 
 // writeRateLimited answers a request that exceeded its limiter.
 func writeRateLimited(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "application/json")
-	http.Error(w, `{"error":"too many attempts; please wait a while and try again"}`, http.StatusTooManyRequests)
+	writeJSONError(w, http.StatusTooManyRequests, "too many attempts; please wait a while and try again")
 }

@@ -67,8 +67,6 @@
 	--btn-border-color: transparent
 	--btn-close-opacity: .5
 	--nav-link-color: light-dark(#212529, #dee2e6)
-	--list-group-bg: light-dark(#fff, #212529)
-	--list-group-action-color: light-dark(#495057, #dee2e6)
 
 /* Base / reset */
 
@@ -807,7 +805,7 @@ a, button, .btn, [role="button"], label, summary
 	-webkit-overflow-scrolling: touch
 
 /* ===========================================================================
-	Nav / tabs / list-group (sidebar + form tabs)
+	Nav / tabs (sidebar + form tabs)
 	=========================================================================== */
 .nav
 	display: flex
@@ -886,27 +884,6 @@ a, button, .btn, [role="button"], label, summary
 			color: var(--primary)
 			background-color: var(--body-bg)
 			border-color: var(--border-color) var(--border-color) var(--body-bg)
-
-.list-group
-	display: flex
-	flex-direction: column
-	padding-left: 0
-	margin-bottom: 0
-	border-radius: var(--border-radius)
-
-.list-group-flush
-	border-radius: 0
-	.list-group-item
-		border-width: 0 0 var(--border-width)
-
-.list-group-item
-	position: relative
-	display: block
-	padding: .5rem 1rem
-	color: var(--body-color)
-	background-color: var(--list-group-bg)
-	border: var(--border-width) solid var(--border-color)
-	text-decoration: none
 
 /* ===========================================================================
 	Modal (hand-rolled; the DOM is produced by components/Modal.tsx)

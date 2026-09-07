@@ -366,22 +366,22 @@ func dumpSchema(ctx context.Context, conn *pgx.Conn) ([]schemaTable, error) {
 func (s *Server) handleSchema(w http.ResponseWriter, r *http.Request) {
 	var req schemaRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, jsonError(err), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if req.DatabaseID <= 0 && req.Database == "" && req.User == "" {
-		http.Error(w, `{"error":"choose a database or fill in the connection fields"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "choose a database or fill in the connection fields")
 		return
 	}
 
 	spec, err := s.resolveSchemaSpec(r.Context(), currentUser(r).ID, &req)
 	if err != nil {
 		if err == errInvalidSchemaSpec {
-			http.Error(w, `{"error":"a database name is required"}`, http.StatusBadRequest)
+			writeJSONError(w, http.StatusBadRequest, "a database name is required")
 			return
 		}
 		if err == errNotFound {
-			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+			writeJSONError(w, http.StatusNotFound, "not found")
 			return
 		}
 		writeErr(w, err)
@@ -391,7 +391,7 @@ func (s *Server) handleSchema(w http.ResponseWriter, r *http.Request) {
 	dsn := spec.dsn()
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
-		http.Error(w, jsonError(fmt.Errorf("invalid connection string")), http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, fmt.Errorf("invalid connection string").Error())
 		return
 	}
 	cfg.ConnectTimeout = 5 * time.Second
