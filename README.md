@@ -1,104 +1,182 @@
 # DashQL
 
-A superlightweight webapp that turns configured SQL queries into things you
-can use every day:
+A superlightweight webapp that turns the Postgres databases you already run
+into things you can use every day — dashboards to read, endpoints to write
+through, and scheduled jobs to keep them moving. No new service per app, no
+SDK, no queue.
 
-- **Configure Postgres databases** you manage, and run queries against any of
-  them — not just one hard-wired connection.
-- **SELECT queries become browsable dashboards** — declare a query and its
-  parameters, and DashQL runs it against the chosen database and renders the
-  result as an inspectable, paged table you can read from your phone.
-- **INSERT / UPDATE queries become tiny APIs.** Give a query an API key and it
-  becomes a POST endpoint your other apps can call to write rows.
+You configure your databases once. After that everything is authored inside
+the product, in SQL and JavaScript, with an assistant that can write it for
+you.
 
-DashQL turns configured databases into full, custom CRUD surfaces you build
-from within the product: browse and filter rows through `select` queries,
-drive writes through `write`-query API endpoints, and script the logic in
-between — no new service per app, no SDK, no queue.
+## The four things you build
 
-## One idea, two kinds of query
+### Databases
 
-A *query* is a SQL template plus a schema of named parameters that runs
-against one of your configured databases. The same parameter mechanism powers
-both faces of the app:
+The Postgres connections everything else runs against — host, port, database,
+user, password. DashQL verifies the connection before saving, so a typo fails
+at setup rather than on first use.
 
-- A `select` query is a **dashboard**. It binds its declared parameters, runs
-  the `SELECT` against its database, and renders the rows as a table (paged
-  when there are many). Responses are also filterable by re-running with
-  different parameter values.
-- A `write` query is an **API**. It binds its declared parameters, runs the
-  `INSERT`/`UPDATE` against its database, and is callable over HTTP by anyone
-  holding the API key.
+Nothing else in the app stores a connection: dashboards and scripts name a
+database by **title**, with a template tag — ``db`Analytics` `` — and never
+touch credentials. Renaming a database rewrites the tag everywhere it is
+used, and a database still referenced by something can't be deleted.
 
-Parameters use `$name` placeholders in the template, declared as JSON:
+### Dashboards — JavaScript that describes widgets
 
-```json
-[{"name":"level","type":"text","required":false,"default":"error"}]
+A dashboard is a `function main()` (async allowed) returning one widget or an
+array of them, rendered top to bottom:
+
+```js
+function main() {
+  return [
+    markdown("## Errors\nLast 24h, newest first."),
+    sqlToTable(db`Analytics`, `
+      SELECT created_at, level, message FROM errors
+      WHERE ($level::text IS NULL OR level = $level)
+      ORDER BY created_at DESC
+    `),
+  ]
+}
 ```
 
-Types: `text`, `number`, `bool`, `date`. Parameters are bound through pgx
-placeholders — never concatenated — so a template cannot inject SQL even
-though it is admin-authored. Missing required parameters fail loudly with a
-400. An optional parameter a request omits (and that has no default) binds as
-SQL `NULL`, so the natural way to write an optional filter is:
+Three widget kinds:
 
-```sql
-SELECT * FROM errors
-WHERE ($level::text IS NULL OR level = $level)
-ORDER BY created_at DESC
+- ``sqlToTable(db`Title`, sql)`` — a table the server runs for you:
+  read-only, server-side sorting and paging, `$name` bind params.
+- `rowsToTable(rows)` — rows your code computed itself (an HTTP API, some
+  post-processing in JS). An array of plain objects, capped at 1000.
+- `markdown(text)` — headings and notes, rendered client-side.
+
+**Parameters are derived, never declared.** Every `$name` in every table's SQL
+becomes one input on a form shared by the whole dashboard. There is no
+parameter schema to write and nothing to keep in sync — the SQL is the sole
+source. An omitted optional parameter binds as SQL `NULL`, which is why the
+`($level::text IS NULL OR ...)` idiom above is the natural way to write an
+optional filter: clearing the input widens the query instead of breaking it.
+
+Params are bound through pgx placeholders, never concatenated.
+
+Saving verifies the dashboard: the code must evaluate, every ``db`Title` ``
+must resolve to one of your databases, and every table's SQL must parse
+against its database. The code is re-evaluated on every view, so keep it
+fast — a 30s cap is enforced.
+
+### Scripts — scheduled JavaScript
+
+A script is `function main(event)` run on a schedule, on demand, or when an
+email arrives. It runs in a goja sandbox with no host access of its own: the
+only globals are `console`, `fetch`, `sleep`, `btoa`/`atob`, `db`, and
+`$storage`. No filesystem, ever. Every run is bounded — wall-clock timeout,
+response size, log size.
+
+```js
+async function main(event) {
+  const since = (await $storage.get("cursor")) ?? "1970-01-01"
+  const rows = await db`Analytics`.query(
+    `SELECT id, email FROM signups WHERE created_at > $1`, since)
+  for (const r of rows) await fetch("https://crm.example/hook", {
+    method: "POST", body: JSON.stringify(r) })
+  await $storage.set({ cursor: new Date().toISOString() })
+  return `synced ${rows.length}`
+}
 ```
 
-Clearing the filter in the dashboard (or an API client omitting the field)
-binds `$level` to `NULL`, which the `IS NULL` branch handles — no broken SQL,
-no hidden fallbacks.
+- ``db`Title` `` here is **read-write**: `.query` returns rows as plain
+  objects, `.exec` a row count. Both are bounded (30s per statement, 10000
+  rows per query). The title must be a literal — the server scans the source
+  for the tag to track which databases a script uses.
+- `$storage` is the script's own key/value store, a piece of JSON state
+  carried across runs so a script never has to pollute one of your real
+  databases with its own bookkeeping. `$storage.set({k: v})` writes,
+  `$storage.get("k")` reads, and `$storage.set({k: null})` clears — a key
+  that was never set also reads back as `null`.
+- **Schedules are 5-field cron, always UTC.** You don't write cron; the agent
+  does, converting "every weekday at 7pm my time" using your browser's
+  timezone. The UI shows the next three fire times in local time.
+- **Email triggers**: a script can mint a unique address,
+  `{token}@in.sharats.me`, and a message sent there runs it with an `event` of
+  `{type: "email", from, to, subject, text, html, attachments}` (attachment
+  metadata only). Delivery is deduped, so a webhook retry can't double-fire.
+  Regenerating the address orphans the old one.
+- The last 20 runs per script are kept, with their logs and result.
 
-## The two sides of the app
+### APIs — write endpoints
 
-### Admin (browser, session auth)
-
-The admin signs in with email + password (an in-house session cookie) and
-manages everything from a single-page app with a persistent sidebar (a drawer
-on phones). The sidebar groups three things — **Databases**, **APIs**, and the
-**dashboards** listed inline, each clickable to view:
-
-- **Databases**: configure the Postgres connections your queries run against
-  (host, port, database, user, password). DashQL verifies the connection
-  before saving, so a typo fails at setup, not on first query.
-- **Create / edit / delete** dashboards and APIs: name, title, the SQL
-  template, the parameter schema, and which database it runs against.
-- **Run a dashboard** live: enter parameter values, hit run, browse the
-  resulting table.
-- **Wire up an API**: copy the POST endpoint and the API key (shown once at
-  creation, or by regenerating — only its hash is stored, so it can't be
-  recovered later).
-
-### Public API (API-key auth)
-
-Write queries are callable by any of your apps without a browser session:
+An API is a single `INSERT`/`UPDATE`/`DELETE` exposed at `POST /api/q/{name}`,
+guarded by a Bearer key, callable by any of your apps without a browser
+session:
 
 ```sh
 curl -X POST https://your-host/api/q/errors \
   -H "Authorization: Bearer <api_key>" \
   -H "Content-Type: application/json" \
-  -d '{"level":"error","url":"https://app.example/x","message":"boom"}'
+  -d '{"level":"error","message":"boom"}'
 ```
 
-The key is a long random token; DashQL stores only its SHA-256 hash. Each
-`write` query has its own key, so you can revoke one app's access without
-touching the others (regenerate the key). The key is checked before the
-name: without a valid key every name answers 401, so the set of endpoints
-can't be enumerated; a valid key whose api has a different name gets 404.
-Dashboards are never exposed as write APIs.
+The JSON body supplies the `$name` params. Each API has its own key, so you
+can revoke one app's access without touching the others.
+
+The key is **checked before the name**: without a valid key every name answers
+401, so your endpoints can't be enumerated; a valid key naming a different API
+gets a 404. Dashboards are never exposed this way.
+
+The key is stored as issued rather than hashed, so an endpoint's page can show
+it at any time (migration 024). The trade is deliberate and worth stating: a
+reader of the `apis` table holds working keys. Sessions and email tokens
+remain hashed — this is the one secret in the schema stored as itself.
+
+## The agent
+
+One assistant for the whole workspace, on its own page and in a pane on every
+edit page. It knows your catalog — every database with a compact schema index,
+and every dashboard, script and API with its id — so it answers questions
+about what you have without a single tool call, and it can fetch full table
+DDL on demand.
+
+It creates and edits dashboards, scripts and APIs through the *same*
+verify-then-persist path the forms use, so it cannot save something the UI
+would have rejected. Three things need your explicit approval before they
+run: `execute_sql` (any SQL, DDL included), running a script, and deleting
+anything. It never creates or edits a database connection — credentials stay
+on the Databases page — though with your approval it can remove one nothing
+uses any more.
+
+A turn runs detached from the request, so closing the tab doesn't lose it; the
+transcript is checkpointed after every round, and a restart mid-turn is closed
+out cleanly at boot.
+
+## Auth
+
+Email + password, bcrypt, an in-house session cookie renewed per request. The
+`sessions` row stores only the cookie token's sha256 — the plaintext exists
+nowhere but the browser.
+
+Signup is allowlisted to a single address, enforced in
+`internal/server/allowlist.go` — the one obvious place to relax it, a one-line
+change. New accounts are gated until they verify their email; forgot-password
+mails a one-shot link that also verifies the address and drops every other
+session.
+
+Hardening that applies to every request lives in one file,
+`internal/server/hardening.go`: CSP, `frame-ancestors 'none'`, `nosniff`,
+`Referrer-Policy`, HSTS on https, a 4 MiB body cap on `/api/*`, and a
+same-origin check on every state-changing API call.
 
 ## Tech stack
 
-- **Backend:** Go (current stable), standard `net/http`, `pgx/v5` for
-  Postgres. No framework, no ORM, no DI container, no codegen.
-- **Database:** Postgres. Schema + seed changes go through numbered, embedded
-  SQL migrations (`migrations/*.sql`) run automatically at startup, tracked
-  in `migration_log`. The DB owns `updated_at` via a trigger.
-- **Frontend:** Preact + TypeScript/TSX, Bootstrap 5 via SCSS, esbuild,
-  hand-rolled routing.
+- **Backend:** Go (current stable), standard `net/http`, `pgx/v5`. No
+  framework, no ORM, no DI container, no codegen.
+- **Database:** Postgres. Schema changes go through numbered, embedded SQL
+  migrations (`migrations/*.sql`) run automatically at startup and tracked in
+  `migration_log`. The DB owns `updated_at` via a trigger.
+- **Scripts/dashboards:** `dop251/goja` for the JS sandbox, `robfig/cron` for
+  schedules.
+- **Frontend:** Preact + TypeScript/TSX, esbuild, hand-rolled routing. Styling
+  is a hand-rolled `frontend/styles.sass` using Bootstrap-flavoured utility
+  class names — **Bootstrap itself is not a dependency**; a utility exists
+  only if `styles.sass` defines it.
+- **Email:** Resend's HTTP API, outbound and inbound. No SDK.
 
 ## Run locally
 
@@ -106,10 +184,32 @@ Requires Postgres at `localhost:5432` with a `dashql` database.
 
 ```sh
 make dev            # sources .env, runs migrations, starts server on :7050
+make test           # go vet + go test, needs DB_URL
 ```
 
-Edit `frontend/` then `node build.mjs` to rebuild the bundle (no watch loop;
-see AGENTS.md). `.env` holds `DB_URL`; `PORT` overrides the listen port.
+Edit `frontend/`, then `node build.mjs` to rebuild the bundle — `make dev`
+builds it once and does not watch.
+
+### Environment
+
+All seven are required at boot; the server refuses to start without them, and
+there are no defaults or fallbacks.
+
+| Variable | What it is |
+| --- | --- |
+| `DB_URL` | Postgres connection string for DashQL's own database. |
+| `BASE_URL` | The public origin. Emailed links are built from this, never from the request's `Host` header. Must be an absolute http(s) origin; https here also turns on HSTS and `Secure` cookies. |
+| `DEEPINFRA_API_KEY` | The agent's LLM provider key. |
+| `AGENT_MODEL` | Which model the agent talks to. No default — a silent fallback would mean a deploy running something nobody picked. |
+| `RESEND_API_KEY` | Sending verification and reset mail, and fetching inbound attachments. |
+| `RESEND_FROM` | Sender address; parsed at boot, so a malformed one fails here rather than on first signup. |
+| `RESEND_WEBHOOK_SECRET` | Svix secret for the inbound-email webhook — distinct from the sending key. It is the webhook's *only* authorization. |
+
+`PORT` overrides the listen port (default `7050`). API keys are
+presence-checked only, since validating them means calling the provider.
+
+There is no dotenv library — the shell sources `.env` before startup. Adding a
+new environment variable needs explicit approval.
 
 ## Docker
 
@@ -120,11 +220,12 @@ Go server with the embedded `frontend/dist` assets.
 docker build -t dashql .
 docker run --rm -p 7050:7050 \
   -e DB_URL=postgres://... \
+  -e BASE_URL=http://localhost:7050 \
   -e DEEPINFRA_API_KEY=... \
-  -e AGENT_MODEL=deepseek-ai/DeepSeek-V4-Flash-0731 \
+  -e AGENT_MODEL=... \
   -e RESEND_API_KEY=... \
   -e RESEND_FROM='DashQL <noreply@example.com>' \
-  -e BASE_URL=http://localhost:7050 \
+  -e RESEND_WEBHOOK_SECRET=... \
   dashql
 ```
 
@@ -136,18 +237,26 @@ injects a different port.
 ```
 cmd/server/          entrypoint (env checks, DB connect, migrations, listen)
 internal/db/         pgx pool connect
-internal/server/     handlers, auth, databases (CRUD), queries (CRUD, run, public API)
+internal/jsrun/      the goja sandbox: globals, limits, $storage, events
+internal/server/     handlers, auth, hardening, the agent, the scheduler,
+                     inbound email, and CRUD for each entity
 migrations/          numbered embedded SQL migrations + runner
 frontend/            Preact app, compiled to frontend/dist
 scripts/serve.sh     the local launcher
 ```
 
-## Signup
+## Keeping this file honest
 
-Only `shrikantsharat.k@gmail.com` may sign up, enforced in
-`internal/server/allowlist.go` — the single obvious place to relax it. No
-forgot-password, no email verification (deliberate, later).
+This README and `AGENTS.md` are part of the change, not a chore after it. When
+a change alters what the product *is* — an entity, a trigger, a sandbox
+global, an environment variable, an auth rule, a stored secret — update the
+docs **in the same commit**. `AGENTS.md` has the full rule and the specific
+claims that need checking.
+
+A stale doc is worse than a missing one: it is confidently wrong, and both
+people and the agent read these files to decide what to do.
 
 ## Philosophy
 
-See `AGENTS.md`. Single, obvious, light. Fail fast, no hidden fallbacks.
+See `AGENTS.md`. Single, obvious, light. Fail fast, no hidden fallbacks. If it
+isn't providing value today, it shouldn't exist.

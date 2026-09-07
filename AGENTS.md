@@ -3,6 +3,48 @@
 Operating principles for working in this repo. Read this every session. The
 owner has built software this way for 20+ years; follow it, don't fight it.
 
+## Keeping the docs true
+
+`AGENTS.md` and `README.md` are the two documents this repo relies on:
+`AGENTS.md` is what you are told to read every session, and `README.md` is
+how a person learns what the product is. Both are load-bearing, so **a change
+that makes either one wrong is not finished until that file is fixed in the
+same commit.** Never leave it for later — later means a confidently wrong doc,
+which is worse than a missing one, and worse still here because the agent
+reads these files to decide what to do.
+
+Update the docs when a change touches any of:
+
+- **An entity or its authoring model** — what a dashboard, script, API or
+  database *is*, what its code returns, how it is verified on save.
+- **The sandbox surface** — a global added to or removed from `internal/jsrun`
+  (the "exactly these globals, nothing else" claim is a promise, and a stale
+  list silently breaks it), or a change to the limits.
+- **A trigger** — a new way something runs (schedule, manual, email, webhook).
+- **An environment variable** — the count and the list in *Environment*, the
+  README's env table, and the Dockerfile run example all have to agree.
+- **Auth, hardening, or a stored secret** — especially anything that changes
+  whether a secret is hashed or stored as itself, which is the kind of trade
+  that must stay written down where it can be argued with.
+- **The API contract** — a new endpoint, a changed shape, a changed status.
+- **A retired feature.** This is the one that rots hardest: deleting the code
+  is only half of it. Grep both files for the feature's name, its tables, and
+  its columns, and remove what no longer exists.
+
+Two habits that keep this cheap:
+
+- When a migration reverses an earlier decision (024 un-hashed the API keys,
+  025 made dashboards JavaScript, 027 dropped `dashboards.database_id`, 032
+  retired the per-entity agents), the docs describing the old decision are
+  now wrong *by construction*. Fix them as part of writing the migration.
+- Prefer claims that stay true — point at the file that owns a rule rather
+  than restating it — but keep the specific numbers (7 env vars, 20 runs,
+  1000 rows, 30s) precise. A number is checkable, which is exactly why it
+  must be right.
+
+Doc-only drift is worth a commit of its own; don't bundle it into unrelated
+work.
+
 ## Build & run
 
 - Backend: Go standard `net/http` + `pgx/v5`. No framework, no ORM.
@@ -43,9 +85,10 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   headers (CSP locked to self + Google Fonts, `frame-ancestors 'none'`,
   `nosniff`, `Referrer-Policy`, HSTS when `BASE_URL` is https), a 4 MiB
   request-body cap on `/api/*`, and a same-origin check (`Origin` /
-  `Sec-Fetch-Site`) on every state-changing `/api/*` call except the
-  key-authed `/api/q/*`. Adding an external asset host means editing the
-  CSP there.
+  `Sec-Fetch-Site`) on every state-changing `/api/*` call except the two
+  that are never cookie-authorized: the key-authed `/api/q/*` and the
+  Svix-signed `/api/inbound/*`. Adding an external asset host means editing
+  the CSP there.
 - Rate limits (`internal/server/ratelimit.go`, in-memory fixed windows):
   login 20/min per IP, forgot 30/hour per IP and 5/hour per email,
   resend-verification 5/hour per user. IP means `RemoteAddr` — behind a
@@ -76,8 +119,15 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 
 ## API contract
 
-- `/api/*` returns JSON. Auth'd endpoints return `401` when signed out; the
-  client bounces to `/login`.
+- `/api/*` returns JSON — **including every error**. Write responses with
+  `writeJSON` / `writeJSONError` (helpers.go), never `http.Error` or
+  `http.NotFound`: those force `Content-Type: text/plain` and silently
+  overwrite one set beforehand, so the body looks like JSON while the header
+  says otherwise. `http.Error` is correct only on the non-API static-shell
+  paths, which really are text. `TestAPIErrorsAreJSON` (hardening_test.go)
+  and `TestUnknownAPIPathIsJSON404` (session_test.go) pin this.
+- Auth'd endpoints return `401` when signed out; the client bounces to
+  `/login`.
 - `POST /api/q/{name}` (public write API) authenticates by Bearer key
   first — the api row is looked up by the key, then the name is
   compared — so a missing/wrong key is `401` for every name (no
@@ -96,6 +146,9 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   - `POST /api/auth/forgot` `{email}` (public; always `{ok:true}`)
   - `POST /api/auth/reset` `{token, password}` → `{user}` (public; logs in)
   - `GET /api/health`
+  - `POST /api/inbound/email` — Resend's inbound webhook. Public: no session,
+    exempt from the same-origin check, authorized ONLY by its Svix
+    signature. Runs the script whose `email_token` matches the recipient.
   - Scripts: `GET|POST /api/scripts`, `GET|PUT|DELETE /api/scripts/{id}`,
     `POST /api/scripts/{id}/run` (background; poll `GET /api/scripts/{id}/runs`),
     `POST /api/scripts/test` `{code}` (synchronous, unsaved code).
@@ -177,8 +230,11 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 
 - `internal/jsrun` runs user JS in goja. goja has no host access of its own;
   the sandbox is exactly the globals installed there (`console`, `fetch`,
-  `sleep`, `btoa`/`atob`, `db`) — nothing else, and no filesystem ever. Every
-  run is bounded (wall-clock timeout, response size, log size).
+  `sleep`, `btoa`/`atob`, `db`, `$storage`) — nothing else, and no filesystem
+  ever. Every run is bounded (wall-clock timeout, response size, log size).
+  A script is `main(event)`; what it returns is captured on the run
+  (`script_runs.result`, migration 029) and shown beside the log, so a script
+  can surface a count or a summary without printing it.
 - A script reaches the owner's configured databases with the template tag
   ``db`Title` `` — read-write, by title only, never credentials; `query` gives
   rows as plain objects, `exec` a row count, and both are bounded (30s per
@@ -194,6 +250,29 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   browser's zone sent each turn as `clientTimezone`. Reads return
   `nextRuns` (next 3 fire times), which the UI shows in local time.
 - Only the last 20 runs per script are kept.
+- `$storage` (migration 030, `internal/server/script_storage.go`) is a
+  script's own key/value store — JSON state carried across runs, so a script
+  never has to put its bookkeeping in one of the owner's real databases.
+  `$storage.set({k: v})` writes, `$storage.get("k")` reads,
+  `$storage.set({k: null})` clears. Keys are scoped per script
+  (`PRIMARY KEY (script_id, name)`). JSON null is the single "absent" state:
+  a never-set key and a null-valued key both read back as `null`, and there
+  is no way to store a NULL distinct from "never set" — by design.
+- A script can be triggered by **inbound email** (migration 028,
+  `internal/server/inbound_email.go`). `scripts.email_token` is a unique
+  random local-part; the address is `{token}@in.sharats.me`, with the domain
+  compiled into the binary (`inboundEmailDomain`) and never stored.
+  Resend POSTs to `/api/inbound/email`, which is unauthenticated by design —
+  its ONLY authorization is the Svix signature checked in the handler against
+  `RESEND_WEBHOOK_SECRET`, so it is exempted from the session gate and the
+  same-origin check like `/api/q/*`. Resend delivers at-least-once, so the
+  `inbound_emails` table dedupes on `email_id`: the row is inserted before
+  the script runs and its UNIQUE violation IS the dedupe (nothing in memory
+  to lose on restart, correct across instances). `main(event)` receives
+  `{type:"email", from, to, subject, text, html, attachments}` — attachments
+  are metadata only (`filename`, `contentType`). `script_runs.trigger` is
+  `schedule` | `manual` | `email`. Regenerating mints a new token and orphans
+  the old, like `apis.api_key`.
 - The agent sees a database's schema one way
   (`internal/server/schema_context.go`): a compact index in its ephemeral
   context each turn — one line per table with column names and `col→table`
@@ -220,7 +299,10 @@ owner has built software this way for 20+ years; follow it, don't fight it.
   and the consent-gated `execute_sql` (any SQL, DDL included, one
   transaction per call, 60s), `run_script` and `delete_*`. Every tool
   persists its own effect; the loop persists nothing. Database connections
-  are not created or edited by it (credentials stay on the Databases page).
+  are never created or edited by it (credentials stay on the Databases
+  page), but `delete_database` exists and is consent-gated like the other
+  `delete_*` — it refuses while any dashboard, script or API still uses the
+  connection.
 - Its ephemeral context is the workspace catalog: the time (UTC and the
   browser's zone, sent as `clientTimezone`), every database with its
   schema index, then one line per dashboard, script and API with its id —
@@ -240,16 +322,19 @@ owner has built software this way for 20+ years; follow it, don't fight it.
 ## Environment
 
 - Minimal env vars. `.env` holds `DB_URL`, `DEEPINFRA_API_KEY` + `AGENT_MODEL`
-  (agent chat: the key and the model id every agent uses),
-  `RESEND_API_KEY` + `RESEND_FROM` (verification and reset mail), and
-  `BASE_URL` (the public origin, used for emailed links). All six are
+  (agent chat: the key and the model id every agent uses), `RESEND_API_KEY`
+  + `RESEND_FROM` (verification and reset mail), `RESEND_WEBHOOK_SECRET`
+  (the Svix secret for the inbound-email webhook — a different secret from
+  the sending key, and that endpoint's only authorization), and `BASE_URL`
+  (the public origin, used for emailed links). All seven are
   required at boot — the server refuses to start without them, and also
   refuses a `BASE_URL` that isn't an absolute http(s) origin or a
   `RESEND_FROM` that isn't a parseable address. The API keys are
   presence-checked only (validating them means calling the provider), as is
   `AGENT_MODEL` — there is no default model and no fallback. `PORT`
   overrides the listen port (default `7050`). Every new env var needs
-  explicit approval.
+  explicit approval, and must be added to this list, the README's env table,
+  and the Dockerfile run example in the same commit.
 - No dotenv library — shell sources `.env` before startup.
 
 ## UI / engineering principles (the part that matters)

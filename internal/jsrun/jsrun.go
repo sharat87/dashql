@@ -177,8 +177,9 @@ func (e *Event) ToValue() map[string]any {
 // Result is the outcome of one run. Err is nil on success; otherwise it is
 // the thrown JS error, a timeout, or a failure to compile. Value is what a
 // top-level `return` in the code returned (an awaited value settles first),
-// exported to plain Go values — nil when the code returns nothing. Scripts
-// return nothing; the dashboard runtime returns its widgets this way.
+// exported to plain Go values — nil when the code returns nothing. A script's
+// return value is stored on its run and shown beside the log (migration 029);
+// the dashboard runtime returns its widgets this way.
 type Result struct {
 	Log      string
 	Err      error
