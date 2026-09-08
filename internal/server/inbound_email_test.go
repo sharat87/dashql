@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -287,5 +288,202 @@ func TestInboundEmailHandlerRecordsReceipt(t *testing.T) {
 	var n int
 	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM inbound_emails WHERE email_id = $1`, emailID).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("receipt rows after duplicate: %d (%v)", n, err)
+	}
+}
+
+// inboundEmailTestWebhookSecret is the Svix test secret shared by every
+// signed-webhook test in this file (see TestVerifySvixSignature for the
+// scheme it exercises: whsec_ prefix wrapping base64 key bytes).
+const inboundEmailTestWebhookSecret = "whsec_cGxlYXNlLXVzZS1zdmZ4LXNlY3JldA==" // "please-use-svfx-secret"
+
+// postSignedInboundEmail builds a minimal email.received payload and posts it
+// to the webhook handler with a valid Svix signature under
+// inboundEmailTestWebhookSecret (the caller must t.Setenv("RESEND_WEBHOOK_SECRET",
+// inboundEmailTestWebhookSecret) first). Factored out of
+// TestInboundEmailHandlerRecordsReceipt so the skip/unowned tests don't
+// repeat the signing dance.
+func postSignedInboundEmail(t *testing.T, s *Server, emailID, recipient, subject string) *httptest.ResponseRecorder {
+	t.Helper()
+	const webhookKeyB64 = "cGxlYXNlLXVzZS1zdmZ4LXNlY3JldA=="
+	body := []byte(fmt.Sprintf(
+		`{"type":"email.received","data":{"email_id":%q,"from":"buyer@example.com","to":[%q],"subject":%q,"attachments":[]}}`,
+		emailID, recipient, subject))
+	svixID := "msg_" + emailID
+	ts := fmt.Sprintf("%d", time.Now().Unix())
+	key, err := base64.StdEncoding.DecodeString(webhookKeyB64)
+	if err != nil {
+		t.Fatalf("decode test key: %v", err)
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(svixID + "." + ts + "." + string(body)))
+	sig := "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
+
+	req := httptest.NewRequest(http.MethodPost, inboundEmailPath, bytes.NewReader(body))
+	req.Header.Set("svix-id", svixID)
+	req.Header.Set("svix-timestamp", ts)
+	req.Header.Set("svix-signature", sig)
+	rec := httptest.NewRecorder()
+	s.inboundEmailHandler(rec, req)
+	return rec
+}
+
+// TestInboundEmailHandlerSkipsDisabled covers a delivery whose address
+// resolves to a real script that is currently disabled: the webhook still
+// answers 204 with an empty body (Resend must see success), but now writes a
+// receipt naming the script with no run and skipped = "script disabled" —
+// and never fetches the body from Resend, since nothing is going to run.
+func TestInboundEmailHandlerSkipsDisabled(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	ctx := context.Background()
+
+	token, err := newEmailToken()
+	if err != nil {
+		t.Fatalf("newEmailToken: %v", err)
+	}
+	var scriptID int64
+	if err := s.db.QueryRow(ctx,
+		`INSERT INTO scripts (title, code, enabled, email_token, user_id) VALUES ($1, $2, false, $3, $4) RETURNING id`,
+		"Disabled mailer", "function main(e){ console.log('should not run') }", token, uid).Scan(&scriptID); err != nil {
+		t.Fatalf("create script: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM scripts WHERE id = $1`, scriptID) })
+
+	var fetches int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		atomic.AddInt32(&fetches, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(receivedEmailMessage{ID: "unused"})
+	}))
+	t.Cleanup(srv.Close)
+	oldURL := resendReceivingURL
+	resendReceivingURL = srv.URL + "/"
+	t.Cleanup(func() { resendReceivingURL = oldURL })
+	t.Setenv("RESEND_API_KEY", "testkey")
+	t.Setenv("RESEND_WEBHOOK_SECRET", inboundEmailTestWebhookSecret)
+
+	emailID := fmt.Sprintf("em_test_disabled_%d", time.Now().UnixNano())
+	recipient := composeEmailAddress(token)
+	rec := postSignedInboundEmail(t, s, emailID, recipient, "Should not run")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("disabled-script delivery: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("204 must have an empty body, got %q", rec.Body.String())
+	}
+	if n := atomic.LoadInt32(&fetches); n != 0 {
+		t.Fatalf("Resend must not be fetched for a disabled script: %d requests", n)
+	}
+
+	var gotScriptID *int64
+	var gotRunID *int64
+	var gotSkipped string
+	if err := s.db.QueryRow(ctx, `SELECT script_id, run_id, skipped FROM inbound_emails WHERE email_id = $1`, emailID).
+		Scan(&gotScriptID, &gotRunID, &gotSkipped); err != nil {
+		t.Fatalf("receipt row: %v", err)
+	}
+	if gotScriptID == nil || *gotScriptID != scriptID {
+		t.Errorf("receipt script_id = %v, want %d", gotScriptID, scriptID)
+	}
+	if gotRunID != nil {
+		t.Errorf("receipt run_id = %v, want nil", gotRunID)
+	}
+	if gotSkipped != skippedDisabled {
+		t.Errorf("receipt skipped = %q, want %q", gotSkipped, skippedDisabled)
+	}
+
+	var runCount int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM script_runs WHERE script_id = $1`, scriptID).Scan(&runCount); err != nil {
+		t.Fatalf("count runs: %v", err)
+	}
+	if runCount != 0 {
+		t.Fatalf("a disabled script must not run: %d script_runs rows", runCount)
+	}
+}
+
+// TestInboundEmailHandlerRecordsUnownedMail covers a delivery whose address
+// matches no script at all: 204, empty body, no Resend fetch, and a receipt
+// with script_id NULL and skipped = "no script has this address". It then
+// drives the pruning that keeps only the newest unownedReceiptsKept such
+// receipts: with the table filled past that bound, one more unowned delivery
+// must trim it back to exactly unownedReceiptsKept rows, the newest of which
+// is the delivery just posted.
+func TestInboundEmailHandlerRecordsUnownedMail(t *testing.T) {
+	s, _ := newTestAgentServer(t)
+	ctx := context.Background()
+
+	var fetches int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		atomic.AddInt32(&fetches, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(receivedEmailMessage{ID: "unused"})
+	}))
+	t.Cleanup(srv.Close)
+	oldURL := resendReceivingURL
+	resendReceivingURL = srv.URL + "/"
+	t.Cleanup(func() { resendReceivingURL = oldURL })
+	t.Setenv("RESEND_API_KEY", "testkey")
+	t.Setenv("RESEND_WEBHOOK_SECRET", inboundEmailTestWebhookSecret)
+
+	prefix := fmt.Sprintf("em_test_unowned_%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = s.db.Exec(context.Background(), `DELETE FROM inbound_emails WHERE email_id LIKE $1`, prefix+"%")
+	})
+
+	unknownToken := "zzzznosuchscripttokenzzzz0000000000000"
+	recipient := composeEmailAddress(unknownToken)
+	emailID := prefix + "_1"
+	rec := postSignedInboundEmail(t, s, emailID, recipient, "Nobody home")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("unowned delivery: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("204 must have an empty body, got %q", rec.Body.String())
+	}
+	if n := atomic.LoadInt32(&fetches); n != 0 {
+		t.Fatalf("Resend must not be fetched for unowned mail: %d requests", n)
+	}
+
+	var gotScriptID *int64
+	var gotSkipped string
+	if err := s.db.QueryRow(ctx, `SELECT script_id, skipped FROM inbound_emails WHERE email_id = $1`, emailID).
+		Scan(&gotScriptID, &gotSkipped); err != nil {
+		t.Fatalf("receipt row: %v", err)
+	}
+	if gotScriptID != nil {
+		t.Errorf("receipt script_id = %v, want nil", gotScriptID)
+	}
+	if gotSkipped != skippedNoScript {
+		t.Errorf("receipt skipped = %q, want %q", gotSkipped, skippedNoScript)
+	}
+
+	// Pruning: fill the table with more than unownedReceiptsKept unowned
+	// receipts, then one more delivery must trim it back to exactly the
+	// newest unownedReceiptsKept rows.
+	for i := 0; i < unownedReceiptsKept+5; i++ {
+		if _, err := s.db.Exec(ctx,
+			`INSERT INTO inbound_emails (email_id, script_id, sender, recipients, subject, skipped) VALUES ($1, NULL, 'x@y.com', '{}', 'filler', $2)`,
+			fmt.Sprintf("%s_fill_%d", prefix, i), skippedNoScript); err != nil {
+			t.Fatalf("insert filler receipt %d: %v", i, err)
+		}
+	}
+	lastEmailID := prefix + "_last"
+	rec = postSignedInboundEmail(t, s, lastEmailID, recipient, "The newest one")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("final unowned delivery: %d %s", rec.Code, rec.Body.String())
+	}
+
+	var n int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM inbound_emails WHERE script_id IS NULL`).Scan(&n); err != nil {
+		t.Fatalf("count unowned receipts: %v", err)
+	}
+	if n != unownedReceiptsKept {
+		t.Fatalf("unowned receipts after pruning = %d, want %d", n, unownedReceiptsKept)
+	}
+	var newestEmailID string
+	if err := s.db.QueryRow(ctx, `SELECT email_id FROM inbound_emails WHERE script_id IS NULL ORDER BY id DESC LIMIT 1`).Scan(&newestEmailID); err != nil {
+		t.Fatalf("newest unowned receipt: %v", err)
+	}
+	if newestEmailID != lastEmailID {
+		t.Fatalf("newest unowned receipt = %q, want %q", newestEmailID, lastEmailID)
 	}
 }

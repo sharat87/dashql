@@ -16,6 +16,7 @@ import type {
 	ChatMessage,
 	Dashboard,
 	Database,
+	InboundEmail,
 	Param,
 	RunOptions,
 	RunResult,
@@ -449,6 +450,17 @@ export async function listScriptRuns(
 ): Promise<ScriptRun[]> {
 	const d = await request<{ runs: ScriptRun[] }>(`/api/scripts/${id}/runs`)
 	return d.runs
+}
+
+// listScriptEmails lists the script's inbound mail, newest first (at most
+// 20), each with what it did — started a run, or why it didn't.
+export async function listScriptEmails(
+	id: number | string,
+): Promise<InboundEmail[]> {
+	const d = await request<{ emails: InboundEmail[] }>(
+		`/api/scripts/${id}/emails`,
+	)
+	return d.emails
 }
 
 // regenerateEmailToken mints a new inbound address for the script and returns

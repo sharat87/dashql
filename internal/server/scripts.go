@@ -53,6 +53,9 @@ type ScriptRun struct {
 	Log        string          `json:"log"`
 	Error      string          `json:"error"`
 	Result     json.RawMessage `json:"result,omitempty"`
+	// Email is the message an email-triggered run received, from its receipt
+	// (runs-list responses only; absent for other triggers).
+	Email *InboundEmail `json:"email,omitempty"`
 }
 
 // How many runs to keep per script; older ones are pruned after each run.
@@ -208,13 +211,16 @@ func (s *Server) routeScripts(w http.ResponseWriter, r *http.Request) {
 }
 
 // routeScriptDetail handles /api/scripts/{id} and its sub-resources:
-// POST …/run (start a manual run) and GET …/runs (recent runs with logs).
+// POST …/run (start a manual run), GET …/runs (recent runs with logs) and
+// GET …/emails (recent inbound mail receipts).
 func (s *Server) routeScriptDetail(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/run") && r.Method == http.MethodPost:
 		s.runScriptNow(w, r)
 	case strings.HasSuffix(r.URL.Path, "/runs") && r.Method == http.MethodGet:
 		s.listScriptRuns(w, r)
+	case strings.HasSuffix(r.URL.Path, "/emails") && r.Method == http.MethodGet:
+		s.listScriptEmails(w, r)
 	case strings.HasSuffix(r.URL.Path, "/regenerate-email") && r.Method == http.MethodPost:
 		s.regenerateEmailToken(w, r)
 	default:
@@ -513,6 +519,7 @@ func (s *Server) listScriptRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	runs := []ScriptRun{}
+	var ids []int64
 	for rows.Next() {
 		run, err := scanScriptRun(rows)
 		if err != nil {
@@ -520,12 +527,43 @@ func (s *Server) listScriptRuns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		runs = append(runs, *run)
+		ids = append(ids, run.ID)
 	}
 	if err := rows.Err(); err != nil {
 		writeErr(w, err)
 		return
 	}
+	rows.Close()
+	emails, err := s.inboundEmailsForRuns(r.Context(), ids)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	for i := range runs {
+		runs[i].Email = emails[runs[i].ID]
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+// listScriptEmails handles GET /api/scripts/{id}/emails — the script's
+// recent inbound mail receipts, newest first, including mail that arrived
+// while it was disabled.
+func (s *Server) listScriptEmails(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r.URL.Path, "/api/scripts/")
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if _, err := s.fetchScript(r.Context(), currentUser(r).ID, id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	emails, err := s.listInboundEmails(r.Context(), &id, scriptRunsRetained)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"emails": emails})
 }
 
 // testScript handles POST /api/scripts/test {code}: runs unsaved code from

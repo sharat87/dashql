@@ -97,10 +97,11 @@ async function main(event) {
 - **Email triggers**: a script can mint a unique address,
   `{token}@in.sharats.me`, and a message sent there runs it with an `event` of
   `{type: "email", from, to, subject, text, html, attachments}` (attachment
-  metadata only). Delivery is deduped, so a webhook retry can't double-fire,
-  and each run remembers which message started it, so the agent can pull
-  that message back from Resend when a script mishandled it. Regenerating
-  the address orphans the old one.
+  metadata only). Delivery is deduped, so a webhook retry can't double-fire.
+  Every delivery leaves a receipt — the message that ran, the one skipped
+  because the script was disabled, or one sent to an address no script
+  owns — listed on the script's page, so "did my mail arrive?" has an
+  answer. Regenerating the address orphans the old one.
 - The last 20 runs per script are kept, with their logs and result.
 
 ### APIs — write endpoints
@@ -145,9 +146,10 @@ on the Databases page — though with your approval it can remove one nothing
 uses any more.
 
 It can debug an email-triggered script end to end: a script's runs name the
-message each one received, `get_email` fetches that message in full from
-Resend (only for mail that ran one of your scripts), and `run_script` can
-replay it with the real body after a fix.
+message each one received, `get_inbound_emails` lists what reached an
+address (or what reached no address at all), `get_email` fetches a message
+in full from Resend (only for mail that ran one of your scripts), and
+`run_script` can replay it with the real body after a fix.
 
 A turn runs detached from the request, so closing the tab doesn't lose it; the
 transcript is checkpointed after every round, and a restart mid-turn is closed

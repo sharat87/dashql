@@ -121,7 +121,8 @@ export interface Script {
 // One execution of a script. `log` is the captured console output. A run is
 // inserted as "running" and finalized to "ok"/"error" when it ends. `result`
 // is whatever main(event) returned, as already-marshalled JSON (absent when
-// main returned nothing).
+// main returned nothing). `email` is present only on `trigger: "email"` runs
+// that still have a receipt (the InboundEmail that started this run).
 export interface ScriptRun {
 	id: number
 	scriptId: number
@@ -133,6 +134,28 @@ export interface ScriptRun {
 	log: string
 	error: string
 	result?: unknown
+	email?: {
+		id: string
+		from: string
+		to: string[]
+		subject: string
+		receivedAt: string
+	}
+}
+
+// One message received at a script's inbound address, newest first, capped
+// at 20 (GET /api/scripts/:id/emails). `skipped` is "" when the mail started
+// a run; otherwise it says why it didn't (e.g. "script disabled"). `run` is
+// the run it started, when that run still exists (runs are pruned over
+// time, independent of the email receipt).
+export interface InboundEmail {
+	id: string
+	from: string
+	to: string[]
+	subject: string
+	receivedAt: string
+	skipped: string
+	run?: { id: number; status: "running" | "ok" | "error" }
 }
 
 export interface RunResult {

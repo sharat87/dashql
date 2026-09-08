@@ -418,3 +418,123 @@ func TestRepairScriptRuns(t *testing.T) {
 		t.Fatalf("repair must not re-touch an already closed run: %v -> %v", before.FinishedAt, after.FinishedAt)
 	}
 }
+
+// TestListScriptEmailsEndpoint covers GET /api/scripts/{id}/emails: a
+// script's receipts newest first (one linked to a real run carrying
+// run.id/run.status, one skipped with no run), ownership (another user's
+// script id is a 404 JSON error), and that GET .../runs decorates the linked
+// run with its receipt's email.id/email.subject.
+func TestListScriptEmailsEndpoint(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	ctx := context.Background()
+
+	var scriptID int64
+	if err := s.db.QueryRow(ctx,
+		`INSERT INTO scripts (title, code, user_id) VALUES ($1, $2, $3) RETURNING id`,
+		"Mail box", "function main(event){ console.log('ran') }", uid).Scan(&scriptID); err != nil {
+		t.Fatalf("create script: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM scripts WHERE id = $1`, scriptID) })
+
+	path := "/api/scripts/" + strconv.FormatInt(scriptID, 10)
+	req := func(method, p string, uid int64) *http.Request {
+		return withTestUser(httptest.NewRequest(method, p, nil), uid)
+	}
+	do := func(method, p string, uid int64, want int) []byte {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req(method, p, uid))
+		if rec.Code != want {
+			t.Fatalf("%s %s: %d (want %d) %s", method, p, rec.Code, want, rec.Body.String())
+		}
+		return rec.Body.Bytes()
+	}
+
+	// A manual run to link a receipt to.
+	var started struct {
+		Run ScriptRun `json:"run"`
+	}
+	if err := json.Unmarshal(do(http.MethodPost, path+"/run", uid, 200), &started); err != nil {
+		t.Fatal(err)
+	}
+	runID := started.Run.ID
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var status string
+		if err := s.db.QueryRow(ctx, `SELECT status FROM script_runs WHERE id = $1`, runID).Scan(&status); err != nil {
+			t.Fatalf("poll run: %v", err)
+		}
+		if status != "running" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("run did not finish in time")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Older receipt: linked to the real run above.
+	linkedEmailID := fmt.Sprintf("em_test_linked_%d", time.Now().UnixNano())
+	if _, err := s.db.Exec(ctx,
+		`INSERT INTO inbound_emails (email_id, script_id, run_id, sender, recipients, subject) VALUES ($1, $2, $3, $4, $5, $6)`,
+		linkedEmailID, scriptID, runID, "buyer@example.com", []string{"a@in.sharats.me"}, "Order 9"); err != nil {
+		t.Fatalf("insert linked receipt: %v", err)
+	}
+	// Newer receipt: skipped because the script was disabled at the time.
+	skippedEmailID := fmt.Sprintf("em_test_skipped_%d", time.Now().UnixNano())
+	if _, err := s.db.Exec(ctx,
+		`INSERT INTO inbound_emails (email_id, script_id, sender, recipients, subject, skipped) VALUES ($1, $2, $3, $4, $5, $6)`,
+		skippedEmailID, scriptID, "buyer2@example.com", []string{"a@in.sharats.me"}, "Order 10", skippedDisabled); err != nil {
+		t.Fatalf("insert skipped receipt: %v", err)
+	}
+
+	var got struct {
+		Emails []InboundEmail `json:"emails"`
+	}
+	if err := json.Unmarshal(do(http.MethodGet, path+"/emails", uid, 200), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Emails) != 2 {
+		t.Fatalf("emails = %+v, want 2", got.Emails)
+	}
+	if got.Emails[0].ID != skippedEmailID || got.Emails[0].Skipped != skippedDisabled || got.Emails[0].Run != nil {
+		t.Fatalf("newest (skipped) email = %+v", got.Emails[0])
+	}
+	if got.Emails[1].ID != linkedEmailID || got.Emails[1].Skipped != "" || got.Emails[1].Run == nil || got.Emails[1].Run.ID != runID {
+		t.Fatalf("older (linked) email = %+v", got.Emails[1])
+	}
+
+	// Ownership: another user's script id is a 404 JSON error.
+	var uid2 int64
+	if err := s.db.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
+		fmt.Sprintf("test-other-%d@dashql.local", time.Now().UnixNano())).Scan(&uid2); err != nil {
+		t.Fatalf("create other user: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, uid2) })
+	body := do(http.MethodGet, path+"/emails", uid2, 404)
+	var errResp map[string]string
+	if err := json.Unmarshal(body, &errResp); err != nil || errResp["error"] == "" {
+		t.Fatalf("404 body not a JSON error: %q (%v)", body, err)
+	}
+
+	// GET .../runs carries the receipt on the run it links to.
+	var runs struct {
+		Runs []ScriptRun `json:"runs"`
+	}
+	if err := json.Unmarshal(do(http.MethodGet, path+"/runs", uid, 200), &runs); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range runs.Runs {
+		if r.ID != runID {
+			continue
+		}
+		found = true
+		if r.Email == nil || r.Email.ID != linkedEmailID || r.Email.Subject != "Order 9" {
+			t.Fatalf("run %d email = %+v", runID, r.Email)
+		}
+	}
+	if !found {
+		t.Fatalf("run %d not found in runs list: %+v", runID, runs.Runs)
+	}
+}

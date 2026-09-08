@@ -150,7 +150,10 @@ work.
     exempt from the same-origin check, authorized ONLY by its Svix
     signature. Runs the script whose `email_token` matches the recipient.
   - Scripts: `GET|POST /api/scripts`, `GET|PUT|DELETE /api/scripts/{id}`,
-    `POST /api/scripts/{id}/run` (background; poll `GET /api/scripts/{id}/runs`),
+    `POST /api/scripts/{id}/run` (background; poll `GET /api/scripts/{id}/runs`,
+    where an email-triggered run carries its `email` receipt),
+    `GET /api/scripts/{id}/emails` (the script's inbound mail receipts,
+    newest first, last 20 — including mail skipped while it was disabled),
     `POST /api/scripts/test` `{code}` (synchronous, unsaved code).
   - APIs: `GET|POST /api/apis`, `GET|PUT|DELETE /api/apis/{id}`,
     `POST /api/apis/{id}/regenerate-key`.
@@ -269,12 +272,18 @@ work.
   `inbound_emails` table dedupes on `email_id`: the row is inserted before
   the script runs and its UNIQUE violation IS the dedupe (nothing in memory
   to lose on restart, correct across instances). The row is also the
-  receipt (migration 034): `script_id`, the envelope (`sender`,
-  `recipients`, `subject`) and, once started, `run_id` — so a run can be
-  traced back to its message. The body is never stored; it lives at Resend
-  and is fetched by `email_id` (`fetchReceivedEmail`, base URL in
+  receipt (migrations 034, 035), written for EVERY verified delivery:
+  `script_id`, the envelope (`sender`, `recipients`, `subject`), `run_id`
+  once a run starts, and `skipped` — `''` when it ran, `script disabled`
+  when the address resolved to a paused script (no run), `no script has
+  this address` when nothing owns the token (`script_id` NULL; only the
+  newest 100 such rows are kept, since a catch-all domain can be sent
+  anything). So a run traces back to its message, and "the mail never got
+  here" is answerable from the database. The body is never stored; it lives
+  at Resend and is fetched by `email_id` (`fetchReceivedEmail`, base URL in
   `resendReceivingURL`) both before the run and later by the agent's
-  `get_email`. `main(event)` receives
+  `get_email`. The script page lists receipts under the email trigger and
+  shows the envelope on each email run. `main(event)` receives
   `{type:"email", from, to, subject, text, html, attachments}` — attachments
   are metadata only (`filename`, `contentType`). `script_runs.trigger` is
   `schedule` | `manual` | `email`. Regenerating mints a new token and orphans
@@ -299,9 +308,11 @@ work.
   per-entity agents any more (retired in migration 032).
 - Tools work on ids: `get_dashboard` / `get_script` / `get_script_runs` /
   `get_api` reads (an email-triggered run carries its message's id and
-  envelope; `get_email(id)` then fetches the body from Resend, allowed only
-  for a message that ran one of the user's scripts, each body part cut at
-  20000 chars), `create_*` / `update_*` / `replace_in_code(kind, id)`
+  envelope; `get_inbound_emails(script?)` lists a script's receipts with
+  what each did, or — without a script — mail no script owns; `get_email(id)`
+  fetches the body from Resend, allowed only for a message that ran one of
+  the user's scripts, each body part cut at 20000 chars), `create_*` /
+  `update_*` / `replace_in_code(kind, id)`
   edits that go through the same verify-then-persist functions the forms
   use (`verifyDashboardCode`; `jsrun.Check` plus schedule validation;
   prepared API SQL, never executed), `get_table_schema` by database title,

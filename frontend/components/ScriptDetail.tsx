@@ -1,9 +1,11 @@
 import type { ComponentChildren } from "preact"
 import { useEffect, useRef, useState } from "preact/hooks"
-import type { Script, ScriptRun } from "../types"
+import type { InboundEmail, Script, ScriptRun } from "../types"
 import {
+	CHANGED_EVENT,
 	deleteScript,
 	getScript,
+	listScriptEmails,
 	listScriptRuns,
 	regenerateEmailToken,
 	runScript,
@@ -23,6 +25,7 @@ const POLL_MS = 2000
 export function ScriptDetail({ id }: ScriptDetailProps) {
 	const [script, setScript] = useState<Script | null>(null)
 	const [runs, setRuns] = useState<ScriptRun[] | null>(null)
+	const [emails, setEmails] = useState<InboundEmail[] | null>(null)
 	const [error, setError] = useState("")
 	const [starting, setStarting] = useState(false)
 	const [regenerating, setRegenerating] = useState(false)
@@ -31,16 +34,30 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 		undefined,
 	)
 
+	// Everything the page shows, fetched together so runs and their receipts
+	// never disagree.
+	const load = () =>
+		Promise.all([getScript(id), listScriptRuns(id), listScriptEmails(id)])
+	const refetch = () =>
+		load().then(([s, rs, es]) => {
+			setScript(s)
+			setRuns(rs)
+			setEmails(es)
+			setEmailAddress(s.emailAddress)
+		})
+
 	useEffect(() => {
 		let cancelled = false
 		setScript(null)
 		setRuns(null)
+		setEmails(null)
 		setError("")
-		Promise.all([getScript(id), listScriptRuns(id)])
-			.then(([s, rs]) => {
+		load()
+			.then(([s, rs, es]) => {
 				if (cancelled) return
 				setScript(s)
 				setRuns(rs)
+				setEmails(es)
 				setEmailAddress(s.emailAddress)
 			})
 			.catch((err: unknown) => {
@@ -53,24 +70,31 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 	}, [id])
 
 	// Poll while any run is in flight so the row flips from running → ok/error
-	// on its own. Also refetches the script so nextRunAt stays current.
+	// on its own. Also refetches the script so nextRunAt stays current, and
+	// the emails alongside the runs so the two stay in step.
 	const running = runs?.some((r) => r.status === "running") ?? false
 	useEffect(() => {
 		if (!running) return
 		const t = window.setInterval(() => {
-			Promise.all([getScript(id), listScriptRuns(id)])
-				.then(([s, rs]) => {
-					setScript(s)
-					setRuns(rs)
-					setEmailAddress(s.emailAddress)
-				})
-				.catch(() => {
-					// A transient poll failure is not worth an alert; the next
-					// tick retries and a dead session bounces to /login anyway.
-				})
+			refetch().catch(() => {
+				// A transient poll failure is not worth an alert; the next
+				// tick retries and a dead session bounces to /login anyway.
+			})
 		}, POLL_MS)
 		return () => window.clearInterval(t)
 	}, [running, id])
+
+	// Also refetch after the global agent finishes a turn — it may have run
+	// this script, toggled it, or otherwise changed things out from under us.
+	useEffect(() => {
+		const onChanged = () => {
+			refetch().catch(() => {
+				// Same reasoning as the poll: not worth surfacing.
+			})
+		}
+		window.addEventListener(CHANGED_EVENT, onChanged)
+		return () => window.removeEventListener(CHANGED_EVENT, onChanged)
+	}, [id])
 
 	async function handleRunNow() {
 		setStarting(true)
@@ -177,6 +201,7 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 
 			<EmailTriggerSection
 				address={emailAddress ?? script.emailAddress}
+				emails={emails}
 				regenerating={regenerating}
 				onRegenerate={() => void handleRegenerate()}
 			/>
@@ -280,10 +305,12 @@ function ScheduleTriggerSection({ script }: { script: Script }) {
 // main(event) as an `email` event (`event.from`, `event.subject`, …).
 function EmailTriggerSection({
 	address,
+	emails,
 	regenerating,
 	onRegenerate,
 }: {
 	address?: string
+	emails: InboundEmail[] | null
 	regenerating: boolean
 	onRegenerate: () => void
 }) {
@@ -327,8 +354,67 @@ function EmailTriggerSection({
 							: "Create address"}
 				</button>
 			</div>
+			{address && (
+				<div class="vstack gap-1">
+					<h3 class="small fw-semibold mb-0">Mail received</h3>
+					{emails === null ? (
+						<p class="text-body-tertiary small mb-0">Loading…</p>
+					) : emails.length === 0 ? (
+						<p class="text-body-tertiary small mb-0">No mail yet.</p>
+					) : (
+						<div class="vstack gap-1">
+							{emails.map((e) => (
+								<EmailRow key={e.id} email={e} />
+							))}
+						</div>
+					)}
+				</div>
+			)}
 		</TriggerSection>
 	)
+}
+
+// One received message: when it came in, who it was from, its subject, and
+// what it did — a run's status glyph, why it was skipped, or "ran" when the
+// run itself has since been pruned.
+function EmailRow({ email }: { email: InboundEmail }) {
+	return (
+		<div class="d-flex flex-wrap align-items-center gap-2 px-2 py-1 small border rounded">
+			<span
+				class="text-body-tertiary text-nowrap"
+				title={formatDateTime(email.receivedAt)}
+			>
+				{formatDateTime(email.receivedAt)}
+			</span>
+			<span
+				class="text-body-tertiary text-truncate"
+				style={{ minWidth: 0, flex: "0 1 auto" }}
+				title={email.from}
+			>
+				{email.from}
+			</span>
+			<span
+				class="text-truncate"
+				style={{ minWidth: 0, flex: "1 1 auto" }}
+				title={email.subject}
+			>
+				{email.subject}
+			</span>
+			<EmailOutcome email={email} />
+		</div>
+	)
+}
+
+function EmailOutcome({ email }: { email: InboundEmail }) {
+	if (email.run) return <RunStatus status={email.run.status} />
+	if (email.skipped) {
+		return (
+			<span class="text-body-tertiary text-nowrap">
+				skipped: {email.skipped}
+			</span>
+		)
+	}
+	return <span class="text-body-tertiary text-nowrap">ran</span>
 }
 
 function EmailCopyButton({ text }: { text: string }) {
@@ -373,6 +459,24 @@ function RunRow({ run, open }: { run: ScriptRun; open: boolean }) {
 					{formatDateTime(run.startedAt)}
 				</span>
 				<RunTrigger trigger={run.trigger} />
+				{run.email && (
+					<>
+						<span
+							class="text-body-tertiary text-truncate"
+							style={{ minWidth: 0, flex: "0 1 auto" }}
+							title={run.email.from}
+						>
+							{run.email.from}
+						</span>
+						<span
+							class="text-truncate"
+							style={{ minWidth: 0, flex: "1 1 auto" }}
+							title={run.email.subject}
+						>
+							{run.email.subject}
+						</span>
+					</>
+				)}
 				{run.durationMs !== undefined && (
 					<span class="text-body-tertiary">
 						{formatDuration(run.durationMs)}

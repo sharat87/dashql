@@ -873,3 +873,145 @@ func TestThreadTargetGetEmailOnRuns(t *testing.T) {
 		t.Fatalf("get_script lastRun.email: %v", lastRun)
 	}
 }
+
+// TestThreadTargetGetInboundEmails drives get_inbound_emails: summarising a
+// script's receipts (a skipped one and a run-linked one), ownership (another
+// user's script id errors, not merely reads empty), the no-script view
+// (unowned receipts only — never this user's own script receipts), the two
+// empty-result strings, and the tool-call label.
+func TestThreadTargetGetInboundEmails(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	ctx := context.Background()
+	tg := &threadTarget{s: s, userID: uid}
+
+	// The no-script empty string, checked only while the table is actually
+	// empty of unowned receipts — this test doesn't own that global state,
+	// so it can assert the message but must not force the state.
+	var existingUnowned int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM inbound_emails WHERE script_id IS NULL`).Scan(&existingUnowned); err != nil {
+		t.Fatalf("count existing unowned receipts: %v", err)
+	}
+	if existingUnowned == 0 {
+		if r := tg.execute(ctx, threadCall("0", "get_inbound_emails", map[string]any{})); r != "no mail has arrived for an address no script owns" {
+			t.Fatalf("empty no-script receipts: %q", r)
+		}
+	} else {
+		t.Logf("skipping the no-script empty-string check: %d unowned receipt(s) already exist", existingUnowned)
+	}
+
+	r := tg.execute(ctx, threadCall("1", "create_script", map[string]any{"title": "Inbox", "code": "function main(event) { console.log('ran') }"}))
+	if !strings.HasPrefix(r, "ok: created script ") {
+		t.Fatalf("create: %q", r)
+	}
+	var scriptID int64
+	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE user_id = $1 AND title = 'Inbox'`, uid).Scan(&scriptID); err != nil {
+		t.Fatalf("created row: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM scripts WHERE id = $1`, scriptID) })
+
+	// Empty: a script with no receipts yet.
+	if r := tg.execute(ctx, threadCall("2", "get_inbound_emails", map[string]any{"script": scriptID})); r != "no mail has arrived for this script" {
+		t.Fatalf("empty script receipts: %q", r)
+	}
+
+	// A run to link a receipt to.
+	if r := tg.runApproved(ctx, threadCall("3", toolRunScript, map[string]any{"id": scriptID})); !strings.HasPrefix(r, "status: ok") {
+		t.Fatalf("run: %q", r)
+	}
+	var runID int64
+	if err := s.db.QueryRow(ctx, `SELECT id FROM script_runs WHERE script_id = $1 ORDER BY id DESC LIMIT 1`, scriptID).Scan(&runID); err != nil {
+		t.Fatalf("latest run: %v", err)
+	}
+
+	// Older receipt: linked to the run above.
+	linkedEmailID := fmt.Sprintf("em_test_tool_linked_%d", time.Now().UnixNano())
+	if _, err := s.db.Exec(ctx,
+		`INSERT INTO inbound_emails (email_id, script_id, run_id, sender, recipients, subject) VALUES ($1, $2, $3, $4, $5, $6)`,
+		linkedEmailID, scriptID, runID, "buyer@example.com", []string{"a@in.sharats.me"}, "Order 1"); err != nil {
+		t.Fatalf("insert linked receipt: %v", err)
+	}
+	// Newer receipt: skipped because the script was disabled.
+	skippedEmailID := fmt.Sprintf("em_test_tool_skipped_%d", time.Now().UnixNano())
+	if _, err := s.db.Exec(ctx,
+		`INSERT INTO inbound_emails (email_id, script_id, sender, recipients, subject, skipped) VALUES ($1, $2, $3, $4, $5, $6)`,
+		skippedEmailID, scriptID, "buyer2@example.com", []string{"a@in.sharats.me"}, "Order 2", skippedDisabled); err != nil {
+		t.Fatalf("insert skipped receipt: %v", err)
+	}
+
+	r = tg.execute(ctx, threadCall("4", "get_inbound_emails", map[string]any{"script": scriptID}))
+	var got []map[string]any
+	if err := json.Unmarshal([]byte(r), &got); err != nil || len(got) != 2 {
+		t.Fatalf("get_inbound_emails(script): %q (%v)", r, err)
+	}
+	// Newest first: the skipped receipt was inserted after the linked one.
+	if got[0]["id"] != skippedEmailID || got[0]["skipped"] != skippedDisabled {
+		t.Fatalf("newest (skipped) entry: %v", got[0])
+	}
+	if _, ok := got[0]["run"]; ok {
+		t.Fatalf("a skipped receipt must not carry a run: %v", got[0])
+	}
+	run, ok := got[1]["run"].(map[string]any)
+	if got[1]["id"] != linkedEmailID || !ok || run["status"] != "ok" {
+		t.Fatalf("older (linked) entry: %v", got[1])
+	}
+	if _, ok := got[1]["skipped"]; ok {
+		t.Fatalf("a run-linked receipt must not carry skipped: %v", got[1])
+	}
+
+	// Ownership: another user's script id errors, distinct from an empty read.
+	var uid2 int64
+	if err := s.db.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
+		fmt.Sprintf("test-other-%d@dashql.local", time.Now().UnixNano())).Scan(&uid2); err != nil {
+		t.Fatalf("create other user: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, uid2) })
+	var otherScriptID int64
+	if err := s.db.QueryRow(ctx, `INSERT INTO scripts (title, code, user_id) VALUES ('Other', 'function main() {}', $1) RETURNING id`, uid2).Scan(&otherScriptID); err != nil {
+		t.Fatalf("create other script: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM scripts WHERE id = $1`, otherScriptID) })
+	if r := tg.execute(ctx, threadCall("5", "get_inbound_emails", map[string]any{"script": otherScriptID})); !strings.HasPrefix(r, "error: no script with that id") {
+		t.Fatalf("other user's script: %q", r)
+	}
+
+	// No script: only unowned receipts — never this user's script receipts,
+	// which live under a different script_id, not NULL.
+	unownedEmailID := fmt.Sprintf("em_test_tool_unowned_%d", time.Now().UnixNano())
+	if _, err := s.db.Exec(ctx,
+		`INSERT INTO inbound_emails (email_id, script_id, sender, recipients, subject, skipped) VALUES ($1, NULL, $2, $3, $4, $5)`,
+		unownedEmailID, "nobody@example.com", []string{"stale@in.sharats.me"}, "Stale address", skippedNoScript); err != nil {
+		t.Fatalf("insert unowned receipt: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.db.Exec(context.Background(), `DELETE FROM inbound_emails WHERE email_id = $1`, unownedEmailID)
+	})
+
+	r = tg.execute(ctx, threadCall("6", "get_inbound_emails", map[string]any{}))
+	if err := json.Unmarshal([]byte(r), &got); err != nil {
+		t.Fatalf("get_inbound_emails(no script): %q (%v)", r, err)
+	}
+	for _, e := range got {
+		if e["id"] == linkedEmailID || e["id"] == skippedEmailID {
+			t.Fatalf("no-script listing leaked this user's script receipt: %v", got)
+		}
+	}
+	found := false
+	for _, e := range got {
+		if e["id"] == unownedEmailID {
+			found = true
+			if e["skipped"] != skippedNoScript {
+				t.Fatalf("unowned entry: %v", e)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no-script listing missing the unowned receipt: %v", got)
+	}
+
+	if l := tg.describeCall(threadCall("7", "get_inbound_emails", map[string]any{"script": scriptID})); l != "Reading mail received by "+tg.entityLabel("script", scriptID) {
+		t.Fatalf("describeCall(script): %q", l)
+	}
+	if l := tg.describeCall(threadCall("8", "get_inbound_emails", map[string]any{})); l != "Reading mail no script owns" {
+		t.Fatalf("describeCall(no script): %q", l)
+	}
+}

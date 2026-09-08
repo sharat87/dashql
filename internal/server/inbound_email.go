@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"dashql/internal/jsrun"
 )
 
@@ -86,7 +88,9 @@ type receivedAttachment struct {
 //  1. Verify the Svix signature against the raw body — anything unsigned or
 //     wrong is refused. Until this passes, nothing is trusted.
 //  2. Drop on any event type other than email.received.
-//  3. Resolve the recipient local-part to a script; no match is a quiet 204.
+//  3. Resolve the recipient local-part to a script. No match, or a disabled
+//     script, is a quiet 204 — but the receipt is still written (with
+//     `skipped` saying why), so the near miss is visible from the database.
 //  4. Fetch the body, then claim the email_id for dedupe, then start the run.
 //     The claim comes only after a successful fetch, so a failed fetch is a
 //     500 with the email left unclaimed — Resend's retry can fetch it again.
@@ -122,11 +126,21 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 
 	sc, ok := s.resolveEmailScript(r.Context(), ev.Data.To)
 	if !ok {
-		// No script owns this address (unknown token, disabled, another
-		// user's). Quiet success: Resend considers it delivered and we leak
-		// nothing about which tokens exist — but log it so the owner can see
-		// the near miss.
+		// No script owns this address (unknown or regenerated token). Quiet
+		// success: Resend considers it delivered and we leak nothing about
+		// which tokens exist — but record it, so the owner (and the agent's
+		// get_inbound_emails) can see the near miss.
 		log.Printf("inbound email %q: no script matches recipients %v", ev.Data.EmailID, ev.Data.To)
+		s.claimInboundEmail(r.Context(), ev.Data, nil, skippedNoScript)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if !sc.Enabled {
+		// The address is real but the script is paused: same quiet 204, and
+		// the receipt names the script so its page and the agent show the
+		// mail that arrived while it was off.
+		log.Printf("inbound email %q: script %d is disabled", ev.Data.EmailID, sc.ID)
+		s.claimInboundEmail(r.Context(), ev.Data, &sc.ID, skippedDisabled)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -150,7 +164,7 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 	// rather than hitting a 204 duplicate forever. The receipt also records
 	// the envelope and the script, so the run it starts can be traced back to
 	// its message later (get_script_runs / get_email in the agent).
-	if !s.claimInboundEmail(r.Context(), ev.Data, sc.ID) {
+	if !s.claimInboundEmail(r.Context(), ev.Data, &sc.ID, "") {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -225,11 +239,22 @@ func verifySvixSignature(raw []byte, id, timestamp, signature string) bool {
 	return false
 }
 
-// claimInboundEmail records an email_id as handled, with the envelope and
-// the script it resolved to. The INSERT's UNIQUE constraint means the first
-// delivery wins and every retry (same email_id) returns false — atomic across
-// processes, and correct across restarts.
-func (s *Server) claimInboundEmail(ctx context.Context, ev receivedEmailData, scriptID int64) bool {
+// Why a receipt did not run a script (inbound_emails.skipped); "" means it did.
+const (
+	skippedDisabled = "script disabled"
+	skippedNoScript = "no script has this address"
+)
+
+// unownedReceiptsKept bounds receipts with no script (skippedNoScript): a
+// catch-all domain can be sent anything, so only the newest are kept.
+const unownedReceiptsKept = 100
+
+// claimInboundEmail records an email_id as handled, with the envelope, the
+// script it resolved to (nil when none did) and why it was skipped, if it
+// was. The INSERT's UNIQUE constraint means the first delivery wins and every
+// retry (same email_id) returns false — atomic across processes, and correct
+// across restarts.
+func (s *Server) claimInboundEmail(ctx context.Context, ev receivedEmailData, scriptID *int64, skipped string) bool {
 	if ev.EmailID == "" {
 		return false
 	}
@@ -238,15 +263,110 @@ func (s *Server) claimInboundEmail(ctx context.Context, ev receivedEmailData, sc
 		to = []string{}
 	}
 	_, err := s.db.Exec(ctx,
-		`INSERT INTO inbound_emails (email_id, script_id, sender, recipients, subject) VALUES ($1, $2, $3, $4, $5)`,
-		ev.EmailID, scriptID, ev.From, to, ev.Subject)
-	return err == nil
+		`INSERT INTO inbound_emails (email_id, script_id, sender, recipients, subject, skipped) VALUES ($1, $2, $3, $4, $5, $6)`,
+		ev.EmailID, scriptID, ev.From, to, ev.Subject, skipped)
+	if err != nil {
+		return false
+	}
+	if scriptID == nil {
+		if _, err := s.db.Exec(ctx,
+			`DELETE FROM inbound_emails WHERE script_id IS NULL AND id NOT IN
+			 (SELECT id FROM inbound_emails WHERE script_id IS NULL ORDER BY id DESC LIMIT $1)`, unownedReceiptsKept); err != nil {
+			log.Printf("inbound email %s: pruning unowned receipts: %v", ev.EmailID, err)
+		}
+	}
+	return true
+}
+
+// InboundEmail is a receipt as the script page and the agent see it: the
+// envelope, why it was skipped (if it was), and the run it started while
+// that run still exists.
+type InboundEmail struct {
+	ID         string    `json:"id"`
+	From       string    `json:"from"`
+	To         []string  `json:"to"`
+	Subject    string    `json:"subject"`
+	ReceivedAt time.Time `json:"receivedAt"`
+	Skipped    string    `json:"skipped"`
+	Run        *RunRef   `json:"run,omitempty"`
+}
+
+// RunRef points at a run from its receipt.
+type RunRef struct {
+	ID     int64  `json:"id"`
+	Status string `json:"status"`
+}
+
+// inboundEmailReceiptRows is the receipt query's shape, shared by the two
+// readers below. The run's status comes along so a receipt can say what
+// happened without a second query.
+const inboundEmailReceiptRows = `SELECT e.email_id, e.sender, e.recipients, e.subject, e.received_at, e.skipped, e.run_id, r.status
+	 FROM inbound_emails e LEFT JOIN script_runs r ON r.id = e.run_id`
+
+func scanInboundEmail(rows pgx.Rows) (InboundEmail, error) {
+	var e InboundEmail
+	var runID *int64
+	var status *string
+	if err := rows.Scan(&e.ID, &e.From, &e.To, &e.Subject, &e.ReceivedAt, &e.Skipped, &runID, &status); err != nil {
+		return e, err
+	}
+	if e.To == nil {
+		e.To = []string{}
+	}
+	if runID != nil && status != nil {
+		e.Run = &RunRef{ID: *runID, Status: *status}
+	}
+	return e, nil
+}
+
+// listInboundEmails reads a script's receipts (scriptID set) or the
+// receipts that matched no script at all (scriptID nil), newest first.
+func (s *Server) listInboundEmails(ctx context.Context, scriptID *int64, limit int) ([]InboundEmail, error) {
+	rows, err := s.db.Query(ctx,
+		inboundEmailReceiptRows+` WHERE ($1::bigint IS NULL AND e.script_id IS NULL) OR e.script_id = $1 ORDER BY e.id DESC LIMIT $2`,
+		scriptID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []InboundEmail{}
+	for rows.Next() {
+		e, err := scanInboundEmail(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// inboundEmailsForRuns finds the message behind each email-triggered run,
+// keyed by run id. Runs without a receipt — scheduled, manual, or one whose
+// receipt predates migration 034 — are simply absent.
+func (s *Server) inboundEmailsForRuns(ctx context.Context, runIDs []int64) (map[int64]*InboundEmail, error) {
+	out := map[int64]*InboundEmail{}
+	if len(runIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.Query(ctx, inboundEmailReceiptRows+` WHERE e.run_id = ANY($1)`, runIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		e, err := scanInboundEmail(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[e.Run.ID] = &e
+	}
+	return out, rows.Err()
 }
 
 // resolveEmailScript maps a recipient list to the script whose email address
-// matched. Resend hands back the delivered address (including the catch-all
-// domain); the local-part is the token. Unmatched tokens, disabled scripts,
-// and other users' scripts are all "no match" — indistinguishable on purpose.
+// matched, enabled or not (the caller decides what a disabled one means).
+// Resend hands back the delivered address (including the catch-all domain);
+// the local-part is the token.
 func (s *Server) resolveEmailScript(ctx context.Context, to []string) (inboundScript, bool) {
 	for _, addr := range to {
 		token, ok := emailLocalPart(addr)
@@ -255,8 +375,7 @@ func (s *Server) resolveEmailScript(ctx context.Context, to []string) (inboundSc
 		}
 		var sc inboundScript
 		err := s.db.QueryRow(ctx,
-			`SELECT id, user_id, code FROM scripts
-			 WHERE email_token = $1 AND enabled`, token).Scan(&sc.ID, &sc.UserID, &sc.Code)
+			`SELECT id, user_id, code, enabled FROM scripts WHERE email_token = $1`, token).Scan(&sc.ID, &sc.UserID, &sc.Code, &sc.Enabled)
 		if err == nil {
 			return sc, true
 		}
@@ -265,9 +384,10 @@ func (s *Server) resolveEmailScript(ctx context.Context, to []string) (inboundSc
 }
 
 type inboundScript struct {
-	ID     int64
-	UserID int64
-	Code   string
+	ID      int64
+	UserID  int64
+	Code    string
+	Enabled bool
 }
 
 // emailLocalPart extracts the local-part (before '@') from an address,
