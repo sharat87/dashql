@@ -433,6 +433,76 @@ func TestRunScriptEmailEventShape(t *testing.T) {
 	}
 }
 
+// TestRunScriptEmailAttachmentContent covers an attachment whose Content is
+// set: text() and base64() each fetch it (once, then cached — Content is
+// called exactly once even though both accessors and a repeat call to
+// text() all read it), and size is exposed alongside filename/contentType.
+func TestRunScriptEmailAttachmentContent(t *testing.T) {
+	o := testOpts()
+	var calls int
+	o.Event = &Event{
+		Type:         "email",
+		EmailFrom:    "a@b.c",
+		EmailSubject: "hi",
+		EmailAttachments: []EmailAttachment{{
+			Filename: "report.csv", ContentType: "text/csv", Size: 15,
+			Content: func(context.Context) ([]byte, error) {
+				calls++
+				return []byte("id,amount\n1,42\n"), nil
+			},
+		}},
+	}
+	r := RunScript(context.Background(), `
+		async function main(event) {
+			const a = event.attachments[0]
+			console.log("size=" + a.size)
+			console.log(await a.text())
+			console.log(await a.text())
+			console.log(await a.base64())
+		}
+	`, o)
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v", r.Err)
+	}
+	want := "size=15\nid,amount\n1,42\n\nid,amount\n1,42\n\naWQsYW1vdW50CjEsNDIK\n"
+	if r.Log != want {
+		t.Fatalf("log = %q, want %q", r.Log, want)
+	}
+	if calls != 1 {
+		t.Fatalf("Content should be called once (cached), got %d calls", calls)
+	}
+}
+
+// TestRunScriptEmailAttachmentNoContent covers a synthetic event (the
+// agent's run_script without `text` on the attachment) whose attachment has
+// no Content: text()/base64() reject with a clear Error rather than
+// panicking or hanging.
+func TestRunScriptEmailAttachmentNoContent(t *testing.T) {
+	o := testOpts()
+	o.Event = &Event{
+		Type:             "email",
+		EmailFrom:        "a@b.c",
+		EmailAttachments: []EmailAttachment{{Filename: "report.csv", ContentType: "text/csv"}},
+	}
+	r := RunScript(context.Background(), `
+		async function main(event) {
+			try {
+				await event.attachments[0].text()
+				console.log("should not get here")
+			} catch (e) {
+				console.log("caught:", e.message)
+			}
+		}
+	`, o)
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v", r.Err)
+	}
+	want := "caught: attachment report.csv: content is not available in this run\n"
+	if r.Log != want {
+		t.Fatalf("log = %q, want %q", r.Log, want)
+	}
+}
+
 func TestRunScriptTopLevelAwaitInMain(t *testing.T) {
 	o := testOpts()
 	o.Event = &Event{Type: "manual"}

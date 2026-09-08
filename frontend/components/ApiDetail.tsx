@@ -1,28 +1,42 @@
 import { useEffect, useState } from "preact/hooks"
-import type { Api, Param } from "../types"
-import { deleteApi, getApi, regenerateApiKey } from "./lib/api"
+import type { Api, ApiCall, Param } from "../types"
+import {
+	CHANGED_EVENT,
+	deleteApi,
+	getApi,
+	listApiCalls,
+	regenerateApiKey,
+} from "./lib/api"
+import { formatDateTime } from "./lib/time"
 
 interface ApiDetailProps {
 	id: string
 }
 
 // Renders a single API as a normal scrolling document: header, public
-// endpoint URL, API key section with reveal/regenerate, a curl example, and
-// the declared parameters table. No live controls to pin.
+// endpoint URL, API key section with reveal/regenerate, a curl example, the
+// declared parameters table, and the calls it has answered. No live controls
+// to pin.
 export function ApiDetail({ id }: ApiDetailProps) {
 	const [api, setApi] = useState<Api | null>(null)
+	const [calls, setCalls] = useState<ApiCall[] | null>(null)
 	const [loading, setLoading] = useState(true)
 	const [error, setError] = useState("")
+
+	// Both fetched together so the page never shows one without the other.
+	const load = () => Promise.all([getApi(id), listApiCalls(id)])
 
 	useEffect(() => {
 		let cancelled = false
 		setApi(null)
+		setCalls(null)
 		setLoading(true)
 		setError("")
-		getApi(id)
-			.then((a) => {
+		load()
+			.then(([a, cs]) => {
 				if (cancelled) return
 				setApi(a)
+				setCalls(cs)
 				setLoading(false)
 			})
 			.catch((err: unknown) => {
@@ -33,6 +47,23 @@ export function ApiDetail({ id }: ApiDetailProps) {
 		return () => {
 			cancelled = true
 		}
+	}, [id])
+
+	// Refetch after the global agent finishes a turn — it may have edited
+	// this API or run something against it.
+	useEffect(() => {
+		const onChanged = () => {
+			load()
+				.then(([a, cs]) => {
+					setApi(a)
+					setCalls(cs)
+				})
+				.catch(() => {
+					// A transient refetch failure is not worth surfacing.
+				})
+		}
+		window.addEventListener(CHANGED_EVENT, onChanged)
+		return () => window.removeEventListener(CHANGED_EVENT, onChanged)
 	}, [id])
 
 	if (loading) {
@@ -66,6 +97,7 @@ export function ApiDetail({ id }: ApiDetailProps) {
 			<div class="container py-4 vstack gap-3" style={{ maxWidth: "48rem" }}>
 				<Header api={api} />
 				<WriteDetail api={api} />
+				<CallsSection calls={calls} />
 			</div>
 		</div>
 	)
@@ -260,6 +292,69 @@ function curlBodyFor(params: Param[]): string {
 	if (params.length === 0) return "{}"
 	const entries = params.map((p) => `"${p.name}": ""`)
 	return `{ ${entries.join(", ")} }`
+}
+
+// CallsSection lists the endpoint's answered calls, newest first — a plain
+// document section like the Runs list on a script's page.
+function CallsSection({ calls }: { calls: ApiCall[] | null }) {
+	return (
+		<section class="vstack gap-2">
+			<h2 class="h5 mb-0">Recent calls</h2>
+			{calls === null ? (
+				<p class="text-body-secondary small mb-0">Loading…</p>
+			) : calls.length === 0 ? (
+				<p class="text-body-secondary small mb-0">No calls yet.</p>
+			) : (
+				<div class="vstack gap-1">
+					{calls.map((c) => (
+						<CallRow key={c.id} call={c} />
+					))}
+				</div>
+			)}
+		</section>
+	)
+}
+
+// One answered call's one-line summary; expands to the body the caller sent,
+// when there was one to keep.
+function CallRow({ call }: { call: ApiCall }) {
+	const hasBody = call.body !== undefined
+	return (
+		<details class="border rounded">
+			<summary class="d-flex flex-wrap align-items-center gap-2 px-2 py-1 small">
+				<CallStatus status={call.status} />
+				<span title={formatDateTime(call.calledAt)}>
+					{formatDateTime(call.calledAt)}
+				</span>
+				{call.rowsAffected !== undefined && (
+					<span class="text-body-tertiary">
+						{call.rowsAffected} row{call.rowsAffected === 1 ? "" : "s"}
+					</span>
+				)}
+				{call.error && (
+					<span class="text-danger text-truncate" style={{ minWidth: 0 }}>
+						{call.error.split("\n")[0]}
+					</span>
+				)}
+			</summary>
+			{hasBody && (
+				<div class="border-top px-2 py-1">
+					<pre class="run-log mb-0">{JSON.stringify(call.body, null, 2)}</pre>
+				</div>
+			)}
+		</details>
+	)
+}
+
+// The status number, coloured by outcome — success (< 400) or an error.
+function CallStatus({ status }: { status: number }) {
+	return (
+		<span
+			class={`fw-semibold ${status < 400 ? "text-success-emphasis" : "text-danger"}`}
+		>
+			{status}
+		</span>
+	)
 }
 
 // A copy-to-clipboard button with transient "copied" feedback.

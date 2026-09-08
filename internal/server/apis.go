@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -127,6 +128,8 @@ func (s *Server) routeApiDetail(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/regenerate-key") && r.Method == http.MethodPost:
 		s.regenerateApiKey(w, r)
+	case strings.HasSuffix(r.URL.Path, "/calls") && r.Method == http.MethodGet:
+		s.listApiCallsHandler(w, r)
 	default:
 		switch r.Method {
 		case http.MethodGet:
@@ -226,7 +229,7 @@ func (s *Server) insertApiRow(ctx context.Context, userID int64, a *Api) error {
 		return err
 	}
 	a.ApiKey = key
-	return nil
+	return recordCodeVersion(ctx, s.db, "api", a.ID, a.SQL)
 }
 
 // updateApiRow writes every editable field of a (by a.ID, scoped to
@@ -243,7 +246,10 @@ func (s *Server) updateApiRow(ctx context.Context, userID int64, a *Api) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errNotFound
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return recordCodeVersion(ctx, s.db, "api", a.ID, a.SQL)
 }
 
 // getApi handles GET /api/apis/{id}.
@@ -395,19 +401,31 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// From here on the call is the api's, and every answer — including a
+	// wrong name or a bad body — becomes a receipt on it (api_calls.go), so
+	// the owner can see what their callers actually sent.
+	var raw []byte
+	fail := func(status int, msg string) {
+		writeJSONError(w, status, msg)
+		s.recordApiCall(a.ID, status, msg, raw, nil)
+	}
 	if a.Name != name {
-		http.NotFound(w, r)
+		fail(http.StatusNotFound, "this key belongs to /api/q/"+a.Name+", not /api/q/"+name)
 		return
 	}
-
 	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		fail(http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
+	raw, err = io.ReadAll(r.Body)
+	if err != nil {
+		fail(http.StatusBadRequest, "reading body: "+err.Error())
+		return
+	}
 	var params map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&params); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+	if err := json.Unmarshal(raw, &params); err != nil {
+		fail(http.StatusBadRequest, err.Error())
 		return
 	}
 	if params == nil {
@@ -415,7 +433,7 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 	}
 	binds := bindParams(a.Params, params)
 	if a.DatabaseID == nil {
-		writeJSONError(w, http.StatusBadRequest, "this api has no database")
+		fail(http.StatusBadRequest, "this api has no database")
 		return
 	}
 	// No session here — the Bearer key authorized the call. Connect to the
@@ -423,18 +441,21 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 	// scoped fetchDatabase inside connectDatabase finds the row.
 	conn, err := s.connectDatabase(r.Context(), a.UserID, *a.DatabaseID)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		fail(http.StatusBadRequest, err.Error())
 		return
 	}
 	defer conn.Close(r.Context())
 	sql, args := buildBoundSQL(a.SQL, binds, orderOf(a.Params))
 	tag, err := conn.Exec(r.Context(), sql, args...)
 	if err != nil {
-		writeRunErr(w, err)
+		status, msg := runErrStatus(err)
+		fail(status, msg)
 		return
 	}
+	n := tag.RowsAffected()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":           true,
-		"rowsAffected": tag.RowsAffected(),
+		"rowsAffected": n,
 	})
+	s.recordApiCall(a.ID, http.StatusOK, "", raw, &n)
 }

@@ -5,8 +5,10 @@ import {
 	CHANGED_EVENT,
 	deleteScript,
 	getScript,
+	getScriptStorage,
 	listScriptEmails,
 	listScriptRuns,
+	putScriptStorage,
 	regenerateEmailToken,
 	runScript,
 } from "./lib/api"
@@ -26,6 +28,7 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 	const [script, setScript] = useState<Script | null>(null)
 	const [runs, setRuns] = useState<ScriptRun[] | null>(null)
 	const [emails, setEmails] = useState<InboundEmail[] | null>(null)
+	const [storage, setStorage] = useState<Record<string, unknown> | null>(null)
 	const [error, setError] = useState("")
 	const [starting, setStarting] = useState(false)
 	const [regenerating, setRegenerating] = useState(false)
@@ -34,15 +37,21 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 		undefined,
 	)
 
-	// Everything the page shows, fetched together so runs and their receipts
-	// never disagree.
+	// Everything the page shows, fetched together so runs, their receipts and
+	// storage never disagree.
 	const load = () =>
-		Promise.all([getScript(id), listScriptRuns(id), listScriptEmails(id)])
+		Promise.all([
+			getScript(id),
+			listScriptRuns(id),
+			listScriptEmails(id),
+			getScriptStorage(id),
+		])
 	const refetch = () =>
-		load().then(([s, rs, es]) => {
+		load().then(([s, rs, es, st]) => {
 			setScript(s)
 			setRuns(rs)
 			setEmails(es)
+			setStorage(st)
 			setEmailAddress(s.emailAddress)
 		})
 
@@ -51,13 +60,15 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 		setScript(null)
 		setRuns(null)
 		setEmails(null)
+		setStorage(null)
 		setError("")
 		load()
-			.then(([s, rs, es]) => {
+			.then(([s, rs, es, st]) => {
 				if (cancelled) return
 				setScript(s)
 				setRuns(rs)
 				setEmails(es)
+				setStorage(st)
 				setEmailAddress(s.emailAddress)
 			})
 			.catch((err: unknown) => {
@@ -205,6 +216,8 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 				regenerating={regenerating}
 				onRegenerate={() => void handleRegenerate()}
 			/>
+
+			<StorageSection id={script.id} storage={storage} onChange={setStorage} />
 
 			<section class="vstack gap-2">
 				<h2 class="h5 mb-0">Runs</h2>
@@ -442,6 +455,181 @@ function EmailCopyButton({ text }: { text: string }) {
 			<i class="bi bi-clipboard" />
 			{copied ? "Copied" : "Copy"}
 		</button>
+	)
+}
+
+// StorageSection shows the script's $storage — its own key/value store,
+// carried across runs, and where a script keeps cursors, counters and API
+// keys/tokens so they never sit in the code.
+function StorageSection({
+	id,
+	storage,
+	onChange,
+}: {
+	id: number
+	storage: Record<string, unknown> | null
+	onChange: (storage: Record<string, unknown>) => void
+}) {
+	return (
+		<TriggerSection
+			title="Storage"
+			icon="bi-box-seam"
+			help={
+				<>
+					A script's own key/value store (<code>$storage</code>), carried across
+					runs. This is where a script keeps cursors, counters and — importantly
+					— API keys/tokens, so they never sit in the code.
+					<code>
+						$storage.set({"{"}k: v{"}"})
+					</code>{" "}
+					writes, <code>$storage.get("k")</code> reads.
+				</>
+			}
+		>
+			{storage === null ? (
+				<p class="text-body-tertiary small mb-0">Loading…</p>
+			) : Object.keys(storage).length === 0 ? (
+				<p class="text-body-tertiary small mb-0">
+					Nothing stored. Keys set by the script (<code>$storage.set</code>) or
+					here show up.
+				</p>
+			) : (
+				<div class="vstack gap-1">
+					{Object.entries(storage).map(([key, value]) => (
+						<StorageRow
+							key={key}
+							id={id}
+							name={key}
+							value={value}
+							onChange={onChange}
+						/>
+					))}
+				</div>
+			)}
+			<StorageSetForm id={id} onChange={onChange} />
+		</TriggerSection>
+	)
+}
+
+// One stored key: its name, its current value as JSON, and a way to clear it.
+function StorageRow({
+	id,
+	name,
+	value,
+	onChange,
+}: {
+	id: number
+	name: string
+	value: unknown
+	onChange: (storage: Record<string, unknown>) => void
+}) {
+	const [busy, setBusy] = useState(false)
+	const json = JSON.stringify(value)
+	return (
+		<div class="d-flex flex-wrap align-items-center gap-2 px-2 py-1 small border rounded">
+			<span class="font-monospace fw-bold text-nowrap">{name}</span>
+			<span
+				class="text-body-secondary text-truncate"
+				style={{ minWidth: 0, flex: "1 1 auto" }}
+				title={json}
+			>
+				{json}
+			</span>
+			<button
+				type="button"
+				class="btn-outline-secondary small"
+				disabled={busy}
+				onClick={async () => {
+					if (!window.confirm(`Clear "${name}" from storage?`)) return
+					setBusy(true)
+					try {
+						onChange(await putScriptStorage(id, { [name]: null }))
+					} catch (err) {
+						window.alert(err instanceof Error ? err.message : "Clear failed")
+					} finally {
+						setBusy(false)
+					}
+				}}
+			>
+				<i class="bi bi-x-lg" />
+				Clear
+			</button>
+		</div>
+	)
+}
+
+// A small form to set one storage key by hand — the value is entered as
+// JSON, so a string needs its own quotes ("sk_live_…" vs. sk_live_…).
+function StorageSetForm({
+	id,
+	onChange,
+}: {
+	id: number
+	onChange: (storage: Record<string, unknown>) => void
+}) {
+	const [key, setKey] = useState("")
+	const [value, setValue] = useState("")
+	const [error, setError] = useState("")
+	const [busy, setBusy] = useState(false)
+
+	async function handleSubmit(e: Event) {
+		e.preventDefault()
+		const name = key.trim()
+		if (!name) {
+			setError("Key name is required.")
+			return
+		}
+		let parsed: unknown
+		try {
+			parsed = JSON.parse(value)
+		} catch {
+			setError("Not valid JSON — quotes matter around a string value.")
+			return
+		}
+		setError("")
+		setBusy(true)
+		try {
+			onChange(await putScriptStorage(id, { [name]: parsed }))
+			setKey("")
+			setValue("")
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Set failed")
+		} finally {
+			setBusy(false)
+		}
+	}
+
+	return (
+		<form
+			class="d-flex flex-wrap align-items-start gap-2"
+			onSubmit={(e) => void handleSubmit(e)}
+		>
+			<input
+				type="text"
+				class="form-control"
+				style={{ flex: "1 1 10rem" }}
+				placeholder="key"
+				value={key}
+				onInput={(e) => setKey((e.target as HTMLInputElement).value)}
+			/>
+			<div class="vstack gap-1" style={{ flex: "2 1 16rem", minWidth: 0 }}>
+				<input
+					type="text"
+					class="form-control font-monospace"
+					placeholder='"sk_live_…" or 42'
+					value={value}
+					onInput={(e) => setValue((e.target as HTMLInputElement).value)}
+				/>
+				<div class="form-text">
+					JSON, e.g. "sk_live_…" or 42 — quotes matter
+				</div>
+				{error && <div class="text-danger small">{error}</div>}
+			</div>
+			<button type="submit" class="btn-primary" disabled={busy}>
+				<i class="bi bi-check-lg" />
+				{busy ? "Setting…" : "Set"}
+			</button>
+		</form>
 	)
 }
 

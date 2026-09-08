@@ -51,7 +51,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dop251/goja"
@@ -140,10 +142,15 @@ type Event struct {
 	EmailAttachments []EmailAttachment
 }
 
-// EmailAttachment names one attachment; deliberately metadata-only.
+// EmailAttachment is one attachment: its metadata, and its bytes on demand.
+// Content is called at most once, from the script's `await a.text()` or
+// `await a.base64()`, so a run that never looks at an attachment never pays
+// for it; nil means the content is not available (a synthetic event).
 type EmailAttachment struct {
 	Filename    string
 	ContentType string
+	Size        int64
+	Content     func(ctx context.Context) ([]byte, error)
 }
 
 // ToValue flattens the event into the object handed to main(event). The
@@ -167,7 +174,7 @@ func (e *Event) ToValue() map[string]any {
 		m["html"] = e.EmailHTML
 		atts := make([]map[string]any, 0, len(e.EmailAttachments))
 		for _, a := range e.EmailAttachments {
-			atts = append(atts, map[string]any{"filename": a.Filename, "contentType": a.ContentType})
+			atts = append(atts, map[string]any{"filename": a.Filename, "contentType": a.ContentType, "size": a.Size})
 		}
 		m["attachments"] = atts
 	}
@@ -380,7 +387,7 @@ func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, cl
 	// none). It is not part of the script-visible API: the Script trailer reads
 	// it and passes its value to main(event). Plain Run callers ignore it.
 	if event != nil {
-		vm.Set("__dashql_event", vm.ToValue(event.ToValue()))
+		vm.Set("__dashql_event", eventObject(ctx, vm, event))
 	}
 
 	vm.Set("btoa", func(call goja.FunctionCall) goja.Value {
@@ -393,6 +400,53 @@ func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, cl
 		}
 		return vm.ToValue(string(b))
 	})
+}
+
+// eventObject is the event as main(event) sees it: ToValue's plain data,
+// plus `text()` and `base64()` on every email attachment, each a promise of
+// the content fetched through EmailAttachment.Content (once, then cached).
+func eventObject(ctx context.Context, vm *goja.Runtime, event *Event) goja.Value {
+	obj := vm.ToValue(event.ToValue()).(*goja.Object)
+	if event.Type != "email" {
+		return obj
+	}
+	atts := obj.Get("attachments").(*goja.Object)
+	for i := range event.EmailAttachments {
+		a := event.EmailAttachments[i]
+		ao := atts.Get(strconv.Itoa(i)).(*goja.Object)
+		var once sync.Once
+		var content []byte
+		var loadErr error
+		load := func() ([]byte, error) {
+			once.Do(func() {
+				if a.Content == nil {
+					loadErr = errors.New("attachment " + a.Filename + ": content is not available in this run")
+					return
+				}
+				content, loadErr = a.Content(ctx)
+			})
+			return content, loadErr
+		}
+		ao.Set("text", func(call goja.FunctionCall) goja.Value {
+			return resolved(vm, func() (goja.Value, error) {
+				b, err := load()
+				if err != nil {
+					return nil, err
+				}
+				return vm.ToValue(string(b)), nil
+			})
+		})
+		ao.Set("base64", func(call goja.FunctionCall) goja.Value {
+			return resolved(vm, func() (goja.Value, error) {
+				b, err := load()
+				if err != nil {
+					return nil, err
+				}
+				return vm.ToValue(base64.StdEncoding.EncodeToString(b)), nil
+			})
+		})
+	}
+	return obj
 }
 
 // newError builds a plain JS `Error` (with a script-side stack) so host

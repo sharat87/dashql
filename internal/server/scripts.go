@@ -211,8 +211,9 @@ func (s *Server) routeScripts(w http.ResponseWriter, r *http.Request) {
 }
 
 // routeScriptDetail handles /api/scripts/{id} and its sub-resources:
-// POST …/run (start a manual run), GET …/runs (recent runs with logs) and
-// GET …/emails (recent inbound mail receipts).
+// POST …/run (start a manual run), GET …/runs (recent runs with logs),
+// GET …/emails (recent inbound mail receipts) and GET|PUT …/storage (the
+// script's $storage keys).
 func (s *Server) routeScriptDetail(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/run") && r.Method == http.MethodPost:
@@ -221,6 +222,10 @@ func (s *Server) routeScriptDetail(w http.ResponseWriter, r *http.Request) {
 		s.listScriptRuns(w, r)
 	case strings.HasSuffix(r.URL.Path, "/emails") && r.Method == http.MethodGet:
 		s.listScriptEmails(w, r)
+	case strings.HasSuffix(r.URL.Path, "/storage") && r.Method == http.MethodGet:
+		s.getScriptStorage(w, r)
+	case strings.HasSuffix(r.URL.Path, "/storage") && r.Method == http.MethodPut:
+		s.putScriptStorage(w, r)
 	case strings.HasSuffix(r.URL.Path, "/regenerate-email") && r.Method == http.MethodPost:
 		s.regenerateEmailToken(w, r)
 	default:
@@ -328,6 +333,9 @@ func (s *Server) insertScriptRow(ctx context.Context, userID int64, sc *Script) 
 	if err != nil {
 		return nil, err
 	}
+	if err := recordCodeVersion(ctx, s.db, "script", saved.ID, saved.Code); err != nil {
+		return nil, err
+	}
 	if err := syncScriptDatabases(ctx, s.db, userID, saved.ID, saved.Code); err != nil {
 		return nil, err
 	}
@@ -352,6 +360,9 @@ func (s *Server) updateScriptRow(ctx context.Context, userID int64, sc *Script) 
 		return nil, err
 	}
 	if err := syncScriptDatabases(ctx, s.db, userID, saved.ID, saved.Code); err != nil {
+		return nil, err
+	}
+	if err := recordCodeVersion(ctx, s.db, "script", saved.ID, saved.Code); err != nil {
 		return nil, err
 	}
 	return saved, nil

@@ -152,8 +152,10 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 		// This is our own outbound failure (misconfigured RESEND_API_KEY, a
 		// transient Resend outage, …), not a client error — surface it as a
 		// 500 so Resend retries the delivery instead of treating it as
-		// handled or as the requester's fault.
+		// handled or as the requester's fault. The receipt records the
+		// failure meanwhile, and a later successful delivery replaces it.
 		log.Printf("inbound email %s: fetching body: %v", ev.Data.EmailID, err)
+		s.recordInboundFetchFailure(r.Context(), ev.Data, sc.ID, err)
 		writeJSONError(w, http.StatusInternalServerError, "fetching email body")
 		return
 	}
@@ -170,12 +172,7 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	event := &jsrun.Event{Type: "email", EmailFrom: ev.Data.From, EmailTo: ev.Data.To, EmailSubject: ev.Data.Subject, EmailText: body.Text, EmailHTML: body.HTML}
-	for _, a := range ev.Data.Attachments {
-		event.EmailAttachments = append(event.EmailAttachments, jsrun.EmailAttachment{
-			Filename:    a.Filename,
-			ContentType: a.ContentType,
-		})
-	}
+	event.EmailAttachments = s.messageAttachments(ev.Data.EmailID, body.Attachments)
 
 	run, err := s.startScriptRun(r.Context(), sc.ID, "email")
 	if err != nil {
@@ -243,6 +240,10 @@ func verifySvixSignature(raw []byte, id, timestamp, signature string) bool {
 const (
 	skippedDisabled = "script disabled"
 	skippedNoScript = "no script has this address"
+	// skippedFetchFailed prefixes a receipt whose body could not be fetched
+	// from Resend. It is a placeholder, not a claim: Resend retries the
+	// delivery, and the retry's claim replaces it (claimInboundEmail).
+	skippedFetchFailed = "body fetch failed"
 )
 
 // unownedReceiptsKept bounds receipts with no script (skippedNoScript): a
@@ -262,10 +263,16 @@ func (s *Server) claimInboundEmail(ctx context.Context, ev receivedEmailData, sc
 	if to == nil {
 		to = []string{}
 	}
-	_, err := s.db.Exec(ctx,
-		`INSERT INTO inbound_emails (email_id, script_id, sender, recipients, subject, skipped) VALUES ($1, $2, $3, $4, $5, $6)`,
-		ev.EmailID, scriptID, ev.From, to, ev.Subject, skipped)
-	if err != nil {
+	// A fetch-failure placeholder for this email_id yields to the claim; any
+	// other existing receipt (the message already ran, or was skipped) makes
+	// this a duplicate.
+	tag, err := s.db.Exec(ctx,
+		`INSERT INTO inbound_emails (email_id, script_id, sender, recipients, subject, skipped) VALUES ($1, $2, $3, $4, $5, $6)
+		 ON CONFLICT (email_id) DO UPDATE SET script_id = EXCLUDED.script_id, sender = EXCLUDED.sender,
+		   recipients = EXCLUDED.recipients, subject = EXCLUDED.subject, skipped = EXCLUDED.skipped, received_at = NOW()
+		 WHERE inbound_emails.skipped LIKE $7`,
+		ev.EmailID, scriptID, ev.From, to, ev.Subject, skipped, skippedFetchFailed+"%")
+	if err != nil || tag.RowsAffected() == 0 {
 		return false
 	}
 	if scriptID == nil {
@@ -276,6 +283,25 @@ func (s *Server) claimInboundEmail(ctx context.Context, ev receivedEmailData, sc
 		}
 	}
 	return true
+}
+
+// recordInboundFetchFailure leaves a placeholder receipt for a message whose
+// body Resend would not hand over, so the arrival is visible while the
+// retries run. It never overwrites a real receipt, and claimInboundEmail
+// replaces it when a retry succeeds.
+func (s *Server) recordInboundFetchFailure(ctx context.Context, ev receivedEmailData, scriptID int64, cause error) {
+	to := ev.To
+	if to == nil {
+		to = []string{}
+	}
+	_, err := s.db.Exec(ctx,
+		`INSERT INTO inbound_emails (email_id, script_id, sender, recipients, subject, skipped) VALUES ($1, $2, $3, $4, $5, $6)
+		 ON CONFLICT (email_id) DO UPDATE SET skipped = EXCLUDED.skipped, received_at = NOW()
+		 WHERE inbound_emails.skipped LIKE $7`,
+		ev.EmailID, scriptID, ev.From, to, ev.Subject, skippedFetchFailed+": "+cause.Error(), skippedFetchFailed+"%")
+	if err != nil {
+		log.Printf("inbound email %s: recording fetch failure: %v", ev.EmailID, err)
+	}
 }
 
 // InboundEmail is a receipt as the script page and the agent see it: the
@@ -420,9 +446,89 @@ type receivedEmailMessage struct {
 }
 
 type receivedMessageAttachment struct {
+	ID          string `json:"id"`
 	Filename    string `json:"filename"`
 	ContentType string `json:"content_type"`
 	Size        int64  `json:"size"`
+}
+
+// inboundAttachmentMax bounds one attachment's content as handed to a
+// script or the agent.
+const inboundAttachmentMax = 10 << 20
+
+// messageAttachments turns a fetched message's attachment list into the
+// event's, each with its content fetched on demand (Resend hands out a
+// signed download URL per attachment; the bytes are read from that).
+func (s *Server) messageAttachments(emailID string, atts []receivedMessageAttachment) []jsrun.EmailAttachment {
+	out := make([]jsrun.EmailAttachment, 0, len(atts))
+	for _, a := range atts {
+		a := a
+		out = append(out, jsrun.EmailAttachment{
+			Filename: a.Filename, ContentType: a.ContentType, Size: a.Size,
+			Content: func(ctx context.Context) ([]byte, error) {
+				return s.fetchReceivedAttachment(ctx, emailID, a.ID)
+			},
+		})
+	}
+	return out
+}
+
+// fetchReceivedAttachment downloads one attachment of a received message:
+// GET /emails/receiving/{email}/attachments/{id} answers with a signed
+// download_url, and the bytes come from there, capped at
+// inboundAttachmentMax.
+func (s *Server) fetchReceivedAttachment(ctx context.Context, emailID, attachmentID string) ([]byte, error) {
+	apiKey := os.Getenv("RESEND_API_KEY")
+	if apiKey == "" {
+		return nil, fmt.Errorf("RESEND_API_KEY is not set")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, resendReceivingURL+emailID+"/attachments/"+attachmentID, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	client := &http.Client{Timeout: sendEmailTimeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	meta, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, fmt.Errorf("attachment API returned %d: %s", resp.StatusCode, meta)
+	}
+	var info struct {
+		DownloadURL string `json:"download_url"`
+	}
+	if err := json.Unmarshal(meta, &info); err != nil {
+		return nil, err
+	}
+	if info.DownloadURL == "" {
+		return nil, fmt.Errorf("attachment API returned no download_url")
+	}
+	dreq, err := http.NewRequestWithContext(ctx, http.MethodGet, info.DownloadURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	dresp, err := client.Do(dreq)
+	if err != nil {
+		return nil, err
+	}
+	defer dresp.Body.Close()
+	if dresp.StatusCode < 200 || dresp.StatusCode > 299 {
+		return nil, fmt.Errorf("attachment download returned %d", dresp.StatusCode)
+	}
+	content, err := io.ReadAll(io.LimitReader(dresp.Body, inboundAttachmentMax+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(content) > inboundAttachmentMax {
+		return nil, fmt.Errorf("attachment is larger than %d bytes", inboundAttachmentMax)
+	}
+	return content, nil
 }
 
 // fetchReceivedEmail retrieves a message from Resend's Receiving API. The

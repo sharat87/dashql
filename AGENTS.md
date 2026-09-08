@@ -154,9 +154,18 @@ work.
     where an email-triggered run carries its `email` receipt),
     `GET /api/scripts/{id}/emails` (the script's inbound mail receipts,
     newest first, last 20 — including mail skipped while it was disabled),
+    `GET|PUT /api/scripts/{id}/storage` (`{storage}`, every `$storage` key
+    as stored; the PUT takes `{values}` and sets keys like `$storage.set`,
+    null clearing one),
     `POST /api/scripts/test` `{code}` (synchronous, unsaved code).
   - APIs: `GET|POST /api/apis`, `GET|PUT|DELETE /api/apis/{id}`,
-    `POST /api/apis/{id}/regenerate-key`.
+    `POST /api/apis/{id}/regenerate-key`, `GET /api/apis/{id}/calls` (the
+    endpoint's receipts, newest first, last 20). Every `POST /api/q/{name}`
+    leaves one (`api_calls`, migration 036) from the moment the key
+    resolved to an api — status, error, the JSON body as sent (kept up to
+    64 KB), rows affected; a wrong key has no api to attach to and leaves
+    nothing. A valid key with the wrong name is a JSON 404 naming the
+    right path.
   - Dashboards: `GET|POST /api/dashboards`, `GET|PUT|DELETE /api/dashboards/{id}`
     (the single response carries `widgets`, the evaluated layout),
     `POST /api/dashboards/{id}/run` `{widget?, params?, sort?, limit?, offset?}`
@@ -261,6 +270,13 @@ work.
   (`PRIMARY KEY (script_id, name)`). JSON null is the single "absent" state:
   a never-set key and a null-valued key both read back as `null`, and there
   is no way to store a NULL distinct from "never set" — by design.
+  `$storage` is also where a script's API keys and tokens go — never the
+  code, which is shown, versioned and quoted in chat. That is a stored
+  secret held as itself: `script_storage.value` is plaintext, the script
+  page's Storage section shows it to the owner (like an API's key), and the
+  agent's `get_script_storage` reads it into a transcript. Set one from the
+  page without telling the agent when that matters. There is no separate
+  secrets store on purpose — one place for a script's state.
 - A script can be triggered by **inbound email** (migration 028,
   `internal/server/inbound_email.go`). `scripts.email_token` is a unique
   random local-part; the address is `{token}@in.sharats.me`, with the domain
@@ -285,7 +301,14 @@ work.
   `get_email`. The script page lists receipts under the email trigger and
   shows the envelope on each email run. `main(event)` receives
   `{type:"email", from, to, subject, text, html, attachments}` — attachments
-  are metadata only (`filename`, `contentType`). `script_runs.trigger` is
+  carry `filename`, `contentType`, `size` and two async methods, `text()`
+  and `base64()`, that fetch the content on demand — once, cached — through
+  `fetchReceivedAttachment` (Resend answers with a signed `download_url`;
+  10 MB cap, `inboundAttachmentMax`); a synthetic event's attachments have
+  no content unless `run_script` was given `text`. A body fetch that fails
+  leaves a placeholder receipt (`skipped` starts `body fetch failed`),
+  which the retry's claim replaces — the only receipt a claim overwrites.
+  `script_runs.trigger` is
   `schedule` | `manual` | `email`. Regenerating mints a new token and orphans
   the old, like `apis.api_key`.
 - The agent sees a database's schema one way
@@ -317,16 +340,27 @@ work.
   use (`verifyDashboardCode`; `jsrun.Check` plus schedule validation;
   prepared API SQL, never executed), `get_table_schema` by database title,
   and the consent-gated `execute_sql` (any SQL, DDL included, one
-  transaction per call, 60s), `run_script` and `delete_*`. Every tool
-  persists its own effect; the loop persists nothing. Database connections
+  transaction per call, 60s), `run_script`, `set_script_storage` and
+  `delete_*`. The debugging reads: `run_dashboard(id, widget, params)`
+  runs one widget as the view page would (read-only, 20 rows) — save-time
+  verification only parses SQL; `get_script_run(run)` is one run in full
+  (log tail 20000, result, receipt) where `get_script_runs` shows tails;
+  `get_script_storage(id)` every `$storage` key; `get_api_calls(id)` an
+  endpoint's receipts; `get_code_history(kind, id)` / `get_code_version`
+  the saved versions (`code_versions`, migration 037: written by every save
+  path whose code changed — `recordCodeVersion` in the three row writers —
+  last 20 per entity, cascade-deleted with it; restoring is an ordinary
+  `update_*` with an old version's code). Every tool persists its own
+  effect; the loop persists nothing. Database connections
   are never created or edited by it (credentials stay on the Databases
   page), but `delete_database` exists and is consent-gated like the other
   `delete_*` — it refuses while any dashboard, script or API still uses the
   connection.
 - Its ephemeral context is the workspace catalog: the time (UTC and the
   browser's zone, sent as `clientTimezone`), every database with its
-  schema index, then one line per dashboard, script and API with its id —
-  so listing questions need no tool. A thread's *focus* (`focus_kind`,
+  schema index, then one line per dashboard, script and API with its id
+  (a script's last run, an API's last call) — so listing questions need no
+  tool. A thread's *focus* (`focus_kind`,
   `focus_id`, set when opened from an entity's page) adds `# FOCUS` with
   that entity's full contents, so "this dashboard" means the one on
   screen. A create page opens a thread with focus id 0; the first entity

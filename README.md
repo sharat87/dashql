@@ -90,19 +90,24 @@ async function main(event) {
   carried across runs so a script never has to pollute one of your real
   databases with its own bookkeeping. `$storage.set({k: v})` writes,
   `$storage.get("k")` reads, and `$storage.set({k: null})` clears — a key
-  that was never set also reads back as `null`.
+  that was never set also reads back as `null`. It is also where a script's
+  API keys go: set one from the script page's Storage section and read it
+  with `$storage.get`, so it never sits in the code.
 - **Schedules are 5-field cron, always UTC.** You don't write cron; the agent
   does, converting "every weekday at 7pm my time" using your browser's
   timezone. The UI shows the next three fire times in local time.
 - **Email triggers**: a script can mint a unique address,
   `{token}@in.sharats.me`, and a message sent there runs it with an `event` of
   `{type: "email", from, to, subject, text, html, attachments}` (attachment
-  metadata only). Delivery is deduped, so a webhook retry can't double-fire.
+  `text()` / `base64()` fetch an attachment's content on demand, so a CSV
+  or a PDF in the mail is usable). Delivery is deduped, so a webhook retry
+  can't double-fire.
   Every delivery leaves a receipt — the message that ran, the one skipped
   because the script was disabled, or one sent to an address no script
   owns — listed on the script's page, so "did my mail arrive?" has an
   answer. Regenerating the address orphans the old one.
-- The last 20 runs per script are kept, with their logs and result.
+- The last 20 runs per script are kept, with their logs and result, and the
+  last 20 versions of the code, so a change can be undone.
 
 ### APIs — write endpoints
 
@@ -118,7 +123,9 @@ curl -X POST https://your-host/api/q/errors \
 ```
 
 The JSON body supplies the `$name` params. Each API has its own key, so you
-can revoke one app's access without touching the others.
+can revoke one app's access without touching the others. Every call leaves a
+receipt on the endpoint's page — when, the status, the error, the body your
+app actually sent — so a field name typo is found there, not guessed at.
 
 The key is **checked before the name**: without a valid key every name answers
 401, so your endpoints can't be enumerated; a valid key naming a different API
@@ -145,11 +152,12 @@ anything. It never creates or edits a database connection — credentials stay
 on the Databases page — though with your approval it can remove one nothing
 uses any more.
 
-It can debug an email-triggered script end to end: a script's runs name the
-message each one received, `get_inbound_emails` lists what reached an
-address (or what reached no address at all), `get_email` fetches a message
-in full from Resend (only for mail that ran one of your scripts), and
-`run_script` can replay it with the real body after a fix.
+It is equipped to debug, not just to write: it can run a dashboard's widget
+to see the numbers it shows, read a script run in full and the script's
+`$storage`, see what an API's callers actually sent, and pull an inbound
+email back from Resend (only for mail that ran one of your scripts) to
+replay it after a fix. Every save keeps a version of the code, so "put it
+back" is a question it can answer.
 
 A turn runs detached from the request, so closing the tab doesn't lose it; the
 transcript is checkpointed after every round, and a restart mid-turn is closed
@@ -210,7 +218,7 @@ there are no defaults or fallbacks.
 | `BASE_URL` | The public origin. Emailed links are built from this, never from the request's `Host` header. Must be an absolute http(s) origin; https here also turns on HSTS and `Secure` cookies. |
 | `DEEPINFRA_API_KEY` | The agent's LLM provider key. |
 | `AGENT_MODEL` | Which model the agent talks to. No default — a silent fallback would mean a deploy running something nobody picked. |
-| `RESEND_API_KEY` | Sending verification and reset mail, and fetching inbound email bodies (for a run, and for the agent's `get_email`). |
+| `RESEND_API_KEY` | Sending verification and reset mail, and fetching inbound email bodies and attachments (for a run, and for the agent's `get_email`). |
 | `RESEND_FROM` | Sender address; parsed at boot, so a malformed one fails here rather than on first signup. |
 | `RESEND_WEBHOOK_SECRET` | Svix secret for the inbound-email webhook — distinct from the sending key. It is the webhook's *only* authorization. |
 

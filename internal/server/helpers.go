@@ -64,6 +64,20 @@ func writeRunErr(w http.ResponseWriter, err error) {
 	writeErr(w, err)
 }
 
+// runErrStatus is writeRunErr as a value: the status and message a query
+// failure answers with, for callers that also record the answer.
+func runErrStatus(err error) (int, string) {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return http.StatusBadRequest, pgErr.Message
+	}
+	if errors.Is(err, errNotFound) {
+		return http.StatusNotFound, "not found"
+	}
+	log.Printf("query error: %v", err)
+	return http.StatusInternalServerError, "internal error"
+}
+
 // writeInferErr surfaces an error from save-time param inference — the Parse
 // against the target database that doubles as the query's verification. A
 // Postgres error (syntax, bad column/table), a db`Title` naming none of the

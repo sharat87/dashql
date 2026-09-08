@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -485,5 +487,224 @@ func TestInboundEmailHandlerRecordsUnownedMail(t *testing.T) {
 	}
 	if newestEmailID != lastEmailID {
 		t.Fatalf("newest unowned receipt = %q, want %q", newestEmailID, lastEmailID)
+	}
+}
+
+// TestInboundEmailFetchFailureReceipt covers a delivery whose body fetch
+// fails: the handler still 500s (so Resend retries) but leaves a placeholder
+// receipt (skipped LIKE "body fetch failed%", no run). A retry with the
+// same email_id, once the fetch succeeds, replaces the placeholder in place
+// (claimInboundEmail's ON CONFLICT) and starts a real run; a third identical
+// delivery is then a genuine duplicate (204, untouched).
+func TestInboundEmailFetchFailureReceipt(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	ctx := context.Background()
+
+	token, err := newEmailToken()
+	if err != nil {
+		t.Fatalf("newEmailToken: %v", err)
+	}
+	var scriptID int64
+	if err := s.db.QueryRow(ctx,
+		`INSERT INTO scripts (title, code, enabled, email_token, user_id) VALUES ($1, $2, true, $3, $4) RETURNING id`,
+		"Flaky fetch", "function main(e){ console.log('ran', e.subject) }", token, uid).Scan(&scriptID); err != nil {
+		t.Fatalf("create script: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM scripts WHERE id = $1`, scriptID) })
+
+	emailID := fmt.Sprintf("em_test_fetchfail_%d", time.Now().UnixNano())
+	recipient := composeEmailAddress(token)
+
+	var mode int32 // 0 = the fetch fails; 1 = it succeeds
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if atomic.LoadInt32(&mode) == 0 {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("resend is down"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(receivedEmailMessage{
+			ID: emailID, From: "buyer@example.com", To: []string{recipient}, Subject: "Order 1", Text: "hi",
+		})
+	}))
+	t.Cleanup(srv.Close)
+	oldURL := resendReceivingURL
+	resendReceivingURL = srv.URL + "/"
+	t.Cleanup(func() { resendReceivingURL = oldURL })
+	t.Setenv("RESEND_API_KEY", "testkey")
+	t.Setenv("RESEND_WEBHOOK_SECRET", inboundEmailTestWebhookSecret)
+
+	// First delivery: the fetch fails.
+	rec := postSignedInboundEmail(t, s, emailID, recipient, "Order 1")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("fetch failure: %d %s", rec.Code, rec.Body.String())
+	}
+
+	var gotScriptID *int64
+	var gotRunID *int64
+	var gotSkipped string
+	if err := s.db.QueryRow(ctx, `SELECT script_id, run_id, skipped FROM inbound_emails WHERE email_id = $1`, emailID).
+		Scan(&gotScriptID, &gotRunID, &gotSkipped); err != nil {
+		t.Fatalf("receipt row: %v", err)
+	}
+	if gotScriptID == nil || *gotScriptID != scriptID {
+		t.Fatalf("receipt script_id = %v, want %d", gotScriptID, scriptID)
+	}
+	if gotRunID != nil {
+		t.Fatalf("receipt run_id = %v, want nil", gotRunID)
+	}
+	if !strings.HasPrefix(gotSkipped, skippedFetchFailed) {
+		t.Fatalf("receipt skipped = %q, want prefix %q", gotSkipped, skippedFetchFailed)
+	}
+
+	// Retry (same email_id): the fetch now succeeds, so the run actually
+	// starts and the placeholder is replaced.
+	atomic.StoreInt32(&mode, 1)
+	rec = postSignedInboundEmail(t, s, emailID, recipient, "Order 1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp["handled"] != true {
+		t.Fatalf("retry body: %s (%v)", rec.Body.String(), err)
+	}
+	runIDf, ok := resp["runId"].(float64)
+	if !ok {
+		t.Fatalf("no runId in retry response: %s", rec.Body.String())
+	}
+	runID := int64(runIDf)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var status string
+		if err := s.db.QueryRow(ctx, `SELECT status FROM script_runs WHERE id = $1`, runID).Scan(&status); err != nil {
+			t.Fatalf("poll run: %v", err)
+		}
+		if status != "running" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("run did not finish in time")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := s.db.QueryRow(ctx, `SELECT script_id, run_id, skipped FROM inbound_emails WHERE email_id = $1`, emailID).
+		Scan(&gotScriptID, &gotRunID, &gotSkipped); err != nil {
+		t.Fatalf("receipt row after retry: %v", err)
+	}
+	if gotSkipped != "" {
+		t.Fatalf("receipt skipped after retry = %q, want empty", gotSkipped)
+	}
+	if gotRunID == nil || *gotRunID != runID {
+		t.Fatalf("receipt run_id after retry = %v, want %d", gotRunID, runID)
+	}
+	var rowCount int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM inbound_emails WHERE email_id = $1`, emailID).Scan(&rowCount); err != nil || rowCount != 1 {
+		t.Fatalf("receipt rows after retry: %d (%v)", rowCount, err)
+	}
+
+	// A third identical delivery is now a genuine duplicate.
+	rec = postSignedInboundEmail(t, s, emailID, recipient, "Order 1")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("duplicate: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM inbound_emails WHERE email_id = $1`, emailID).Scan(&rowCount); err != nil || rowCount != 1 {
+		t.Fatalf("receipt rows after duplicate: %d (%v)", rowCount, err)
+	}
+}
+
+// TestInboundEmailAttachmentsReachScript covers an inbound message with one
+// attachment reaching an email-triggered script's event: Resend's message
+// fetch names the attachment (id, filename, content type), the webhook
+// builds event.attachments with a lazy Content, and the script's
+// `await e.attachments[0].text()` fetches it through the attachment
+// endpoint and its signed download URL.
+func TestInboundEmailAttachmentsReachScript(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	ctx := context.Background()
+
+	token, err := newEmailToken()
+	if err != nil {
+		t.Fatalf("newEmailToken: %v", err)
+	}
+	const csv = "id,amount\n1,42\n"
+	code := "async function main(e){ console.log(await e.attachments[0].text(), e.attachments[0].size) }"
+	var scriptID int64
+	if err := s.db.QueryRow(ctx,
+		`INSERT INTO scripts (title, code, enabled, email_token, user_id) VALUES ($1, $2, true, $3, $4) RETURNING id`,
+		"Attachment reader", code, token, uid).Scan(&scriptID); err != nil {
+		t.Fatalf("create script: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM scripts WHERE id = $1`, scriptID) })
+
+	emailID := fmt.Sprintf("em_test_attach_%d", time.Now().UnixNano())
+	recipient := composeEmailAddress(token)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/download/att_1":
+			// The signed download URL: bytes, no auth.
+			_, _ = w.Write([]byte(csv))
+			return
+		case "/" + emailID + "/attachments/att_1":
+			if got := req.Header.Get("Authorization"); got != "Bearer testkey" {
+				t.Errorf("attachment Authorization = %q", got)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "att_1", "download_url": srv.URL + "/download/att_1"})
+			return
+		case "/" + emailID:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(receivedEmailMessage{
+				ID: emailID, From: "buyer@example.com", To: []string{recipient}, Subject: "Report", Text: "see attached",
+				Attachments: []receivedMessageAttachment{{ID: "att_1", Filename: "report.csv", ContentType: "text/csv", Size: int64(len(csv))}},
+			})
+		default:
+			t.Errorf("unexpected fetch path %q", req.URL.Path)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	oldURL := resendReceivingURL
+	resendReceivingURL = srv.URL + "/"
+	t.Cleanup(func() { resendReceivingURL = oldURL })
+	t.Setenv("RESEND_API_KEY", "testkey")
+	t.Setenv("RESEND_WEBHOOK_SECRET", inboundEmailTestWebhookSecret)
+
+	rec := postSignedInboundEmail(t, s, emailID, recipient, "Report")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delivery: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp["handled"] != true {
+		t.Fatalf("delivery body: %s (%v)", rec.Body.String(), err)
+	}
+	runIDf, ok := resp["runId"].(float64)
+	if !ok {
+		t.Fatalf("no runId in response: %s", rec.Body.String())
+	}
+	runID := int64(runIDf)
+
+	deadline := time.Now().Add(2 * time.Second)
+	var log string
+	for {
+		var status string
+		if err := s.db.QueryRow(ctx, `SELECT status, log FROM script_runs WHERE id = $1`, runID).Scan(&status, &log); err != nil {
+			t.Fatalf("poll run: %v", err)
+		}
+		if status != "running" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("run did not finish in time")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(log, csv) {
+		t.Fatalf("log should contain the attachment's content: %q", log)
+	}
+	if !strings.Contains(log, strconv.Itoa(len(csv))) {
+		t.Fatalf("log should contain the attachment's size: %q", log)
 	}
 }

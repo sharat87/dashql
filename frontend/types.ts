@@ -118,6 +118,19 @@ export interface Script {
 	updatedAt: string
 }
 
+// One call answered by an API's public endpoint (POST /api/q/{name}), newest
+// first, capped at 20 (GET /api/apis/:id/calls). `body` is the JSON body the
+// caller sent — absent when it wasn't JSON or was over 64 KB. `rowsAffected`
+// is present on success; `error` is "" on success.
+export interface ApiCall {
+	id: number
+	calledAt: string
+	status: number
+	error: string
+	body?: unknown
+	rowsAffected?: number
+}
+
 // One execution of a script. `log` is the captured console output. A run is
 // inserted as "running" and finalized to "ok"/"error" when it ends. `result`
 // is whatever main(event) returned, as already-marshalled JSON (absent when

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -51,8 +52,17 @@ const (
 	// threadDescriptionMax bounds a description in the workspace catalog.
 	threadDescriptionMax = 120
 
-	toolReplaceInCode = "replace_in_code"
-	toolRunScript     = "run_script"
+	// threadRunFullLogMax bounds the log of one run read by get_script_run,
+	// and a run's result wherever it is shown.
+	threadRunFullLogMax = 20000
+	// threadResultMax bounds a run's result in a runs listing.
+	threadResultMax = 2000
+	// threadDashboardRows bounds the rows run_dashboard returns per table.
+	threadDashboardRows = 20
+
+	toolReplaceInCode    = "replace_in_code"
+	toolRunScript        = "run_script"
+	toolSetScriptStorage = "set_script_storage"
 	// scriptAgentLogMax bounds how much of a run's log goes back to the model.
 	scriptAgentLogMax = 4000
 )
@@ -97,7 +107,7 @@ func (t *threadTarget) noteCreated(kind string, id int64) {
 // that can't be undone by another tool call.
 func (t *threadTarget) needsApproval(tool string) bool {
 	switch tool {
-	case toolExecuteSQL, toolRunScript,
+	case toolExecuteSQL, toolRunScript, toolSetScriptStorage,
 		"delete_dashboard", "delete_script", "delete_api", "delete_database":
 		return true
 	}
@@ -167,14 +177,19 @@ func threadSystemPrompt() string {
 	b.WriteString("unless the user asks otherwise.\n")
 	b.WriteString("- Every code change is verified before it is applied: the code is RUN (fetches and queries included) ")
 	b.WriteString("and every table's SQL is checked against the database it names. On failure nothing is applied and the ")
-	b.WriteString("tool reports the error.\n\n")
+	b.WriteString("tool reports the error.\n")
+	b.WriteString("- Verification parses SQL; it does not run it. To see what a dashboard actually shows — wrong ")
+	b.WriteString("totals, an empty table, a runtime error — call run_dashboard (one widget per call, by index, ")
+	b.WriteString("with param values; read-only, first 20 rows) before touching the code.\n\n")
 
-	b.WriteString("SCRIPTS (create_script, update_script, replace_in_code with kind \"script\", run_script, get_script_runs, get_inbound_emails, get_email)\n")
+	b.WriteString("SCRIPTS (create_script, update_script, replace_in_code with kind \"script\", run_script, get_script_runs, get_script_run, get_script_storage, set_script_storage, get_inbound_emails, get_email)\n")
 	b.WriteString("- A script runs in goja: plain ECMAScript, no Node, no browser. The code must define ")
 	b.WriteString("`function main(event) {}` (async allowed), called with the event that triggered the run; the return ")
 	b.WriteString("value is ignored — a script's outcome is its side effects. `event.type` is \"schedule\", \"manual\" or ")
 	b.WriteString("\"email\"; an `email` event also has `from` (string), `to` (string[]), `subject`, `text` and `html` ")
-	b.WriteString("(the body), and `attachments` ([{filename, contentType}] — names only).\n")
+	b.WriteString("(the body), and `attachments` ([{filename, contentType, size, text(), base64()}]: ")
+	b.WriteString("`await a.text()` / `await a.base64()` fetch the content on demand, 10 MB cap — a CSV or JSON ")
+	b.WriteString("attachment is read with text(), a PDF forwarded with base64()).\n")
 	b.WriteString("- Globals: console.log/info/warn/error, fetch, sleep, btoa, atob. No require/import, no filesystem, ")
 	b.WriteString("no process/env, no setTimeout/setInterval (use `await sleep(ms)`). Top-level `await` works. ")
 	b.WriteString("`await fetch(url, {method, headers, body})` returns {status, ok, statusText, url, headers} with ")
@@ -188,7 +203,11 @@ func threadSystemPrompt() string {
 	b.WriteString("returning more than 10000 rows is an error.\n")
 	b.WriteString("- $storage is the script's private key/value store across runs: `await $storage.set({name: value, …})` ")
 	b.WriteString("writes keys atomically (any JSON value; null clears a key), `await $storage.get(name)` reads one ")
-	b.WriteString("(null when absent). For cursors, last-seen ids, counters — not for data that belongs in a database.\n")
+	b.WriteString("(null when absent). For cursors, last-seen ids, counters — not for data that belongs in a database. ")
+	b.WriteString("It is also where a script's API keys and tokens live: NEVER put a secret in code (the code is ")
+	b.WriteString("shown, versioned and quoted in chat). Read it with `await $storage.get(\"apiKey\")`, and have ")
+	b.WriteString("the user set it with set_script_storage (or tell them to). get_script_storage reads every key ")
+	b.WriteString("when a run's state (a cursor, a last-seen id) is the question.\n")
 	b.WriteString("- The schedule is a 5-field cron expression (minute hour day-of-month month day-of-week) or ")
 	b.WriteString("@hourly/@daily/@weekly, IN UTC; empty means run by hand only. A script's title and description must ")
 	b.WriteString("match what its code does: fix them whenever you write or change code.\n")
@@ -203,7 +222,9 @@ func threadSystemPrompt() string {
 	b.WriteString("with run_script and an email event built from what get_email returned. If no run matches the ")
 	b.WriteString("mail the user describes, get_inbound_emails with the script lists every message that reached its ")
 	b.WriteString("address, including ones skipped because the script was disabled; without a script it lists mail ")
-	b.WriteString("that matched no script at all — a stale (regenerated) or mistyped address.\n\n")
+	b.WriteString("that matched no script at all — a stale (regenerated) or mistyped address.\n")
+	b.WriteString("- get_script_runs shows the tail of each log; get_script_run (by run id) shows one run in full — ")
+	b.WriteString("its whole log, its result, and its email — when the cause is above the tail.\n\n")
 
 	b.WriteString("APIS (create_api, update_api, replace_in_code with kind \"api\")\n")
 	b.WriteString("- An API is ONE write statement — INSERT, UPDATE or DELETE — exposed at POST /api/q/{name}, ")
@@ -211,6 +232,9 @@ func threadSystemPrompt() string {
 	b.WriteString("- Bind parameters use $name placeholders (not $1). Each $placeholder becomes a field of the request's ")
 	b.WriteString("JSON body, so name them the way the caller should send them. Params are derived from the SQL; you ")
 	b.WriteString("never declare them. RETURNING is pointless: the endpoint answers with the rows affected.\n")
+	b.WriteString("- Every call leaves a receipt: get_api_calls shows when the endpoint was hit, the status it ")
+	b.WriteString("answered, the error, the body the caller sent and the rows affected. \"My app posted and ")
+	b.WriteString("nothing appeared\" starts there — a wrong field name in the body is the usual cause.\n")
 	b.WriteString("- `name` is the URL path: a lowercase hyphenated slug (^[a-z0-9][a-z0-9-]*$, no underscores) named ")
 	b.WriteString("for what it records, e.g. report-error. Renaming moves a live URL, so never rename one unless asked.\n")
 	b.WriteString("- Every SQL change is verified by preparing it against the database — never executed, so verifying ")
@@ -242,6 +266,9 @@ func threadSystemPrompt() string {
 	b.WriteString("list. If the user denies a call (they may give a reason), adjust and do not retry the same call. ")
 	b.WriteString("Deleting a database only works when nothing uses it; deleting a dashboard, script or API also ")
 	b.WriteString("deletes its history.\n")
+	b.WriteString("- Every save that changes code is kept: get_code_history(kind, id) lists an entity's versions ")
+	b.WriteString("(newest first, the newest being the current code) and get_code_version returns one. To undo a ")
+	b.WriteString("change, fetch the wanted version and apply it with update_dashboard / update_script / update_api.\n")
 	b.WriteString("- When a question can be answered from the workspace listing alone (what exists, when a script last ")
 	b.WriteString("ran), answer it without tool calls.\n")
 
@@ -264,12 +291,26 @@ func threadTools() []chatTool {
 			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
 		threadTool("get_script_runs", "Read a script's recent runs, newest first: trigger, status, when, duration, error and the tail of each log. A run triggered by email also carries the message it received (id, from, to, subject); pass the id to get_email for the body.",
 			`{"type":"object","properties":{`+threadIDParam+`,"limit":{"type":"integer","description":"How many runs (default 5, at most 20)."}},"required":["id"]}`),
+		threadTool("get_script_run", "Read one run in full by its run id (from get_script_runs): the whole log (last 20000 chars), the result main returned, and the email it received if any.",
+			`{"type":"object","properties":{"run":{"type":"integer","description":"The run's id."}},"required":["run"]}`),
+		threadTool("get_script_storage", "Read every key of a script's $storage: its cursors, counters and stored secrets.",
+			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
+		threadTool(toolSetScriptStorage, "Write keys into a script's $storage (any JSON value; null clears a key; other keys are untouched). This is where a script's API keys and cursors go. Never runs without the user's approval.",
+			`{"type":"object","properties":{`+threadIDParam+`,"values":{"type":"object","description":"Keys to set, e.g. {\"apiKey\": \"…\", \"cursor\": null}.","additionalProperties":true}},"required":["id","values"]}`),
 		threadTool("get_inbound_emails", "List inbound mail receipts, newest first. With `script`: every message that reached that script's address, each with the run it started or why it was skipped (script disabled). Without `script`: mail that matched no script at all — a stale or mistyped address — so a missing message can be found.",
 			`{"type":"object","properties":{"script":{"type":"integer","description":"A script id (see # WORKSPACE); omit for mail no script owns."},"limit":{"type":"integer","description":"How many (default 5, at most 20)."}},"required":[]}`),
 		threadTool("get_email", "Fetch an inbound email in full from Resend: from, to, subject, when it arrived, its text and html bodies (each cut at 20000 characters) and attachment names. Only emails that ran one of the user's scripts can be read; the id comes from get_script_runs or get_script.",
 			`{"type":"object","properties":{"id":{"type":"string","description":"The email's id, as shown on an email-triggered run."}},"required":["id"]}`),
 		threadTool("get_api", "Read an API in full: name (URL path), title, description, database, SQL and params. The key is not included (the user sees it on the API's page).",
 			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
+		threadTool("get_api_calls", "Read an API's recent calls, newest first: when, the status answered, the error if any, the JSON body the caller sent and the rows affected.",
+			`{"type":"object","properties":{`+threadIDParam+`,"limit":{"type":"integer","description":"How many calls (default 5, at most 20)."}},"required":["id"]}`),
+		threadTool("run_dashboard", "Run one widget of a dashboard as the view page would: a table's SQL on its database (read-only, first 20 rows, with the param values given), or a data/markdown widget's content. The result also lists every widget so another index can be chosen.",
+			`{"type":"object","properties":{`+threadIDParam+`,"widget":{"type":"integer","description":"Index into the dashboard's widgets (default 0)."},"params":{"type":"object","description":"Values for the dashboard's $name params, by name.","additionalProperties":true}},"required":["id"]}`),
+		threadTool("get_code_history", "List an entity's saved code versions, newest first (the newest is the current code): version id, when, size.",
+			`{"type":"object","properties":{"kind":{"type":"string","enum":["dashboard","script","api"]},`+threadIDParam+`},"required":["kind","id"]}`),
+		threadTool("get_code_version", "Read one saved version of an entity's code (a dashboard's or script's JavaScript, an API's SQL), by version id from get_code_history.",
+			`{"type":"object","properties":{"kind":{"type":"string","enum":["dashboard","script","api"]},`+threadIDParam+`,"version":{"type":"integer","description":"The version id."}},"required":["kind","id","version"]}`),
 		getTableSchemaTool(),
 
 		threadTool("create_dashboard", "Create a dashboard from complete JavaScript code. The code is run and every table's SQL verified before the dashboard is saved; on failure nothing is created and the error is reported.",
@@ -298,7 +339,7 @@ func threadTools() []chatTool {
 				`"subject":{"type":"string","description":"email: subject line."},`+
 				`"text":{"type":"string","description":"email: plain-text body."},`+
 				`"html":{"type":"string","description":"email: HTML body."},`+
-				`"attachments":{"type":"array","description":"email: attachment metadata (no content).","items":{"type":"object","properties":{"filename":{"type":"string"},"contentType":{"type":"string"}},"required":["filename"]}}`+
+				`"attachments":{"type":"array","description":"email: attachments; give text to make its content readable by the script's a.text()/a.base64().","items":{"type":"object","properties":{"filename":{"type":"string"},"contentType":{"type":"string"},"text":{"type":"string","description":"The attachment's content as text (a CSV, JSON, …)."}},"required":["filename"]}}`+
 				`},"required":["type"]}`+
 				`},"required":["id"]}`),
 		threadTool("delete_dashboard", "Delete a dashboard, permanently. Never runs without the user's approval.",
@@ -520,8 +561,9 @@ func (t *threadTarget) catalogScripts(ctx context.Context) ([]catalogEntry, erro
 
 func (t *threadTarget) catalogApis(ctx context.Context) ([]catalogEntry, error) {
 	rows, err := t.s.db.Query(ctx, `
-		SELECT a.id, a.name, a.title, a.description, coalesce(db.title, '')
+		SELECT a.id, a.name, a.title, a.description, coalesce(db.title, ''), lc.status, lc.called_at
 		FROM apis a LEFT JOIN databases db ON db.id = a.database_id
+		LEFT JOIN LATERAL (SELECT status, called_at FROM api_calls c WHERE c.api_id = a.id ORDER BY c.id DESC LIMIT 1) lc ON true
 		WHERE a.user_id = $1
 		ORDER BY a.title`, t.userID)
 	if err != nil {
@@ -532,11 +574,16 @@ func (t *threadTarget) catalogApis(ctx context.Context) ([]catalogEntry, error) 
 	for rows.Next() {
 		var e catalogEntry
 		var name, desc, dbTitle string
-		if err := rows.Scan(&e.ID, &name, &e.Title, &desc, &dbTitle); err != nil {
+		var lastStatus *int
+		var lastAt *time.Time
+		if err := rows.Scan(&e.ID, &name, &e.Title, &desc, &dbTitle, &lastStatus, &lastAt); err != nil {
 			return nil, err
 		}
 		t.remember("api", e.ID, e.Title)
 		e.Line = fmt.Sprintf("- %d %q name %s on db`%s`", e.ID, e.Title, name, dbTitle)
+		if lastStatus != nil && lastAt != nil {
+			e.Line += fmt.Sprintf("; last call %d at %s", *lastStatus, lastAt.UTC().Format(time.RFC3339))
+		}
 		if d := clip(desc, threadDescriptionMax); d != "" {
 			e.Line += " — " + d
 		}
@@ -625,7 +672,13 @@ func (a threadArgs) event() (*jsrun.Event, error) {
 			return nil, errors.New("every event attachment needs a filename")
 		}
 		ct, _ := m["contentType"].(string)
-		ev.EmailAttachments = append(ev.EmailAttachments, jsrun.EmailAttachment{Filename: name, ContentType: ct})
+		att := jsrun.EmailAttachment{Filename: name, ContentType: ct}
+		if text, ok := m["text"].(string); ok {
+			content := []byte(text)
+			att.Size = int64(len(content))
+			att.Content = func(context.Context) ([]byte, error) { return content, nil }
+		}
+		ev.EmailAttachments = append(ev.EmailAttachments, att)
 	}
 	return ev, nil
 }
@@ -639,6 +692,16 @@ func asList(v any) []any {
 func (a threadArgs) id() (int64, bool) {
 	id, ok := a.integer("id")
 	return id, ok && id > 0
+}
+
+// toolArgInt is an integer argument of a call, 0 when absent.
+func toolArgInt(call ChatToolCall, key string) int64 {
+	args, ok := parseThreadArgs(call)
+	if !ok {
+		return 0
+	}
+	n, _ := args.integer(key)
+	return n
 }
 
 // toolArgID is the id argument of a call, 0 when absent.
@@ -671,6 +734,18 @@ func (t *threadTarget) execute(ctx context.Context, call ChatToolCall) string {
 		return t.getInboundEmails(ctx, args)
 	case "get_email":
 		return t.getEmail(ctx, args)
+	case "get_script_run":
+		return t.getScriptRun(ctx, args)
+	case "get_script_storage":
+		return t.getScriptStorage(ctx, args)
+	case "get_api_calls":
+		return t.getApiCalls(ctx, args)
+	case "run_dashboard":
+		return t.runDashboard(ctx, args)
+	case "get_code_history":
+		return t.getCodeHistory(ctx, args)
+	case "get_code_version":
+		return t.getCodeVersion(ctx, args)
 	case "get_api":
 		return t.getApi(ctx, args)
 	case toolGetTableSchema:
@@ -793,8 +868,11 @@ func (t *threadTarget) getScript(ctx context.Context, args threadArgs) string {
 
 func runSummary(run *ScriptRun, logMax int) map[string]any {
 	m := map[string]any{
-		"trigger": run.Trigger, "status": run.Status,
+		"id": run.ID, "trigger": run.Trigger, "status": run.Status,
 		"startedAt": run.StartedAt.UTC().Format(time.RFC3339),
+	}
+	if len(run.Result) > 0 {
+		m["result"] = headString(string(run.Result), threadResultMax)
 	}
 	if run.DurationMs != nil {
 		m["duration"] = (time.Duration(*run.DurationMs) * time.Millisecond).String()
@@ -909,6 +987,276 @@ func (t *threadTarget) getInboundEmails(ctx context.Context, args threadArgs) st
 	return jsonResult(out)
 }
 
+// textLikeAttachment says whether an attachment's content is worth showing
+// the model as text.
+func textLikeAttachment(contentType string) bool {
+	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0]))
+	switch {
+	case strings.HasPrefix(ct, "text/"):
+		return true
+	case ct == "application/json", ct == "application/xml", ct == "application/csv":
+		return true
+	}
+	return false
+}
+
+// getScriptRun reads one run in full, scoped to the user's scripts.
+func (t *threadTarget) getScriptRun(ctx context.Context, args threadArgs) string {
+	runID, ok := args.integer("run")
+	if !ok || runID <= 0 {
+		return "error: missing run"
+	}
+	run, err := scanScriptRun(t.s.db.QueryRow(ctx,
+		`SELECT `+scriptRunColumns+` FROM script_runs
+		 WHERE id = $1 AND script_id IN (SELECT id FROM scripts WHERE user_id = $2)`, runID, t.userID))
+	if err != nil {
+		return notFoundOr(err, "run")
+	}
+	out := runSummary(run, threadRunFullLogMax)
+	out["script"] = t.entityLabel("script", run.ScriptID)
+	if len(run.Result) > 0 {
+		out["result"] = headString(string(run.Result), threadRunFullLogMax)
+	}
+	emails, err := t.s.inboundEmailsForRuns(ctx, []int64{run.ID})
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if email, ok := emails[run.ID]; ok {
+		out["email"] = receiptSummary(email)
+	}
+	return jsonResult(out)
+}
+
+// getScriptStorage reads every key of a script's $storage.
+func (t *threadTarget) getScriptStorage(ctx context.Context, args threadArgs) string {
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	if _, err := t.s.fetchScript(ctx, t.userID, id); err != nil {
+		return notFoundOr(err, "script")
+	}
+	values, err := t.s.readScriptStorage(ctx, id)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if len(values) == 0 {
+		return "the script's storage is empty"
+	}
+	return jsonResult(values)
+}
+
+// setScriptStorage writes keys into a script's $storage; consent-gated,
+// reached only through runApproved.
+func (t *threadTarget) setScriptStorage(ctx context.Context, args threadArgs) string {
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	if _, err := t.s.fetchScript(ctx, t.userID, id); err != nil {
+		return notFoundOr(err, "script")
+	}
+	values, ok := args["values"].(map[string]any)
+	if !ok || len(values) == 0 {
+		return "error: values must be a non-empty object"
+	}
+	if err := (scriptStorageProvider{s: t.s, scriptID: id}).Set(ctx, values); err != nil {
+		return "error: " + err.Error()
+	}
+	return "ok: set " + storageKeysOf(values)
+}
+
+func storageKeysOf(values map[string]any) string {
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ", ")
+}
+
+// getApiCalls reads an API's receipts.
+func (t *threadTarget) getApiCalls(ctx context.Context, args threadArgs) string {
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	if _, err := t.s.fetchApi(ctx, t.userID, id); err != nil {
+		return notFoundOr(err, "api")
+	}
+	limit, ok := args.integer("limit")
+	if !ok || limit <= 0 {
+		limit = threadRunsDefault
+	}
+	if limit > apiCallsRetained {
+		limit = apiCallsRetained
+	}
+	calls, err := t.s.listApiCalls(ctx, id, int(limit))
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if len(calls) == 0 {
+		return "no calls yet"
+	}
+	out := make([]map[string]any, 0, len(calls))
+	for _, c := range calls {
+		m := map[string]any{"id": c.ID, "calledAt": c.CalledAt.UTC().Format(time.RFC3339), "status": c.Status}
+		if c.Error != "" {
+			m["error"] = c.Error
+		}
+		if c.Body != nil {
+			m["body"] = c.Body
+		} else {
+			m["body"] = "(not kept: not JSON, or over 64 KB)"
+		}
+		if c.RowsAffected != nil {
+			m["rowsAffected"] = *c.RowsAffected
+		}
+		out = append(out, m)
+	}
+	return jsonResult(out)
+}
+
+// runDashboard runs one widget the way the view page does.
+func (t *threadTarget) runDashboard(ctx context.Context, args threadArgs) string {
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	d, err := t.s.fetchDashboard(ctx, t.userID, id)
+	if err != nil {
+		return notFoundOr(err, "dashboard")
+	}
+	res, err := t.s.evalDashboard(ctx, t.userID, d.Code)
+	if err != nil {
+		return "error: evaluating the dashboard's code: " + err.Error()
+	}
+	idx := 0
+	if n, ok := args.integer("widget"); ok {
+		idx = int(n)
+	}
+	if idx < 0 || idx >= len(res.Widgets) {
+		return fmt.Sprintf("error: widget %d does not exist (the dashboard has %d)", idx, len(res.Widgets))
+	}
+	overview := make([]string, 0, len(res.Widgets))
+	for i, w := range res.Widgets {
+		switch w.Type {
+		case "table":
+			overview = append(overview, fmt.Sprintf("%d: table on db`%s`", i, w.DB))
+		case "data":
+			overview = append(overview, fmt.Sprintf("%d: data (%d rows)", i, len(w.Rows)))
+		default:
+			overview = append(overview, fmt.Sprintf("%d: %s", i, w.Type))
+		}
+	}
+	w := res.Widgets[idx]
+	out := map[string]any{"widget": idx, "type": w.Type, "widgets": overview}
+	switch w.Type {
+	case "markdown":
+		out["text"] = w.Text
+	case "data":
+		rows := w.Rows
+		if len(rows) > threadDashboardRows {
+			rows = rows[:threadDashboardRows]
+		}
+		out["columns"] = w.Columns
+		out["rows"] = rows
+		out["total"] = len(w.Rows)
+	case "table":
+		values, _ := args["params"].(map[string]any)
+		if values == nil {
+			values = map[string]any{}
+		}
+		params := joinParamTypes(w.SQL, d.Params)
+		binds := bindParams(params, values)
+		conn, err := t.s.connectWidgetDatabase(ctx, t.userID, w)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		defer conn.Close(ctx)
+		limit := threadDashboardRows
+		req := runRequest{Widget: idx, Params: values, Limit: &limit}
+		resp, err := runPagedQuery(ctx, conn, w.SQL, params, binds, &req)
+		if err != nil {
+			_, msg := runErrStatus(err)
+			return "error: " + msg
+		}
+		out["db"] = w.DB
+		for k, v := range resp {
+			out[k] = v
+		}
+	}
+	return jsonResult(out)
+}
+
+// ownsEntity checks that an entity of the given kind is the user's.
+func (t *threadTarget) ownsEntity(ctx context.Context, kind string, id int64) string {
+	var err error
+	switch kind {
+	case "dashboard":
+		_, err = t.s.fetchDashboard(ctx, t.userID, id)
+	case "script":
+		_, err = t.s.fetchScript(ctx, t.userID, id)
+	case "api":
+		_, err = t.s.fetchApi(ctx, t.userID, id)
+	default:
+		return "error: kind must be dashboard, script or api"
+	}
+	if err != nil {
+		return notFoundOr(err, kind)
+	}
+	return ""
+}
+
+// getCodeHistory lists an entity's saved code versions.
+func (t *threadTarget) getCodeHistory(ctx context.Context, args threadArgs) string {
+	kind, _ := args.str("kind")
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	if msg := t.ownsEntity(ctx, kind, id); msg != "" {
+		return msg
+	}
+	versions, err := t.s.listCodeVersions(ctx, kind, id)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if len(versions) == 0 {
+		return "no versions recorded (the entity predates code history and has not been saved since)"
+	}
+	out := make([]map[string]any, 0, len(versions))
+	for i, v := range versions {
+		m := map[string]any{"version": v.ID, "savedAt": v.SavedAt.UTC().Format(time.RFC3339), "chars": v.Chars, "lines": v.Lines}
+		if i == 0 {
+			m["current"] = true
+		}
+		out = append(out, m)
+	}
+	return jsonResult(out)
+}
+
+// getCodeVersion reads one saved version's code.
+func (t *threadTarget) getCodeVersion(ctx context.Context, args threadArgs) string {
+	kind, _ := args.str("kind")
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	version, ok := args.integer("version")
+	if !ok || version <= 0 {
+		return "error: missing version"
+	}
+	if msg := t.ownsEntity(ctx, kind, id); msg != "" {
+		return msg
+	}
+	v, err := t.s.fetchCodeVersion(ctx, kind, id, version)
+	if err != nil {
+		return notFoundOr(err, "version")
+	}
+	return jsonResult(map[string]any{"version": v.ID, "savedAt": v.SavedAt.UTC().Format(time.RFC3339), "code": v.Code})
+}
+
 // getEmail fetches one inbound message from Resend. Ownership is the
 // receipt: an email is readable only if it ran one of this user's scripts,
 // so an id from another user (or any id Resend happens to hold under this
@@ -938,7 +1286,17 @@ func (t *threadTarget) getEmail(ctx context.Context, args threadArgs) string {
 	}
 	attachments := []map[string]any{}
 	for _, a := range msg.Attachments {
-		attachments = append(attachments, map[string]any{"filename": a.Filename, "contentType": a.ContentType, "size": a.Size})
+		att := map[string]any{"filename": a.Filename, "contentType": a.ContentType, "size": a.Size}
+		// Text-like attachments (a CSV, JSON, …) come along, cut like the
+		// bodies; binary ones are named only — the script reads those.
+		if textLikeAttachment(a.ContentType) {
+			if content, err := t.s.fetchReceivedAttachment(ctx, id, a.ID); err != nil {
+				att["error"] = err.Error()
+			} else {
+				att["text"] = headString(string(content), threadEmailBodyMax)
+			}
+		}
+		attachments = append(attachments, att)
 	}
 	out := map[string]any{
 		"id": id, "from": msg.From, "to": msg.To, "subject": msg.Subject,
@@ -1380,6 +1738,8 @@ func (t *threadTarget) runApproved(ctx context.Context, call ChatToolCall) strin
 		}
 		sql, _ := args.str("sql")
 		return t.s.executeDatabaseSQL(ctx, t.userID, dbID, sql)
+	case toolSetScriptStorage:
+		return t.setScriptStorage(ctx, args)
 	case toolRunScript:
 		id, ok := args.id()
 		if !ok {
@@ -1456,6 +1816,21 @@ func (t *threadTarget) describePending(call ChatToolCall) agentPendingQuery {
 	}
 }
 
+// storageKeys names the keys a set_script_storage call writes, for its label.
+func storageKeys(call ChatToolCall) string {
+	args, ok := parseThreadArgs(call)
+	if !ok {
+		return ""
+	}
+	values, _ := args["values"].(map[string]any)
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ", ")
+}
+
 // describeCall labels a tool call for the progress stream and the rendered
 // transcript, naming the entity when the title is known.
 func (t *threadTarget) describeCall(call ChatToolCall) string {
@@ -1477,6 +1852,20 @@ func (t *threadTarget) describeCall(call ChatToolCall) string {
 		return "Reading mail no script owns"
 	case "get_email":
 		return "Reading inbound email " + toolArgString(call, "id")
+	case "get_script_run":
+		return "Reading run #" + strconv.FormatInt(toolArgInt(call, "run"), 10)
+	case "get_script_storage":
+		return "Reading storage of " + t.entityLabel("script", id)
+	case toolSetScriptStorage:
+		return "Setting storage keys " + storageKeys(call) + " on " + t.entityLabel("script", id)
+	case "get_api_calls":
+		return "Reading calls of " + t.entityLabel("api", id)
+	case "run_dashboard":
+		return "Running " + t.entityLabel("dashboard", id)
+	case "get_code_history":
+		return "Reading history of " + t.entityLabel(toolArgString(call, "kind"), id)
+	case "get_code_version":
+		return "Reading a version of " + t.entityLabel(toolArgString(call, "kind"), id)
 	case "get_api":
 		return "Reading " + t.entityLabel("api", id)
 	case toolGetTableSchema:

@@ -13,6 +13,7 @@ import type {
 	AgentThread,
 	AgentPendingQuery,
 	Api,
+	ApiCall,
 	ChatMessage,
 	Dashboard,
 	Database,
@@ -329,6 +330,13 @@ export async function regenerateApiKey(id: number | string): Promise<string> {
 	return d.apiKey
 }
 
+// listApiCalls lists the endpoint's answered calls, newest first (at most
+// 20).
+export async function listApiCalls(id: number | string): Promise<ApiCall[]> {
+	const d = await request<{ calls: ApiCall[] }>(`/api/apis/${id}/calls`)
+	return d.calls
+}
+
 // The payload for creating/updating a configured database. `password` is
 // accepted from the client but never returned; a blank password on update
 // means "keep the stored one".
@@ -489,6 +497,30 @@ export function testScript(code: string): Promise<TestRunResult> {
 		method: "POST",
 		body: { code },
 	})
+}
+
+// getScriptStorage returns every $storage key the script has set, with its
+// current JSON value.
+export async function getScriptStorage(
+	id: number | string,
+): Promise<Record<string, unknown>> {
+	const d = await request<{ storage: Record<string, unknown> }>(
+		`/api/scripts/${id}/storage`,
+	)
+	return d.storage
+}
+
+// putScriptStorage sets the given keys (a null value clears that key; other
+// keys are left untouched) and returns the whole store as it stands after.
+export async function putScriptStorage(
+	id: number | string,
+	values: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+	const d = await request<{ storage: Record<string, unknown> }>(
+		`/api/scripts/${id}/storage`,
+		{ method: "PUT", body: { values } },
+	)
+	return d.storage
 }
 
 // --- the global agent's threads --------------------------------------------

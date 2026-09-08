@@ -294,6 +294,9 @@ func (s *Server) saveDashboardRow(ctx context.Context, userID int64, d *Dashboar
 	if err := syncDashboardDatabases(ctx, tx, userID, d.ID, d.Code); err != nil {
 		return err
 	}
+	if err := recordCodeVersion(ctx, tx, "dashboard", d.ID, d.Code); err != nil {
+		return err
+	}
 	if err := tx.QueryRow(ctx, `
 		SELECT coalesce(array_agg(db.title ORDER BY db.title), '{}')
 		FROM dashboard_databases dd JOIN databases db ON db.id = dd.database_id

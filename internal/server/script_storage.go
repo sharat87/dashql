@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -110,3 +111,79 @@ func (p *memoryStorageProvider) Set(_ context.Context, values map[string]any) er
 
 var _ jsrun.StorageProvider = scriptStorageProvider{}
 var _ jsrun.StorageProvider = &memoryStorageProvider{}
+
+// readScriptStorage reads every key of a script's storage as raw JSON.
+func (s *Server) readScriptStorage(ctx context.Context, scriptID int64) (map[string]json.RawMessage, error) {
+	rows, err := s.db.Query(ctx, `SELECT name, value FROM script_storage WHERE script_id = $1 ORDER BY name`, scriptID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]json.RawMessage{}
+	for rows.Next() {
+		var name string
+		var raw []byte
+		if err := rows.Scan(&name, &raw); err != nil {
+			return nil, err
+		}
+		out[name] = json.RawMessage(raw)
+	}
+	return out, rows.Err()
+}
+
+// getScriptStorage handles GET /api/scripts/{id}/storage — every key, as
+// stored. This is where a script's secrets live, so the page shows them
+// only to the owner, like an API's key.
+func (s *Server) getScriptStorage(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r.URL.Path, "/api/scripts/")
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if _, err := s.fetchScript(r.Context(), currentUser(r).ID, id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	values, err := s.readScriptStorage(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"storage": values})
+}
+
+// putScriptStorage handles PUT /api/scripts/{id}/storage {values} — sets the
+// given keys (null clears one; others are untouched), exactly like
+// $storage.set, and answers with the whole store.
+func (s *Server) putScriptStorage(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r.URL.Path, "/api/scripts/")
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if _, err := s.fetchScript(r.Context(), currentUser(r).ID, id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	var req struct {
+		Values map[string]any `json:"values"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(req.Values) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "values must be a non-empty object")
+		return
+	}
+	if err := (scriptStorageProvider{s: s, scriptID: id}).Set(r.Context(), req.Values); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	values, err := s.readScriptStorage(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"storage": values})
+}

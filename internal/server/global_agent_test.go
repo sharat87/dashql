@@ -709,10 +709,24 @@ func TestThreadTargetGetEmail(t *testing.T) {
 		t.Fatalf("test html too short: %d bytes", len(html))
 	}
 	var reqCount int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		atomic.AddInt32(&reqCount, 1)
-		if req.URL.Path != "/"+emailID {
-			t.Errorf("fetch path = %q, want %q", req.URL.Path, "/"+emailID)
+		switch req.URL.Path {
+		case "/download/att_1":
+			// The signed download URL: bytes, no auth.
+			_, _ = w.Write([]byte("id,amount\n1,42\n"))
+			return
+		case "/" + emailID + "/attachments/att_1":
+			if got := req.Header.Get("Authorization"); got != "Bearer testkey" {
+				t.Errorf("attachment Authorization = %q", got)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "att_1", "download_url": srv.URL + "/download/att_1"})
+			return
+		case "/" + emailID:
+		default:
+			t.Errorf("unexpected fetch path %q", req.URL.Path)
 		}
 		if got := req.Header.Get("Authorization"); got != "Bearer testkey" {
 			t.Errorf("fetch Authorization = %q", got)
@@ -721,7 +735,7 @@ func TestThreadTargetGetEmail(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(receivedEmailMessage{
 			ID: emailID, From: "sender@example.com", To: []string{"token@in.sharats.me"}, Subject: "Order 42",
 			Text: "hello", HTML: html,
-			Attachments: []receivedMessageAttachment{{Filename: "report.csv", ContentType: "text/csv", Size: 42}},
+			Attachments: []receivedMessageAttachment{{ID: "att_1", Filename: "report.csv", ContentType: "text/csv", Size: 15}},
 		})
 	}))
 	t.Cleanup(srv.Close)
@@ -760,12 +774,17 @@ func TestThreadTargetGetEmail(t *testing.T) {
 	if len(atts) != 1 || atts[0].(map[string]any)["filename"] != "report.csv" {
 		t.Fatalf("attachments: %v", got["attachments"])
 	}
+	// A text-like attachment comes along with its content, fetched through
+	// the attachment endpoint and its download URL.
+	if text := atts[0].(map[string]any)["text"]; text != "id,amount\n1,42\n" {
+		t.Fatalf("attachment text: %q", text)
+	}
 	scriptLabel, _ := got["script"].(string)
 	if !strings.HasPrefix(scriptLabel, "script") {
 		t.Fatalf("script label: %q", scriptLabel)
 	}
-	if n := atomic.LoadInt32(&reqCount); n != 1 {
-		t.Fatalf("one fetch expected, got %d", n)
+	if n := atomic.LoadInt32(&reqCount); n != 3 {
+		t.Fatalf("message + attachment + download = 3 fetches expected, got %d", n)
 	}
 
 	// Ownership: a receipt on another user's script reads the same as
