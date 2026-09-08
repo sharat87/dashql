@@ -268,7 +268,13 @@ work.
   same-origin check like `/api/q/*`. Resend delivers at-least-once, so the
   `inbound_emails` table dedupes on `email_id`: the row is inserted before
   the script runs and its UNIQUE violation IS the dedupe (nothing in memory
-  to lose on restart, correct across instances). `main(event)` receives
+  to lose on restart, correct across instances). The row is also the
+  receipt (migration 034): `script_id`, the envelope (`sender`,
+  `recipients`, `subject`) and, once started, `run_id` — so a run can be
+  traced back to its message. The body is never stored; it lives at Resend
+  and is fetched by `email_id` (`fetchReceivedEmail`, base URL in
+  `resendReceivingURL`) both before the run and later by the agent's
+  `get_email`. `main(event)` receives
   `{type:"email", from, to, subject, text, html, attachments}` — attachments
   are metadata only (`filename`, `contentType`). `script_runs.trigger` is
   `schedule` | `manual` | `email`. Regenerating mints a new token and orphans
@@ -292,7 +298,10 @@ work.
   conversation state is `lib/useThread.ts` in both places. There are no
   per-entity agents any more (retired in migration 032).
 - Tools work on ids: `get_dashboard` / `get_script` / `get_script_runs` /
-  `get_api` reads, `create_*` / `update_*` / `replace_in_code(kind, id)`
+  `get_api` reads (an email-triggered run carries its message's id and
+  envelope; `get_email(id)` then fetches the body from Resend, allowed only
+  for a message that ran one of the user's scripts, each body part cut at
+  20000 chars), `create_*` / `update_*` / `replace_in_code(kind, id)`
   edits that go through the same verify-then-persist functions the forms
   use (`verifyDashboardCode`; `jsrun.Check` plus schedule validation;
   prepared API SQL, never executed), `get_table_schema` by database title,

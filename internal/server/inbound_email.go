@@ -59,9 +59,9 @@ func composeEmailAddress(token string) string {
 }
 
 // receivedEmail is the `email.received` webhook payload. It is metadata only:
-// the message body lives behind GET /emails/receiving/{email_id} (the
-// receivedEmail body below), fetched only after the message has been
-// verified, deduped, and resolved to a real script.
+// the message body lives behind GET /emails/receiving/{email_id}
+// (fetchReceivedEmail below), fetched only after the message has been
+// verified and resolved to a real script.
 type receivedEmail struct {
 	Type string            `json:"type"`
 	Data receivedEmailData `json:"data"`
@@ -127,7 +127,7 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 		// nothing about which tokens exist — but log it so the owner can see
 		// the near miss.
 		log.Printf("inbound email %q: no script matches recipients %v", ev.Data.EmailID, ev.Data.To)
-		writeJSON(w, http.StatusNoContent, map[string]any{"scriptFound": false, "handled": false})
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 
@@ -147,9 +147,11 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 	// Dedupe: any repeat of this email_id is a retry we must not re-run. This
 	// is claimed only after the body fetch succeeds, so a failed fetch (e.g. a
 	// wrong key) returns 500 unclaimed and Resend's retry can fetch it again
-	// rather than hitting a 204 duplicate forever.
-	if !s.claimInboundEmail(r.Context(), ev.Data.EmailID) {
-		writeJSON(w, http.StatusNoContent, map[string]any{"duplicate": true, "handled": false})
+	// rather than hitting a 204 duplicate forever. The receipt also records
+	// the envelope and the script, so the run it starts can be traced back to
+	// its message later (get_script_runs / get_email in the agent).
+	if !s.claimInboundEmail(r.Context(), ev.Data, sc.ID) {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 
@@ -166,6 +168,12 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 		log.Printf("inbound email %s: start run: %v", ev.Data.EmailID, err)
 		writeJSONError(w, http.StatusInternalServerError, "starting run")
 		return
+	}
+	// Link the receipt to its run. Best effort after the fact: the run is
+	// already the thing that matters, and a receipt without a run_id reads
+	// the same as one whose run has since been pruned.
+	if _, err := s.db.Exec(r.Context(), `UPDATE inbound_emails SET run_id = $1 WHERE email_id = $2`, run.ID, ev.Data.EmailID); err != nil {
+		log.Printf("inbound email %s: linking run %d: %v", ev.Data.EmailID, run.ID, err)
 	}
 	opts := s.scriptOptions(sc.UserID, sc.ID, jsrun.DefaultLimits, event)
 	go s.finishScriptRun(context.Background(), run, sc.Code, opts)
@@ -217,14 +225,21 @@ func verifySvixSignature(raw []byte, id, timestamp, signature string) bool {
 	return false
 }
 
-// claimInboundEmail records an email_id as handled. The INSERT's UNIQUE
-// constraint means the first delivery wins and every retry (same email_id)
-// returns false — atomic across processes, and correct across restarts.
-func (s *Server) claimInboundEmail(ctx context.Context, emailID string) bool {
-	if emailID == "" {
+// claimInboundEmail records an email_id as handled, with the envelope and
+// the script it resolved to. The INSERT's UNIQUE constraint means the first
+// delivery wins and every retry (same email_id) returns false — atomic across
+// processes, and correct across restarts.
+func (s *Server) claimInboundEmail(ctx context.Context, ev receivedEmailData, scriptID int64) bool {
+	if ev.EmailID == "" {
 		return false
 	}
-	_, err := s.db.Exec(ctx, `INSERT INTO inbound_emails (email_id) VALUES ($1)`, emailID)
+	to := ev.To
+	if to == nil {
+		to = []string{}
+	}
+	_, err := s.db.Exec(ctx,
+		`INSERT INTO inbound_emails (email_id, script_id, sender, recipients, subject) VALUES ($1, $2, $3, $4, $5)`,
+		ev.EmailID, scriptID, ev.From, to, ev.Subject)
 	return err == nil
 }
 
@@ -266,20 +281,40 @@ func emailLocalPart(addr string) (string, bool) {
 	return addr[:i], true
 }
 
-// receivedEmailBody is the body of GET /emails/receiving/{email_id}.
-type receivedEmailBody struct {
-	Text string `json:"text"`
-	HTML string `json:"html"`
+// resendReceivingURL is the base of Resend's Receiving API; the email id is
+// appended. A var so tests can point it at a local server.
+var resendReceivingURL = "https://api.resend.com/emails/receiving/"
+
+// receivedEmailMessage is the body of GET /emails/receiving/{email_id}: the
+// stored message. Only the fields the run and the agent use are decoded;
+// Resend also returns cc/bcc/reply_to, headers and a raw download link.
+type receivedEmailMessage struct {
+	ID          string                      `json:"id"`
+	From        string                      `json:"from"`
+	To          []string                    `json:"to"`
+	Subject     string                      `json:"subject"`
+	CreatedAt   string                      `json:"created_at"`
+	Text        string                      `json:"text"` // null in the API when the message has no plain-text part
+	HTML        string                      `json:"html"`
+	Attachments []receivedMessageAttachment `json:"attachments"`
 }
 
-// fetchReceivedEmail retrieves a message's body from Resend's Receiving API.
-func (s *Server) fetchReceivedEmail(ctx context.Context, emailID string) (*receivedEmailBody, error) {
+type receivedMessageAttachment struct {
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	Size        int64  `json:"size"`
+}
+
+// fetchReceivedEmail retrieves a message from Resend's Receiving API. The
+// caller is responsible for having established that the email belongs to
+// whoever is asking (the webhook resolved its recipient to a script; the
+// agent's get_email checks the receipt against the user's scripts).
+func (s *Server) fetchReceivedEmail(ctx context.Context, emailID string) (*receivedEmailMessage, error) {
 	apiKey := os.Getenv("RESEND_API_KEY")
 	if apiKey == "" {
 		return nil, fmt.Errorf("RESEND_API_KEY is not set")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"https://api.resend.com/emails/receiving/"+emailID, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, resendReceivingURL+emailID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +334,7 @@ func (s *Server) fetchReceivedEmail(ctx context.Context, emailID string) (*recei
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fmt.Errorf("receiving API returned %d: %s", resp.StatusCode, body)
 	}
-	var out receivedEmailBody
+	var out receivedEmailMessage
 	if err := json.Unmarshal(body, &out); err != nil {
 		return nil, err
 	}

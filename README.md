@@ -97,8 +97,10 @@ async function main(event) {
 - **Email triggers**: a script can mint a unique address,
   `{token}@in.sharats.me`, and a message sent there runs it with an `event` of
   `{type: "email", from, to, subject, text, html, attachments}` (attachment
-  metadata only). Delivery is deduped, so a webhook retry can't double-fire.
-  Regenerating the address orphans the old one.
+  metadata only). Delivery is deduped, so a webhook retry can't double-fire,
+  and each run remembers which message started it, so the agent can pull
+  that message back from Resend when a script mishandled it. Regenerating
+  the address orphans the old one.
 - The last 20 runs per script are kept, with their logs and result.
 
 ### APIs — write endpoints
@@ -141,6 +143,11 @@ run: `execute_sql` (any SQL, DDL included), running a script, and deleting
 anything. It never creates or edits a database connection — credentials stay
 on the Databases page — though with your approval it can remove one nothing
 uses any more.
+
+It can debug an email-triggered script end to end: a script's runs name the
+message each one received, `get_email` fetches that message in full from
+Resend (only for mail that ran one of your scripts), and `run_script` can
+replay it with the real body after a fix.
 
 A turn runs detached from the request, so closing the tab doesn't lose it; the
 transcript is checkpointed after every round, and a restart mid-turn is closed
@@ -201,7 +208,7 @@ there are no defaults or fallbacks.
 | `BASE_URL` | The public origin. Emailed links are built from this, never from the request's `Host` header. Must be an absolute http(s) origin; https here also turns on HSTS and `Secure` cookies. |
 | `DEEPINFRA_API_KEY` | The agent's LLM provider key. |
 | `AGENT_MODEL` | Which model the agent talks to. No default — a silent fallback would mean a deploy running something nobody picked. |
-| `RESEND_API_KEY` | Sending verification and reset mail, and fetching inbound attachments. |
+| `RESEND_API_KEY` | Sending verification and reset mail, and fetching inbound email bodies (for a run, and for the agent's `get_email`). |
 | `RESEND_FROM` | Sender address; parsed at boot, so a malformed one fails here rather than on first signup. |
 | `RESEND_WEBHOOK_SECRET` | Svix secret for the inbound-email webhook — distinct from the sending key. It is the webhook's *only* authorization. |
 

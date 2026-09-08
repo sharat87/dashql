@@ -9,8 +9,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"dashql/internal/jsrun"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // The global agent: one assistant for the whole workspace, reached from the
@@ -42,6 +45,9 @@ const (
 	threadRunsMax     = scriptRunsRetained
 	// threadRunLogMax bounds each run's log in a get_script_runs result.
 	threadRunLogMax = 1500
+	// threadEmailBodyMax bounds each body part (text, html) of a get_email
+	// result. Transactional HTML runs long; the head is where the data is.
+	threadEmailBodyMax = 20000
 	// threadDescriptionMax bounds a description in the workspace catalog.
 	threadDescriptionMax = 120
 
@@ -163,7 +169,7 @@ func threadSystemPrompt() string {
 	b.WriteString("and every table's SQL is checked against the database it names. On failure nothing is applied and the ")
 	b.WriteString("tool reports the error.\n\n")
 
-	b.WriteString("SCRIPTS (create_script, update_script, replace_in_code with kind \"script\", run_script, get_script_runs)\n")
+	b.WriteString("SCRIPTS (create_script, update_script, replace_in_code with kind \"script\", run_script, get_script_runs, get_email)\n")
 	b.WriteString("- A script runs in goja: plain ECMAScript, no Node, no browser. The code must define ")
 	b.WriteString("`function main(event) {}` (async allowed), called with the event that triggered the run; the return ")
 	b.WriteString("value is ignored — a script's outcome is its side effects. `event.type` is \"schedule\", \"manual\" or ")
@@ -190,7 +196,11 @@ func threadSystemPrompt() string {
 	b.WriteString("or changing a script, call run_script to verify it works, then fix what the log shows. A script ")
 	b.WriteString("triggered by email has an inbound address (get_script shows it); to verify what its code does with a ")
 	b.WriteString("message, call run_script with an event of type \"email\" (from/to/subject/text/html/attachments) that ")
-	b.WriteString("looks like the mail it expects, rather than waiting for real mail.\n\n")
+	b.WriteString("looks like the mail it expects, rather than waiting for real mail.\n")
+	b.WriteString("- To debug what a real email did: get_script_runs shows, on every `email` run, the message it ")
+	b.WriteString("received (its id, from, to, subject); get_email fetches that message in full (text and html). ")
+	b.WriteString("Read the body before guessing why the code missed it, fix the code, then replay the same message ")
+	b.WriteString("with run_script and an email event built from what get_email returned.\n\n")
 
 	b.WriteString("APIS (create_api, update_api, replace_in_code with kind \"api\")\n")
 	b.WriteString("- An API is ONE write statement — INSERT, UPDATE or DELETE — exposed at POST /api/q/{name}, ")
@@ -249,8 +259,10 @@ func threadTools() []chatTool {
 			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
 		threadTool("get_script", "Read a script in full: title, description, schedule with its next runs, enabled flag, inbound email address, code, and a summary of its last run.",
 			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
-		threadTool("get_script_runs", "Read a script's recent runs, newest first: trigger, status, when, duration, error and the tail of each log.",
+		threadTool("get_script_runs", "Read a script's recent runs, newest first: trigger, status, when, duration, error and the tail of each log. A run triggered by email also carries the message it received (id, from, to, subject); pass the id to get_email for the body.",
 			`{"type":"object","properties":{`+threadIDParam+`,"limit":{"type":"integer","description":"How many runs (default 5, at most 20)."}},"required":["id"]}`),
+		threadTool("get_email", "Fetch an inbound email in full from Resend: from, to, subject, when it arrived, its text and html bodies (each cut at 20000 characters) and attachment names. Only emails that ran one of the user's scripts can be read; the id comes from get_script_runs or get_script.",
+			`{"type":"object","properties":{"id":{"type":"string","description":"The email's id, as shown on an email-triggered run."}},"required":["id"]}`),
 		threadTool("get_api", "Read an API in full: name (URL path), title, description, database, SQL and params. The key is not included (the user sees it on the API's page).",
 			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
 		getTableSchemaTool(),
@@ -650,6 +662,8 @@ func (t *threadTarget) execute(ctx context.Context, call ChatToolCall) string {
 		return t.getScript(ctx, args)
 	case "get_script_runs":
 		return t.getScriptRuns(ctx, args)
+	case "get_email":
+		return t.getEmail(ctx, args)
 	case "get_api":
 		return t.getApi(ctx, args)
 	case toolGetTableSchema:
@@ -757,7 +771,15 @@ func (t *threadTarget) getScript(ctx context.Context, args threadArgs) string {
 	last, err := scanScriptRun(t.s.db.QueryRow(ctx,
 		`SELECT `+scriptRunColumns+` FROM script_runs WHERE script_id = $1 ORDER BY id DESC LIMIT 1`, sc.ID))
 	if err == nil {
-		out["lastRun"] = runSummary(last, threadRunLogMax)
+		summary := runSummary(last, threadRunLogMax)
+		emails, err := t.inboundEmailsForRuns(ctx, []int64{last.ID})
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		if email, ok := emails[last.ID]; ok {
+			summary["email"] = email
+		}
+		out["lastRun"] = summary
 	}
 	return jsonResult(out)
 }
@@ -801,12 +823,14 @@ func (t *threadTarget) getScriptRuns(ctx context.Context, args threadArgs) strin
 	}
 	defer rows.Close()
 	runs := []map[string]any{}
+	var ids []int64
 	for rows.Next() {
 		run, err := scanScriptRun(rows)
 		if err != nil {
 			return "error: " + err.Error()
 		}
 		runs = append(runs, runSummary(run, threadRunLogMax))
+		ids = append(ids, run.ID)
 	}
 	if err := rows.Err(); err != nil {
 		return "error: " + err.Error()
@@ -814,7 +838,92 @@ func (t *threadTarget) getScriptRuns(ctx context.Context, args threadArgs) strin
 	if len(runs) == 0 {
 		return "no runs yet"
 	}
+	emails, err := t.inboundEmailsForRuns(ctx, ids)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	for i, id := range ids {
+		if email, ok := emails[id]; ok {
+			runs[i]["email"] = email
+		}
+	}
 	return jsonResult(runs)
+}
+
+// inboundEmailsForRuns finds the message behind each email-triggered run:
+// the receipt's id (what get_email takes) and envelope, keyed by run id.
+// Runs without a receipt — scheduled, manual, or one whose receipt predates
+// migration 034 — are simply absent.
+func (t *threadTarget) inboundEmailsForRuns(ctx context.Context, runIDs []int64) (map[int64]map[string]any, error) {
+	out := map[int64]map[string]any{}
+	if len(runIDs) == 0 {
+		return out, nil
+	}
+	rows, err := t.s.db.Query(ctx,
+		`SELECT run_id, email_id, sender, recipients, subject, received_at FROM inbound_emails WHERE run_id = ANY($1)`, runIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var runID int64
+		var emailID, sender, subject string
+		var recipients []string
+		var receivedAt time.Time
+		if err := rows.Scan(&runID, &emailID, &sender, &recipients, &subject, &receivedAt); err != nil {
+			return nil, err
+		}
+		out[runID] = map[string]any{
+			"id": emailID, "from": sender, "to": recipients, "subject": subject,
+			"receivedAt": receivedAt.UTC().Format(time.RFC3339),
+		}
+	}
+	return out, rows.Err()
+}
+
+// getEmail fetches one inbound message from Resend. Ownership is the
+// receipt: an email is readable only if it ran one of this user's scripts,
+// so an id from another user (or any id Resend happens to hold under this
+// account) is "unknown" here, never fetched.
+func (t *threadTarget) getEmail(ctx context.Context, args threadArgs) string {
+	id, ok := args.str("id")
+	id = strings.TrimSpace(id)
+	if !ok || id == "" {
+		return "error: missing id"
+	}
+	var scriptID int64
+	var runID *int64
+	var receivedAt time.Time
+	err := t.s.db.QueryRow(ctx,
+		`SELECT e.script_id, e.run_id, e.received_at FROM inbound_emails e
+		 JOIN scripts s ON s.id = e.script_id
+		 WHERE e.email_id = $1 AND s.user_id = $2`, id, t.userID).Scan(&scriptID, &runID, &receivedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "error: no inbound email with that id ran one of the user's scripts (ids come from get_script_runs)"
+		}
+		return "error: " + err.Error()
+	}
+	msg, err := t.s.fetchReceivedEmail(ctx, id)
+	if err != nil {
+		return "error: fetching the email from Resend: " + err.Error()
+	}
+	attachments := []map[string]any{}
+	for _, a := range msg.Attachments {
+		attachments = append(attachments, map[string]any{"filename": a.Filename, "contentType": a.ContentType, "size": a.Size})
+	}
+	out := map[string]any{
+		"id": id, "from": msg.From, "to": msg.To, "subject": msg.Subject,
+		"receivedAt":  receivedAt.UTC().Format(time.RFC3339),
+		"script":      t.entityLabel("script", scriptID),
+		"text":        headString(msg.Text, threadEmailBodyMax),
+		"html":        headString(msg.HTML, threadEmailBodyMax),
+		"attachments": attachments,
+	}
+	if runID != nil {
+		out["runId"] = *runID
+	}
+	return jsonResult(out)
 }
 
 func (t *threadTarget) getApi(ctx context.Context, args threadArgs) string {
@@ -1331,6 +1440,8 @@ func (t *threadTarget) describeCall(call ChatToolCall) string {
 		return "Reading " + t.entityLabel("script", id)
 	case "get_script_runs":
 		return "Reading runs of " + t.entityLabel("script", id)
+	case "get_email":
+		return "Reading inbound email " + toolArgString(call, "id")
 	case "get_api":
 		return "Reading " + t.entityLabel("api", id)
 	case toolGetTableSchema:
@@ -1439,4 +1550,16 @@ func tailString(s string, max int) string {
 		return s
 	}
 	return "…" + s[len(s)-max:]
+}
+
+// headString keeps the first max bytes of s (backing off to a rune
+// boundary), saying how much was cut.
+func headString(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max] + fmt.Sprintf("… [cut: %d more characters]", len(s)-max)
 }

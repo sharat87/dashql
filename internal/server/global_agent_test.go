@@ -3,10 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func threadCall(id, name string, args map[string]any) ChatToolCall {
@@ -37,7 +40,7 @@ func TestThreadTargetWiring(t *testing.T) {
 	for _, tool := range threadTools() {
 		declared[tool.Function.Name] = true
 	}
-	for _, name := range []string{"get_dashboard", "get_script", "get_script_runs", "get_api", toolGetTableSchema,
+	for _, name := range []string{"get_dashboard", "get_script", "get_script_runs", "get_email", "get_api", toolGetTableSchema,
 		"create_dashboard", "update_dashboard", "create_script", "update_script", "create_api", "update_api",
 		toolReplaceInCode, toolExecuteSQL, toolRunScript, "delete_dashboard", "delete_script", "delete_api", "delete_database"} {
 		if !declared[name] {
@@ -671,5 +674,202 @@ func TestThreadRunningAndRepair(t *testing.T) {
 	}
 	if len(after.Messages) != 3 || after.Messages[2].Role != "tool" || after.Messages[2].ToolCallID != "a" || !strings.Contains(*after.Messages[2].Content, "interrupted") {
 		t.Fatalf("repair should answer the unanswered call: %+v", after.Messages)
+	}
+}
+
+// TestThreadTargetGetEmail drives get_email: fetching a receipt's message
+// from Resend (with body truncation), the missing/unknown id errors,
+// ownership (another user's receipt reads as "unknown" and never reaches
+// Resend), and the tool-call label.
+func TestThreadTargetGetEmail(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	ctx := context.Background()
+	tg := &threadTarget{s: s, userID: uid}
+
+	r := tg.execute(ctx, threadCall("1", "create_script", map[string]any{"title": "Mailer", "code": "function main(event) {}"}))
+	if !strings.HasPrefix(r, "ok: created script ") {
+		t.Fatalf("create: %q", r)
+	}
+	var scriptID int64
+	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE user_id = $1 AND title = 'Mailer'`, uid).Scan(&scriptID); err != nil {
+		t.Fatalf("created row: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM scripts WHERE id = $1`, scriptID) })
+
+	emailID := fmt.Sprintf("em_get_%d", time.Now().UnixNano())
+	if _, err := s.db.Exec(ctx,
+		`INSERT INTO inbound_emails (email_id, script_id, sender, recipients, subject) VALUES ($1, $2, $3, $4, $5)`,
+		emailID, scriptID, "sender@example.com", []string{"token@in.sharats.me"}, "Order 42"); err != nil {
+		t.Fatalf("insert receipt: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM inbound_emails WHERE email_id = $1`, emailID) })
+
+	html := strings.Repeat("<p>Hello world, this is filler content for testing truncation.</p>", 400)
+	if len(html) <= threadEmailBodyMax {
+		t.Fatalf("test html too short: %d bytes", len(html))
+	}
+	var reqCount int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		atomic.AddInt32(&reqCount, 1)
+		if req.URL.Path != "/"+emailID {
+			t.Errorf("fetch path = %q, want %q", req.URL.Path, "/"+emailID)
+		}
+		if got := req.Header.Get("Authorization"); got != "Bearer testkey" {
+			t.Errorf("fetch Authorization = %q", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(receivedEmailMessage{
+			ID: emailID, From: "sender@example.com", To: []string{"token@in.sharats.me"}, Subject: "Order 42",
+			Text: "hello", HTML: html,
+			Attachments: []receivedMessageAttachment{{Filename: "report.csv", ContentType: "text/csv", Size: 42}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+	oldURL := resendReceivingURL
+	resendReceivingURL = srv.URL + "/"
+	t.Cleanup(func() { resendReceivingURL = oldURL })
+	t.Setenv("RESEND_API_KEY", "testkey")
+
+	if r := tg.execute(ctx, threadCall("2", "get_email", map[string]any{})); r != "error: missing id" {
+		t.Fatalf("missing id: %q", r)
+	}
+	if r := tg.execute(ctx, threadCall("3", "get_email", map[string]any{"id": "unknown_xyz"})); !strings.HasPrefix(r, "error: no inbound email with that id") {
+		t.Fatalf("unknown id: %q", r)
+	}
+	if n := atomic.LoadInt32(&reqCount); n != 0 {
+		t.Fatalf("unknown id must not reach Resend: %d requests", n)
+	}
+
+	r = tg.execute(ctx, threadCall("4", "get_email", map[string]any{"id": emailID}))
+	var got map[string]any
+	if err := json.Unmarshal([]byte(r), &got); err != nil {
+		t.Fatalf("get_email result: %q (%v)", r, err)
+	}
+	if got["from"] != "sender@example.com" || got["subject"] != "Order 42" || got["text"] != "hello" {
+		t.Fatalf("get_email: %v", got)
+	}
+	wantCut := len(html) - threadEmailBodyMax
+	gotHTML, _ := got["html"].(string)
+	if !strings.HasSuffix(gotHTML, fmt.Sprintf("… [cut: %d more characters]", wantCut)) {
+		t.Fatalf("html truncation: %q", gotHTML)
+	}
+	if !strings.HasPrefix(gotHTML, html[:100]) {
+		t.Fatalf("html head not preserved: %q", gotHTML[:100])
+	}
+	atts, _ := got["attachments"].([]any)
+	if len(atts) != 1 || atts[0].(map[string]any)["filename"] != "report.csv" {
+		t.Fatalf("attachments: %v", got["attachments"])
+	}
+	scriptLabel, _ := got["script"].(string)
+	if !strings.HasPrefix(scriptLabel, "script") {
+		t.Fatalf("script label: %q", scriptLabel)
+	}
+	if n := atomic.LoadInt32(&reqCount); n != 1 {
+		t.Fatalf("one fetch expected, got %d", n)
+	}
+
+	// Ownership: a receipt on another user's script reads the same as
+	// unknown, and Resend is never contacted for it.
+	var uid2 int64
+	if err := s.db.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
+		fmt.Sprintf("test-other-%d@dashql.local", time.Now().UnixNano())).Scan(&uid2); err != nil {
+		t.Fatalf("create other user: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM users WHERE id = $1`, uid2) })
+	var otherScriptID int64
+	if err := s.db.QueryRow(ctx, `INSERT INTO scripts (title, code, user_id) VALUES ('Other', 'function main() {}', $1) RETURNING id`, uid2).Scan(&otherScriptID); err != nil {
+		t.Fatalf("create other script: %v", err)
+	}
+	otherEmailID := fmt.Sprintf("em_other_%d", time.Now().UnixNano())
+	if _, err := s.db.Exec(ctx,
+		`INSERT INTO inbound_emails (email_id, script_id, sender, recipients, subject) VALUES ($1, $2, $3, $4, $5)`,
+		otherEmailID, otherScriptID, "x@y.com", []string{"x@y.com"}, "Other subject"); err != nil {
+		t.Fatalf("insert other receipt: %v", err)
+	}
+
+	before := atomic.LoadInt32(&reqCount)
+	if r := tg.execute(ctx, threadCall("5", "get_email", map[string]any{"id": otherEmailID})); !strings.HasPrefix(r, "error: no inbound email with that id") {
+		t.Fatalf("other user's email: %q", r)
+	}
+	if n := atomic.LoadInt32(&reqCount); n != before {
+		t.Fatalf("another user's receipt must not reach Resend: %d requests (before %d)", n, before)
+	}
+
+	if l := tg.describeCall(threadCall("6", "get_email", map[string]any{"id": emailID})); l != "Reading inbound email "+emailID {
+		t.Fatalf("describeCall: %q", l)
+	}
+}
+
+// TestThreadTargetGetEmailOnRuns covers the "email" decoration
+// get_script_runs and get_script attach to a run whose receipt names it: a
+// run linked to a receipt carries an "email" object, a run without one
+// doesn't.
+func TestThreadTargetGetEmailOnRuns(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	ctx := context.Background()
+	tg := &threadTarget{s: s, userID: uid}
+
+	r := tg.execute(ctx, threadCall("1", "create_script", map[string]any{"title": "Linked", "code": "function main(event) { console.log('ran') }"}))
+	if !strings.HasPrefix(r, "ok: created script ") {
+		t.Fatalf("create: %q", r)
+	}
+	var scriptID int64
+	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE user_id = $1 AND title = 'Linked'`, uid).Scan(&scriptID); err != nil {
+		t.Fatalf("created row: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM scripts WHERE id = $1`, scriptID) })
+
+	// First run: nothing points a receipt at it.
+	if r := tg.runApproved(ctx, threadCall("2", toolRunScript, map[string]any{"id": scriptID})); !strings.HasPrefix(r, "status: ok") {
+		t.Fatalf("run 1: %q", r)
+	}
+	// Second (latest) run: linked to a receipt below.
+	if r := tg.runApproved(ctx, threadCall("3", toolRunScript, map[string]any{"id": scriptID})); !strings.HasPrefix(r, "status: ok") {
+		t.Fatalf("run 2: %q", r)
+	}
+	var runID int64
+	if err := s.db.QueryRow(ctx, `SELECT id FROM script_runs WHERE script_id = $1 ORDER BY id DESC LIMIT 1`, scriptID).Scan(&runID); err != nil {
+		t.Fatalf("latest run: %v", err)
+	}
+
+	emailID := fmt.Sprintf("em_run_%d", time.Now().UnixNano())
+	if _, err := s.db.Exec(ctx,
+		`INSERT INTO inbound_emails (email_id, script_id, sender, recipients, subject) VALUES ($1, $2, $3, $4, $5)`,
+		emailID, scriptID, "buyer@example.com", []string{"token@in.sharats.me"}, "Invoice 7"); err != nil {
+		t.Fatalf("insert receipt: %v", err)
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE inbound_emails SET run_id = $1 WHERE email_id = $2`, runID, emailID); err != nil {
+		t.Fatalf("link receipt to run: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM inbound_emails WHERE email_id = $1`, emailID) })
+
+	r = tg.execute(ctx, threadCall("4", "get_script_runs", map[string]any{"id": scriptID, "limit": 2}))
+	var runs []map[string]any
+	if err := json.Unmarshal([]byte(r), &runs); err != nil || len(runs) != 2 {
+		t.Fatalf("get_script_runs: %q (%v)", r, err)
+	}
+	email, ok := runs[0]["email"].(map[string]any)
+	if !ok {
+		t.Fatalf("latest run should carry an email object: %v", runs[0])
+	}
+	if email["id"] != emailID || email["from"] != "buyer@example.com" || email["subject"] != "Invoice 7" || email["receivedAt"] == nil {
+		t.Fatalf("email object: %v", email)
+	}
+	if _, ok := runs[1]["email"]; ok {
+		t.Fatalf("older run without a receipt must not carry an email object: %v", runs[1])
+	}
+
+	r = tg.execute(ctx, threadCall("5", "get_script", map[string]any{"id": scriptID}))
+	var got map[string]any
+	if err := json.Unmarshal([]byte(r), &got); err != nil {
+		t.Fatalf("get_script: %q (%v)", r, err)
+	}
+	lastRun, ok := got["lastRun"].(map[string]any)
+	if !ok {
+		t.Fatalf("lastRun missing: %v", got)
+	}
+	lastEmail, ok := lastRun["email"].(map[string]any)
+	if !ok || lastEmail["id"] != emailID {
+		t.Fatalf("get_script lastRun.email: %v", lastRun)
 	}
 }
