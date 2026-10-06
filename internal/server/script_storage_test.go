@@ -75,7 +75,7 @@ func TestScriptStorage(t *testing.T) {
 		t.Helper()
 		code := "async function main(event) { " + body + " }"
 		return jsrun.RunScript(context.Background(), code,
-			s.scriptOptions(uid, scriptID, lim, &jsrun.Event{Type: "manual"}))
+			s.scriptOptions(uid, scriptID, lim, nil))
 	}
 
 	// Run 1: write JSON-natural values.

@@ -1947,9 +1947,7 @@ func (s *Server) runScriptForAgent(ctx context.Context, userID int64, sc *Script
 	if err != nil {
 		return "error: " + err.Error()
 	}
-	lim := jsrun.DefaultLimits
-	lim.Timeout = scriptTestTimeout
-	res := jsrun.RunScript(ctx, sc.Code, s.scriptOptions(userID, sc.ID, lim, event))
+	res := jsrun.RunScript(ctx, sc.Code, s.scriptOptions(userID, sc.ID, scriptTestLimits(), event))
 	s.recordScriptRun(run, res)
 
 	var b strings.Builder

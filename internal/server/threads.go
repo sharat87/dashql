@@ -53,7 +53,6 @@ type agentThread struct {
 	FocusID   *int64 `json:"focusId,omitempty"`
 	// Running is true while a turn is in flight (running_since is set).
 	Running   bool      `json:"running"`
-	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
@@ -133,12 +132,12 @@ func runningTurnFor(id int64) *runningTurn {
 	return nil
 }
 
-const threadColumns = `id, title, focus_kind, focus_id, running_since IS NOT NULL, created_at, updated_at`
+const threadColumns = `id, title, focus_kind, focus_id, running_since IS NOT NULL, updated_at`
 
 func scanThread(row pgx.Row) (*agentThread, error) {
 	var th agentThread
 	var kind *string
-	err := row.Scan(&th.ID, &th.Title, &kind, &th.FocusID, &th.Running, &th.CreatedAt, &th.UpdatedAt)
+	err := row.Scan(&th.ID, &th.Title, &kind, &th.FocusID, &th.Running, &th.UpdatedAt)
 	if kind != nil {
 		th.FocusKind = *kind
 	}

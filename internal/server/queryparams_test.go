@@ -236,7 +236,7 @@ func TestWrapForCount(t *testing.T) {
 
 func TestRunRequestValidate(t *testing.T) {
 	good := &runRequest{Sort: &sortSpec{Col: 3, Dir: "desc"}}
-	if err := good.validate(100); err != nil {
+	if err := good.validate(); err != nil {
 		t.Fatalf("valid runRequest rejected: %v", err)
 	}
 
@@ -253,7 +253,7 @@ func TestRunRequestValidate(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := c.req.validate(100)
+			err := c.req.validate()
 			if err == nil {
 				t.Fatalf("expected error, got nil")
 			}

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -29,8 +28,6 @@ type Api struct {
 	ApiKey        string      `json:"apiKey,omitempty"` // only in single-api responses
 	SQL           string      `json:"sql,omitempty"`    // only in single-api responses
 	Params        []BindParam `json:"params,omitempty"`
-	CreatedAt     time.Time   `json:"createdAt"`
-	UpdatedAt     time.Time   `json:"updatedAt"`
 
 	// UserID is the owning user. Never serialized — it is internal plumbing so
 	// the public write API (which has no session user) can connect to the api's
@@ -40,14 +37,12 @@ type Api struct {
 
 // apiListRow is the lightweight row shape used by list queries (no SQL body).
 type apiListRow struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	Title       string    `json:"title"`
-	Description string    `json:"description"`
-	DatabaseID  *int64    `json:"databaseId,omitempty"`
-	HasApiKey   bool      `json:"hasApiKey,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	DatabaseID  *int64 `json:"databaseId,omitempty"`
+	HasApiKey   bool   `json:"hasApiKey,omitempty"`
 }
 
 // --- persistence -----------------------------------------------------------
@@ -60,11 +55,11 @@ func (s *Server) fetchApi(ctx context.Context, userID, id int64) (*Api, error) {
 	err := s.db.QueryRow(ctx, `
 		SELECT id, name, title, description, sql, params, database_id,
 		       COALESCE(api_key, ''),
-		       created_at, updated_at, user_id
+		       user_id
 		FROM apis WHERE id = $1 AND user_id = $2
 	`, id, userID).Scan(
 		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
-		&stored, &a.DatabaseID, &a.ApiKey, &a.CreatedAt, &a.UpdatedAt, &a.UserID,
+		&stored, &a.DatabaseID, &a.ApiKey, &a.UserID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -90,12 +85,12 @@ func (s *Server) fetchApiByKey(ctx context.Context, key string) (*Api, error) {
 	err := s.db.QueryRow(ctx, `
 		SELECT id, name, title, description, sql, params, database_id,
 		       COALESCE(api_key, ''),
-		       created_at, updated_at, user_id
+		       user_id
 		FROM apis WHERE api_key = $1 AND api_key <> ''
 		ORDER BY id LIMIT 1
 	`, key).Scan(
 		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
-		&stored, &a.DatabaseID, &a.ApiKey, &a.CreatedAt, &a.UpdatedAt, &a.UserID,
+		&stored, &a.DatabaseID, &a.ApiKey, &a.UserID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -148,8 +143,7 @@ func (s *Server) routeApiDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listApis(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
 		SELECT id, name, title, description, database_id,
-		       (api_key IS NOT NULL AND api_key <> '') AS has_api_key,
-		       created_at, updated_at
+		       (api_key IS NOT NULL AND api_key <> '') AS has_api_key
 		FROM apis WHERE user_id = $1 ORDER BY title
 	`, currentUser(r).ID)
 	if err != nil {
@@ -161,7 +155,7 @@ func (s *Server) listApis(w http.ResponseWriter, r *http.Request) {
 	list := []apiListRow{}
 	for rows.Next() {
 		var a apiListRow
-		if err := rows.Scan(&a.ID, &a.Name, &a.Title, &a.Description, &a.DatabaseID, &a.HasApiKey, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Title, &a.Description, &a.DatabaseID, &a.HasApiKey); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -178,11 +172,18 @@ func (s *Server) listApis(w http.ResponseWriter, r *http.Request) {
 // returns it; the key is stored as issued, so the API's page can show it
 // again on any later visit.
 func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
-	var a Api
-	if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+	var spec struct {
+		Name        string `json:"name"`
+		Title       string `json:"title"`
+		Description string `json:"description"`
+		SQL         string `json:"sql"`
+		DatabaseID  *int64 `json:"databaseId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	a := Api{Name: spec.Name, Title: spec.Title, Description: spec.Description, SQL: spec.SQL, DatabaseID: spec.DatabaseID}
 	if err := validateApiSpec(&a); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -207,11 +208,11 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"api": a, "created": true, "apiKey": a.ApiKey})
+	writeJSON(w, http.StatusOK, map[string]any{"api": a})
 }
 
 // insertApiRow creates an API for userID from a (validated, params already
-// inferred), minting its key. It fills in a.ID, a.ApiKey and the timestamps.
+// inferred), minting its key. It fills in a.ID and a.ApiKey.
 // A duplicate name surfaces as the unique violation for the caller to map.
 func (s *Server) insertApiRow(ctx context.Context, userID int64, a *Api) error {
 	key, err := newApiKey()
@@ -221,10 +222,10 @@ func (s *Server) insertApiRow(ctx context.Context, userID int64, a *Api) error {
 	err = s.db.QueryRow(ctx, `
 		INSERT INTO apis (name, title, description, sql, params, database_id, api_key, user_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id, created_at, updated_at
+		RETURNING id
 	`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params),
 		a.DatabaseID, key, userID,
-	).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
+	).Scan(&a.ID)
 	if err != nil {
 		return err
 	}
@@ -236,18 +237,17 @@ func (s *Server) insertApiRow(ctx context.Context, userID int64, a *Api) error {
 // userID); the key is untouched. A duplicate name surfaces as the unique
 // violation, another user's row as errNotFound.
 func (s *Server) updateApiRow(ctx context.Context, userID int64, a *Api) error {
-	err := s.db.QueryRow(ctx, `
+	tag, err := s.db.Exec(ctx, `
 		UPDATE apis
 		SET name = $1, title = $2, description = $3, sql = $4, params = $5, database_id = $6
 		WHERE id = $7 AND user_id = $8
-		RETURNING created_at, updated_at
 	`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, a.ID, userID,
-	).Scan(&a.CreatedAt, &a.UpdatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errNotFound
-	}
+	)
 	if err != nil {
 		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return errNotFound
 	}
 	return recordCodeVersion(ctx, s.db, "api", a.ID, a.SQL)
 }

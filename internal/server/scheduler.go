@@ -54,7 +54,9 @@ func (s *Server) fireDueScripts(ctx context.Context) {
 			log.Printf("scheduler: start run for script %d: %v", d.id, err)
 			continue
 		}
-		go s.finishScriptRun(ctx, run, d.code, s.scriptOptions(d.userID, d.id, jsrun.DefaultLimits, &jsrun.Event{Type: "schedule"}))
+		go func() {
+			s.recordScriptRun(run, jsrun.RunScript(ctx, d.code, s.scriptOptions(d.userID, d.id, jsrun.DefaultLimits, &jsrun.Event{Type: "schedule"})))
+		}()
 	}
 }
 
@@ -124,13 +126,6 @@ func (s *Server) startScriptRun(ctx context.Context, scriptID int64, trigger str
 		INSERT INTO script_runs (script_id, trigger, status)
 		VALUES ($1, $2, 'running')
 		RETURNING `+scriptRunColumns, scriptID, trigger))
-}
-
-// finishScriptRun executes the code and finalizes the run row, then prunes
-// the script's old runs. It is called on its own goroutine; it never returns
-// an error because there is nobody to return it to — failures are logged.
-func (s *Server) finishScriptRun(ctx context.Context, run *ScriptRun, code string, opts jsrun.Options) {
-	s.recordScriptRun(run, jsrun.RunScript(ctx, code, opts))
 }
 
 // recordScriptRun finalizes the run row with the outcome and prunes old runs.

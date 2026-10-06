@@ -36,19 +36,25 @@ type Script struct {
 	// enabled, scheduled script — what the user actually wants to know.
 	NextRuns []time.Time `json:"nextRuns,omitempty"`
 	// LastRun is the most recent run (without its log), list responses only.
-	LastRun   *ScriptRun `json:"lastRun,omitempty"`
-	CreatedAt time.Time  `json:"createdAt"`
-	UpdatedAt time.Time  `json:"updatedAt"`
+	LastRun *scriptLastRun `json:"lastRun,omitempty"`
+}
+
+// scriptLastRun is the slice of a run the scripts list shows: its outcome and
+// when it happened.
+type scriptLastRun struct {
+	Status     string    `json:"status"`
+	StartedAt  time.Time `json:"startedAt"`
+	DurationMs *int64    `json:"durationMs,omitempty"`
 }
 
 // ScriptRun is one execution of a script.
 type ScriptRun struct {
 	ID         int64           `json:"id"`
-	ScriptID   int64           `json:"scriptId"`
+	ScriptID   int64           `json:"-"`
 	Trigger    string          `json:"trigger"` // "schedule" | "manual" | "email"
 	Status     string          `json:"status"`  // "running" | "ok" | "error"
 	StartedAt  time.Time       `json:"startedAt"`
-	FinishedAt *time.Time      `json:"finishedAt,omitempty"`
+	FinishedAt *time.Time      `json:"-"`
 	DurationMs *int64          `json:"durationMs,omitempty"`
 	Log        string          `json:"log"`
 	Error      string          `json:"error"`
@@ -64,6 +70,14 @@ const scriptRunsRetained = 20
 // scriptTestTimeout caps an interactive "run this unsaved code" request,
 // which the browser waits on synchronously — shorter than a real run.
 const scriptTestTimeout = 60 * time.Second
+
+// scriptTestLimits is the sandbox's default limits with the interactive
+// timeout: what the in-editor test and the agent's script run use.
+func scriptTestLimits() jsrun.Limits {
+	lim := jsrun.DefaultLimits
+	lim.Timeout = scriptTestTimeout
+	return lim
+}
 
 // cronParser accepts the standard 5-field expression plus @hourly/@daily/…
 // descriptors. Times are always UTC.
@@ -133,21 +147,21 @@ func validateScriptSpec(sc *Script) error {
 
 // computeNextRunAt is the single rule for the next_run_at column: set only
 // when the script is enabled and has a schedule, NULL otherwise.
-func computeNextRunAt(sc *Script, from time.Time) (*time.Time, error) {
+func computeNextRunAt(sc *Script) (*time.Time, error) {
 	if !sc.Enabled {
 		return nil, nil
 	}
-	return nextRun(sc.Schedule, from)
+	return nextRun(sc.Schedule, time.Now())
 }
 
 // --- persistence -----------------------------------------------------------
 
-const scriptColumns = `id, title, description, code, schedule, enabled, next_run_at, email_token, created_at, updated_at`
+const scriptColumns = `id, title, description, code, schedule, enabled, next_run_at, email_token`
 
 func scanScript(row pgx.Row) (*Script, error) {
 	var sc Script
 	var emailToken *string
-	err := row.Scan(&sc.ID, &sc.Title, &sc.Description, &sc.Code, &sc.Schedule, &sc.Enabled, &sc.NextRunAt, &emailToken, &sc.CreatedAt, &sc.UpdatedAt)
+	err := row.Scan(&sc.ID, &sc.Title, &sc.Description, &sc.Code, &sc.Schedule, &sc.Enabled, &sc.NextRunAt, &emailToken)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}
@@ -247,11 +261,10 @@ func (s *Server) routeScriptDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listScripts(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
 		SELECT sc.id, sc.title, sc.description, sc.schedule, sc.enabled, sc.next_run_at,
-		       sc.created_at, sc.updated_at,
-		       lr.id, lr.trigger, lr.status, lr.started_at, lr.finished_at, lr.error
+		       lr.status, lr.started_at, lr.finished_at
 		FROM scripts sc
 		LEFT JOIN LATERAL (
-			SELECT id, trigger, status, started_at, finished_at, error
+			SELECT status, started_at, finished_at
 			FROM script_runs WHERE script_id = sc.id ORDER BY id DESC LIMIT 1
 		) lr ON true
 		WHERE sc.user_id = $1
@@ -266,21 +279,17 @@ func (s *Server) listScripts(w http.ResponseWriter, r *http.Request) {
 	list := []Script{}
 	for rows.Next() {
 		var sc Script
-		var lr ScriptRun
-		var lrID *int64
-		var lrTrigger, lrStatus, lrError *string
+		var lrStatus *string
 		var lrStarted, lrFinished *time.Time
 		if err := rows.Scan(&sc.ID, &sc.Title, &sc.Description, &sc.Schedule, &sc.Enabled, &sc.NextRunAt,
-			&sc.CreatedAt, &sc.UpdatedAt,
-			&lrID, &lrTrigger, &lrStatus, &lrStarted, &lrFinished, &lrError); err != nil {
+			&lrStatus, &lrStarted, &lrFinished); err != nil {
 			writeErr(w, err)
 			return
 		}
-		if lrID != nil {
-			lr.ID, lr.ScriptID, lr.Trigger, lr.Status = *lrID, sc.ID, *lrTrigger, *lrStatus
-			lr.StartedAt, lr.FinishedAt, lr.Error = *lrStarted, lrFinished, *lrError
-			if lr.FinishedAt != nil {
-				ms := lr.FinishedAt.Sub(lr.StartedAt).Milliseconds()
+		if lrStatus != nil {
+			lr := scriptLastRun{Status: *lrStatus, StartedAt: *lrStarted}
+			if lrFinished != nil {
+				ms := lrFinished.Sub(lr.StartedAt).Milliseconds()
 				lr.DurationMs = &ms
 			}
 			sc.LastRun = &lr
@@ -296,11 +305,18 @@ func (s *Server) listScripts(w http.ResponseWriter, r *http.Request) {
 
 // createScript handles POST /api/scripts.
 func (s *Server) createScript(w http.ResponseWriter, r *http.Request) {
-	var sc Script
-	if err := json.NewDecoder(r.Body).Decode(&sc); err != nil {
+	var spec struct {
+		Title       string `json:"title"`
+		Description string `json:"description"`
+		Code        string `json:"code"`
+		Schedule    string `json:"schedule"`
+		Enabled     bool   `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	sc := Script{Title: spec.Title, Description: spec.Description, Code: spec.Code, Schedule: spec.Schedule, Enabled: spec.Enabled}
 	if err := validateScriptSpec(&sc); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -310,14 +326,14 @@ func (s *Server) createScript(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"script": saved, "created": true})
+	writeJSON(w, http.StatusOK, map[string]any{"script": saved})
 }
 
 // insertScriptRow creates a script for userID from sc (already validated or
 // agent-built), minting its inbound email token, computing next_run_at and
 // syncing script_databases from the code. It returns the stored row.
 func (s *Server) insertScriptRow(ctx context.Context, userID int64, sc *Script) (*Script, error) {
-	next, err := computeNextRunAt(sc, time.Now())
+	next, err := computeNextRunAt(sc)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +352,7 @@ func (s *Server) insertScriptRow(ctx context.Context, userID int64, sc *Script) 
 	if err := recordCodeVersion(ctx, s.db, "script", saved.ID, saved.Code); err != nil {
 		return nil, err
 	}
-	if err := syncScriptDatabases(ctx, s.db, userID, saved.ID, saved.Code); err != nil {
+	if err := syncCodeDatabases(ctx, s.db, scriptDBLink, userID, saved.ID, saved.Code); err != nil {
 		return nil, err
 	}
 	return saved, nil
@@ -346,7 +362,7 @@ func (s *Server) insertScriptRow(ctx context.Context, userID int64, sc *Script) 
 // userID), recomputes next_run_at and syncs script_databases. It returns the
 // stored row; a row of another user's is errNotFound.
 func (s *Server) updateScriptRow(ctx context.Context, userID int64, sc *Script) (*Script, error) {
-	next, err := computeNextRunAt(sc, time.Now())
+	next, err := computeNextRunAt(sc)
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +375,7 @@ func (s *Server) updateScriptRow(ctx context.Context, userID int64, sc *Script) 
 	if err != nil {
 		return nil, err
 	}
-	if err := syncScriptDatabases(ctx, s.db, userID, saved.ID, saved.Code); err != nil {
+	if err := syncCodeDatabases(ctx, s.db, scriptDBLink, userID, saved.ID, saved.Code); err != nil {
 		return nil, err
 	}
 	if err := recordCodeVersion(ctx, s.db, "script", saved.ID, saved.Code); err != nil {
@@ -505,7 +521,7 @@ func (s *Server) runScriptNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Detached from the request: the run outlives the HTTP call.
-	go s.finishScriptRun(context.Background(), run, sc.Code, s.scriptOptions(currentUser(r).ID, sc.ID, jsrun.DefaultLimits, &jsrun.Event{Type: "manual"}))
+	go s.recordScriptRun(run, jsrun.RunScript(context.Background(), sc.Code, s.scriptOptions(currentUser(r).ID, sc.ID, jsrun.DefaultLimits, nil)))
 	writeJSON(w, http.StatusOK, map[string]any{"run": run})
 }
 
@@ -596,9 +612,7 @@ func (s *Server) testScript(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "code is required")
 		return
 	}
-	lim := jsrun.DefaultLimits
-	lim.Timeout = scriptTestTimeout
-	res := jsrun.RunScript(r.Context(), in.Code, s.scriptOptions(currentUser(r).ID, 0, lim, &jsrun.Event{Type: "manual"}))
+	res := jsrun.RunScript(r.Context(), in.Code, s.scriptOptions(currentUser(r).ID, 0, scriptTestLimits(), nil))
 	out := map[string]any{
 		"log":        res.Log,
 		"durationMs": res.Duration.Milliseconds(),

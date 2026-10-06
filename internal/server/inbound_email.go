@@ -187,7 +187,7 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 		log.Printf("inbound email %s: linking run %d: %v", ev.Data.EmailID, run.ID, err)
 	}
 	opts := s.scriptOptions(sc.UserID, sc.ID, jsrun.DefaultLimits, event)
-	go s.finishScriptRun(context.Background(), run, sc.Code, opts)
+	go s.recordScriptRun(run, jsrun.RunScript(context.Background(), sc.Code, opts))
 
 	writeJSON(w, http.StatusOK, map[string]any{"scriptFound": true, "handled": true, "runId": run.ID})
 }

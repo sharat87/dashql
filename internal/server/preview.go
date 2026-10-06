@@ -55,7 +55,7 @@ func (s *Server) handleDashboardPreview(w http.ResponseWriter, r *http.Request) 
 		Limit:  req.Limit,
 		Offset: req.Offset,
 	}
-	if err := run.validate(maxDashboardRows); err != nil {
+	if err := run.validate(); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}

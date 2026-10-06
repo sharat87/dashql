@@ -27,7 +27,6 @@ type Dashboard struct {
 	// Widgets is what the code describes, in order — the view page's layout.
 	// Only in single-dashboard responses, derived by evaluating Code.
 	Widgets   []dashboardWidget `json:"widgets,omitempty"`
-	CreatedAt time.Time         `json:"createdAt"`
 	UpdatedAt time.Time         `json:"updatedAt"`
 }
 
@@ -38,7 +37,6 @@ type dashboardListRow struct {
 	Title       string    `json:"title"`
 	Description string    `json:"description"`
 	Databases   []string  `json:"databases"`
-	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
@@ -70,11 +68,11 @@ type runRequest struct {
 }
 
 // validate checks the paging/sort bounds that are knowable before the query
-// runs. `max` is the maximum allowed page size. It deliberately does NOT
+// runs. The maximum page size is maxDashboardRows. It deliberately does NOT
 // check sort.col against the result column count — that can't be known until
 // the query runs, so Postgres itself errors (`ORDER BY position N is not in
 // select list`) and surfaces via writeRunErr.
-func (r *runRequest) validate(max int) error {
+func (r *runRequest) validate() error {
 	if r.Sort != nil {
 		if r.Sort.Dir != "asc" && r.Sort.Dir != "desc" {
 			return fmt.Errorf("sort.dir must be \"asc\" or \"desc\"")
@@ -84,8 +82,8 @@ func (r *runRequest) validate(max int) error {
 		}
 	}
 	if r.Limit != nil {
-		if *r.Limit < 1 || *r.Limit > max {
-			return fmt.Errorf("limit must be between 1 and %d", max)
+		if *r.Limit < 1 || *r.Limit > maxDashboardRows {
+			return fmt.Errorf("limit must be between 1 and %d", maxDashboardRows)
 		}
 	}
 	if r.Offset != nil && *r.Offset < 0 {
@@ -103,12 +101,12 @@ func (s *Server) fetchDashboard(ctx context.Context, userID, id int64) (*Dashboa
 	var d Dashboard
 	var stored qParamsJSON
 	err := s.db.QueryRow(ctx, `
-		SELECT d.id, d.title, d.description, d.code, d.params, d.created_at, d.updated_at,
+		SELECT d.id, d.title, d.description, d.code, d.params, d.updated_at,
 		       `+dashboardDatabasesSQL+`
 		FROM dashboards d WHERE d.id = $1 AND d.user_id = $2
 	`, id, userID).Scan(
 		&d.ID, &d.Title, &d.Description, &d.Code,
-		&stored, &d.CreatedAt, &d.UpdatedAt, &d.Databases,
+		&stored, &d.UpdatedAt, &d.Databases,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -182,7 +180,7 @@ func (s *Server) routeDashboardDetail(w http.ResponseWriter, r *http.Request) {
 // listDashboards handles GET /api/dashboards.
 func (s *Server) listDashboards(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
-		SELECT d.id, d.title, d.description, d.created_at, d.updated_at, `+dashboardDatabasesSQL+`
+		SELECT d.id, d.title, d.description, d.updated_at, `+dashboardDatabasesSQL+`
 		FROM dashboards d WHERE d.user_id = $1 ORDER BY lower(d.title)
 	`, currentUser(r).ID)
 	if err != nil {
@@ -194,7 +192,7 @@ func (s *Server) listDashboards(w http.ResponseWriter, r *http.Request) {
 	list := []dashboardListRow{}
 	for rows.Next() {
 		var d dashboardListRow
-		if err := rows.Scan(&d.ID, &d.Title, &d.Description, &d.CreatedAt, &d.UpdatedAt, &d.Databases); err != nil {
+		if err := rows.Scan(&d.ID, &d.Title, &d.Description, &d.UpdatedAt, &d.Databases); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -209,11 +207,16 @@ func (s *Server) listDashboards(w http.ResponseWriter, r *http.Request) {
 
 // createDashboard handles POST /api/dashboards.
 func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
-	var d Dashboard
-	if err := json.NewDecoder(r.Body).Decode(&d); err != nil {
+	var spec struct {
+		Title       string `json:"title"`
+		Description string `json:"description"`
+		Code        string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	d := Dashboard{Title: spec.Title, Description: spec.Description, Code: spec.Code}
 	if err := validateDashboardSpec(&d); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -241,7 +244,7 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"dashboard": d, "created": true})
+	writeJSON(w, http.StatusOK, map[string]any{"dashboard": d})
 }
 
 // createDashboardRow inserts a brand-new dashboard and sets d.ID to the new id.
@@ -256,9 +259,9 @@ func (s *Server) createDashboardRow(ctx context.Context, userID int64, d *Dashbo
 		return tx.QueryRow(ctx, `
 			INSERT INTO dashboards (title, description, code, params, user_id)
 			VALUES ($1, $2, $3, $4, $5)
-			RETURNING id, created_at, updated_at
+			RETURNING id, updated_at
 		`, d.Title, d.Description, d.Code, qParamsJSON(d.Params), userID,
-		).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
+		).Scan(&d.ID, &d.UpdatedAt)
 	})
 }
 
@@ -272,9 +275,9 @@ func (s *Server) updateDashboardRow(ctx context.Context, userID int64, d *Dashbo
 			UPDATE dashboards
 			SET title = $1, description = $2, code = $3, params = $4
 			WHERE id = $5 AND user_id = $6
-			RETURNING created_at, updated_at
+			RETURNING updated_at
 		`, d.Title, d.Description, d.Code, qParamsJSON(d.Params), d.ID, userID,
-		).Scan(&d.CreatedAt, &d.UpdatedAt)
+		).Scan(&d.UpdatedAt)
 	})
 }
 
@@ -291,7 +294,7 @@ func (s *Server) saveDashboardRow(ctx context.Context, userID int64, d *Dashboar
 	if err := write(tx); err != nil {
 		return err
 	}
-	if err := syncDashboardDatabases(ctx, tx, userID, d.ID, d.Code); err != nil {
+	if err := syncCodeDatabases(ctx, tx, dashboardDBLink, userID, d.ID, d.Code); err != nil {
 		return err
 	}
 	if err := recordCodeVersion(ctx, tx, "dashboard", d.ID, d.Code); err != nil {
@@ -567,7 +570,7 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := req.validate(maxDashboardRows); err != nil {
+	if err := req.validate(); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Code history (migration 037): the code of a dashboard, a script or an API
@@ -17,13 +16,6 @@ import (
 
 // codeVersionsRetained is how many versions to keep per entity.
 const codeVersionsRetained = 20
-
-// codeVersionDB is what recordCodeVersion needs: the pool, or the
-// transaction the save is running in.
-type codeVersionDB interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
 
 // codeVersionColumn maps an entity kind to its owner column.
 func codeVersionColumn(kind string) (string, error) {
@@ -41,7 +33,7 @@ func codeVersionColumn(kind string) (string, error) {
 // recordCodeVersion appends a version when the code differs from the latest
 // recorded one (so a save that only changed the title records nothing), then
 // prunes the entity's history.
-func recordCodeVersion(ctx context.Context, db codeVersionDB, kind string, entityID int64, code string) error {
+func recordCodeVersion(ctx context.Context, db pgxQueryer, kind string, entityID int64, code string) error {
 	col, err := codeVersionColumn(kind)
 	if err != nil {
 		return err

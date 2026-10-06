@@ -19,18 +19,15 @@ import (
 // the app's own config DB (DB_URL), not one of these — this is the set of
 // *target* databases the admin manages and wants to query through DashQL.
 type Database struct {
-	ID             int64     `json:"id"`
-	Title          string    `json:"title"`
-	Host           string    `json:"host"`
-	Port           int       `json:"port"`
-	Database       string    `json:"database"`
-	User           string    `json:"user"`
-	HasPassword    bool      `json:"hasPassword"`    // never echo the password back
-	DashboardCount int       `json:"dashboardCount"` // only populated by listDatabases
-	ApiCount       int       `json:"apiCount"`       // only populated by listDatabases
-	ScriptCount    int       `json:"scriptCount"`    // only populated by listDatabases
-	CreatedAt      time.Time `json:"createdAt"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	ID             int64  `json:"id"`
+	Title          string `json:"title"`
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	Database       string `json:"database"`
+	User           string `json:"user"`
+	DashboardCount int    `json:"dashboardCount"` // only populated by listDatabases
+	ApiCount       int    `json:"apiCount"`       // only populated by listDatabases
+	ScriptCount    int    `json:"scriptCount"`    // only populated by listDatabases
 }
 
 // databaseRow is the storage row plus the stored password (never serialized).
@@ -119,7 +116,7 @@ func scanDatabase(sc pgx.Row) (*databaseRow, error) {
 	var r databaseRow
 	err := sc.Scan(
 		&r.ID, &r.Title, &r.Host, &r.Port, &r.Database.Database, &r.User,
-		&r.Password, &r.CreatedAt, &r.UpdatedAt,
+		&r.Password,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -127,7 +124,6 @@ func scanDatabase(sc pgx.Row) (*databaseRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.HasPassword = r.Password != ""
 	return &r, nil
 }
 
@@ -138,8 +134,7 @@ func scanDatabase(sc pgx.Row) (*databaseRow, error) {
 // the api's owner for the public write API path (see apis.go).
 func (s *Server) fetchDatabase(ctx context.Context, userID, id int64) (*databaseRow, error) {
 	return scanDatabase(s.db.QueryRow(ctx, `
-		SELECT id, title, host, port, database, "user", password,
-		       created_at, updated_at
+		SELECT id, title, host, port, database, "user", password
 		FROM databases WHERE id = $1 AND user_id = $2
 	`, id, userID))
 }
@@ -180,7 +175,6 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	uid := currentUser(r).ID
 	rows, err := s.db.Query(r.Context(), `
 		SELECT d.id, d.title, d.host, d.port, d.database, d."user", d.password,
-		       d.created_at, d.updated_at,
 		       (SELECT count(*) FROM dashboard_databases dd WHERE dd.database_id = d.id)::int AS dashboard_count,
 		       count(DISTINCT api.id)::int AS api_count,
 		       (SELECT count(*) FROM script_databases sd WHERE sd.database_id = d.id)::int AS script_count
@@ -202,13 +196,12 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 		var dashboardCount, apiCount, scriptCount int
 		if err := rows.Scan(
 			&r.ID, &r.Title, &r.Host, &r.Port, &r.Database.Database,
-			&r.User, &r.Password, &r.CreatedAt, &r.UpdatedAt,
+			&r.User, &r.Password,
 			&dashboardCount, &apiCount, &scriptCount,
 		); err != nil {
 			writeErr(w, err)
 			return
 		}
-		r.HasPassword = r.Password != ""
 		r.DashboardCount = dashboardCount
 		r.ApiCount = apiCount
 		r.ScriptCount = scriptCount
@@ -243,10 +236,10 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 	err := s.db.QueryRow(r.Context(), `
 		INSERT INTO databases (title, host, port, database, "user", password, user_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING id, created_at, updated_at
+		RETURNING id
 	`, spec.Title, normHost(spec.Host), normPort(spec.Port),
 		spec.Database, spec.User, spec.Password, uid,
-	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
+	).Scan(&d.ID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			writeJSONError(w, http.StatusConflict, "a database with this title already exists")
@@ -258,7 +251,6 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 	d.Title = spec.Title
 	d.Host, d.Port = normHost(spec.Host), normPort(spec.Port)
 	d.Database, d.User = spec.Database, spec.User
-	d.HasPassword = spec.Password != ""
 	writeJSON(w, http.StatusOK, map[string]any{"database": d})
 }
 
@@ -328,10 +320,10 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		UPDATE databases
 		SET title = $1, host = $2, port = $3, database = $4, "user" = $5, password = $6
 		WHERE id = $7 AND user_id = $8
-		RETURNING id, created_at, updated_at
+		RETURNING id
 	`, spec.Title, normHost(spec.Host), normPort(spec.Port), spec.Database,
 		spec.User, spec.Password, id, uid,
-	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
+	).Scan(&d.ID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			writeJSONError(w, http.StatusConflict, "a database with this title already exists")
@@ -353,7 +345,6 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 	d.Title = spec.Title
 	d.Host, d.Port = normHost(spec.Host), normPort(spec.Port)
 	d.Database, d.User = spec.Database, spec.User
-	d.HasPassword = spec.Password != ""
 	writeJSON(w, http.StatusOK, map[string]any{"database": d})
 }
 

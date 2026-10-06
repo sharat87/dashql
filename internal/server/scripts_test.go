@@ -95,13 +95,13 @@ func TestValidateScriptSpec(t *testing.T) {
 		}
 	}
 	// A disabled script has no next fire time; an unscheduled one neither.
-	if n, _ := computeNextRunAt(&Script{Enabled: false, Schedule: "@daily"}, time.Now()); n != nil {
+	if n, _ := computeNextRunAt(&Script{Enabled: false, Schedule: "@daily"}); n != nil {
 		t.Fatal("disabled script must not schedule")
 	}
-	if n, _ := computeNextRunAt(&Script{Enabled: true, Schedule: ""}, time.Now()); n != nil {
+	if n, _ := computeNextRunAt(&Script{Enabled: true, Schedule: ""}); n != nil {
 		t.Fatal("unscheduled script must not schedule")
 	}
-	if n, _ := computeNextRunAt(&Script{Enabled: true, Schedule: "@daily"}, time.Now()); n == nil {
+	if n, _ := computeNextRunAt(&Script{Enabled: true, Schedule: "@daily"}); n == nil {
 		t.Fatal("enabled scheduled script must schedule")
 	}
 }
@@ -286,7 +286,7 @@ func TestScriptLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.finishScriptRun(context.Background(), run, "1", jsrun.Options{Limits: jsrun.DefaultLimits})
+		s.recordScriptRun(run, jsrun.RunScript(context.Background(), "1", jsrun.Options{Limits: jsrun.DefaultLimits}))
 	}
 	var n int
 	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM script_runs WHERE script_id = $1`, sc.ID).Scan(&n); err != nil {
@@ -302,9 +302,9 @@ func TestScriptLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.finishScriptRun(context.Background(), run,
+	s.recordScriptRun(run, jsrun.RunScript(context.Background(),
 		`function main(event) { return { count: 7, note: "hi", ok: true } }`,
-		s.scriptOptions(alice, sc.ID, jsrun.DefaultLimits, &jsrun.Event{Type: "manual"}))
+		s.scriptOptions(alice, sc.ID, jsrun.DefaultLimits, nil)))
 	if err := json.Unmarshal(do(http.MethodGet, path+"/runs", "", alice, 200), &runs); err != nil {
 		t.Fatal(err)
 	}

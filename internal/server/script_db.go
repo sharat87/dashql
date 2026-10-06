@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"dashql/internal/jsrun"
@@ -325,13 +324,6 @@ func codeDatabaseRefs(code string) []string {
 	return out
 }
 
-// pgExec is the shared subset of *pgxpool.Pool and pgx.Tx, so a caller may
-// sync inside its own transaction or on the pool.
-type pgExec interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
-
 // dbLink names a table that links code rows to the databases they name:
 // script_databases for scripts, dashboard_databases for dashboards. Both have
 // the same two columns, so the sync and rename below are written once.
@@ -346,21 +338,11 @@ var (
 	dashboardDBLink = dbLink{codeTable: "dashboards", linkTable: "dashboard_databases", ownerCol: "dashboard_id"}
 )
 
-// syncScriptDatabases rewrites the script_databases rows for a script from its
-// code. Titles that don't resolve to one of the user's databases are skipped:
-// they're a runtime error when the script runs, not a reason to refuse a save.
-func syncScriptDatabases(ctx context.Context, q pgExec, userID, scriptID int64, code string) error {
-	return syncCodeDatabases(ctx, q, scriptDBLink, userID, scriptID, code)
-}
-
-// syncDashboardDatabases is syncScriptDatabases for a dashboard. A dashboard's
-// save already verified that the widget's database resolves; any other title
-// the code mentions is skipped just as for scripts.
-func syncDashboardDatabases(ctx context.Context, q pgExec, userID, dashboardID int64, code string) error {
-	return syncCodeDatabases(ctx, q, dashboardDBLink, userID, dashboardID, code)
-}
-
-func syncCodeDatabases(ctx context.Context, q pgExec, link dbLink, userID, ownerID int64, code string) error {
+// syncCodeDatabases rewrites a code row's link rows (script_databases or
+// dashboard_databases) from its code. Titles that don't resolve to one of the
+// user's databases are skipped: they're a runtime error when the code runs,
+// not a reason to refuse a save.
+func syncCodeDatabases(ctx context.Context, q pgxQueryer, link dbLink, userID, ownerID int64, code string) error {
 	titles := codeDatabaseRefs(code)
 	var ids []int64
 	if len(titles) > 0 {
@@ -436,7 +418,11 @@ func (d readOnlyDB) Exec(ctx context.Context, sql string, args ...any) (int64, e
 // with none. scriptID > 0 binds $storage to that script's keys in the table;
 // scriptID == 0 (unsaved code: the in-editor test, a verify/edit run) gets an
 // in-memory store so the surface still matches a real run without persisting.
+// A nil event becomes the manual one.
 func (s *Server) scriptOptions(userID, scriptID int64, lim jsrun.Limits, event *jsrun.Event) jsrun.Options {
+	if event == nil {
+		event = &jsrun.Event{Type: "manual"}
+	}
 	var storage jsrun.StorageProvider
 	if scriptID > 0 {
 		storage = scriptStorageProvider{s: s, scriptID: scriptID}
@@ -450,7 +436,7 @@ func (s *Server) scriptOptions(userID, scriptID int64, lim jsrun.Limits, event *
 // and dashboard of this user that uses this database. It runs inside the same
 // transaction as the title change, so a rename is atomic across the config and
 // the code.
-func renameDatabaseInCode(ctx context.Context, q pgExec, userID, databaseID int64, oldTitle, newTitle string) error {
+func renameDatabaseInCode(ctx context.Context, q pgxQueryer, userID, databaseID int64, oldTitle, newTitle string) error {
 	for _, link := range []dbLink{scriptDBLink, dashboardDBLink} {
 		if err := renameDatabaseInLinked(ctx, q, link, userID, databaseID, oldTitle, newTitle); err != nil {
 			return err
@@ -459,7 +445,7 @@ func renameDatabaseInCode(ctx context.Context, q pgExec, userID, databaseID int6
 	return nil
 }
 
-func renameDatabaseInLinked(ctx context.Context, q pgExec, link dbLink, userID, databaseID int64, oldTitle, newTitle string) error {
+func renameDatabaseInLinked(ctx context.Context, q pgxQueryer, link dbLink, userID, databaseID int64, oldTitle, newTitle string) error {
 	rows, err := q.Query(ctx, `
 		SELECT sc.id, sc.code FROM `+link.codeTable+` sc
 		JOIN `+link.linkTable+` sd ON sd.`+link.ownerCol+` = sc.id
