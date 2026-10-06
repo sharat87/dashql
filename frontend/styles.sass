@@ -217,53 +217,54 @@ a, button, .btn, [role="button"], label, summary
 .min-h-0
 	min-height: 0 !important
 
-/* Spacing utilities */
-@for $i from 0 through 5
+// Spacing utilities — only the steps the app uses. Grep the TSX before
+// adding a step or family.
+@each $i in 0, 3
 	.m-#{$i}
 		margin: #{$i * .25rem} !important
+@each $i in 3
 	.mx-#{$i}
 		margin-left: #{$i * .25rem} !important
 		margin-right: #{$i * .25rem} !important
-	.my-#{$i}
-		margin-top: #{$i * .25rem} !important
-		margin-bottom: #{$i * .25rem} !important
 
-@for $i from 0 through 5
+@each $i in 0, 1, 2, 3
 	.mt-#{$i}
 		margin-top: #{$i * .25rem} !important
+@each $i in 0, 1, 2, 4
 	.mb-#{$i}
 		margin-bottom: #{$i * .25rem} !important
+@each $i in 1, 2
 	.ms-#{$i}
 		margin-left: #{$i * .25rem} !important
 	.me-#{$i}
 		margin-right: #{$i * .25rem} !important
 
-@for $i from 0 through 5
+@each $i in 0, 1, 2, 3
 	.p-#{$i}
 		padding: #{$i * .25rem} !important
+@each $i in 1, 2, 3, 4
 	.px-#{$i}
 		padding-left: #{$i * .25rem} !important
 		padding-right: #{$i * .25rem} !important
+@each $i in 1, 2, 3, 4, 5
 	.py-#{$i}
 		padding-top: #{$i * .25rem} !important
 		padding-bottom: #{$i * .25rem} !important
 
-@for $i from 0 through 5
+@each $i in 0, 1, 2, 3
 	.pt-#{$i}
 		padding-top: #{$i * .25rem} !important
+@each $i in 2, 3
 	.pb-#{$i}
 		padding-bottom: #{$i * .25rem} !important
+@each $i in 0, 2
 	.ps-#{$i}
 		padding-left: #{$i * .25rem} !important
-	.pe-#{$i}
-		padding-right: #{$i * .25rem} !important
 
-// Auto margins (e.g. ms-auto to push a button to the end of a flex row,
+// Auto margins (ms-auto pushes a button to the end of a flex row,
 // my-auto to centre a block vertically inside a flex column).
 .ms-auto
 	margin-left: auto !important
-.me-auto
-	margin-right: auto !important
 .my-auto
 	margin-top: auto !important
 	margin-bottom: auto !important
@@ -321,8 +322,6 @@ a, button, .btn, [role="button"], label, summary
 	color: var(--success-text-emphasis) !important
 .text-warning-emphasis
 	color: var(--warning-text-emphasis) !important
-.text-secondary-emphasis
-	color: var(--secondary-text-emphasis) !important
 
 .text-center
 	text-align: center !important
@@ -449,11 +448,6 @@ a, button, .btn, [role="button"], label, summary
 	&:hover
 		background-color: color-mix(in srgb, var(--primary) 85%, #000)
 		border-color: color-mix(in srgb, var(--primary) 80%, #000)
-
-.btn-secondary
-	color: #fff
-	background-color: var(--secondary)
-	border-color: var(--secondary)
 
 .btn-success
 	color: #fff
