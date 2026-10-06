@@ -67,6 +67,11 @@ work.
 - `migration_log` and the `update_updated_at()` trigger are created in
   `001_init.sql`. Each table that needs it gets its own `updated_at` trigger.
 - The DB owns `updated_at` via trigger. Go code never sets it.
+- **Every table has `created_at` and `updated_at`, and `updated_at` is set by
+  a trigger function. No exceptions, and never drop them** — not even when
+  nothing reads them today. A new table gets both columns
+  and its own trigger in the migration that creates it. Hiding a column from
+  the API is fine; removing it from the schema is not.
 - `filename.sql` (not a numbered prefix) is the convention.
 
 ## Auth
