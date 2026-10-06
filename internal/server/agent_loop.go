@@ -2,45 +2,8 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 )
-
-// agentTarget is what the loop drives: the prompt, the tools, the live
-// context appended each turn, and how a call applies. The one implementation
-// is threadTarget (global_agent.go); the interface keeps the loop's contract
-// explicit and lets a test drive it with a fake.
-type agentTarget interface {
-	systemPrompt() string
-	tools() []chatTool
-	// ephemeral renders the live state appended to the last message each
-	// turn (never persisted).
-	ephemeral(ctx context.Context) string
-	// needsApproval reports whether the named tool is never run autonomously:
-	// the loop pauses on it and the user's verdicts arrive on a resume request.
-	needsApproval(tool string) bool
-	// batchTool names the tool whose consecutive calls in one message are
-	// applied together via executeBatch ("" for none).
-	batchTool() string
-	executeBatch(ctx context.Context, calls []ChatToolCall) []string
-	// execute applies one tool call and returns its result for the model.
-	execute(ctx context.Context, call ChatToolCall) string
-	// runApproved runs an approved consent-gated call and returns its result.
-	runApproved(ctx context.Context, call ChatToolCall) string
-	// describePending renders a pending consent-gated call for the client.
-	describePending(call ChatToolCall) agentPendingQuery
-}
-
-// toolArgString extracts one string argument from a tool call ("" if absent
-// or malformed).
-func toolArgString(call ChatToolCall, key string) string {
-	var args map[string]any
-	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
-		return ""
-	}
-	v, _ := args[key].(string)
-	return v
-}
 
 // pendingCalls returns every unanswered call of a tool matching want, in
 // transcript order.
@@ -62,7 +25,7 @@ func pendingCalls(messages []ChatMessage, want func(tool string) bool) []ChatToo
 	return out
 }
 
-func pendingFor(t agentTarget, messages []ChatMessage) []agentPendingQuery {
+func pendingFor(t *threadTarget, messages []ChatMessage) []agentPendingQuery {
 	var out []agentPendingQuery
 	for _, c := range pendingCalls(messages, t.needsApproval) {
 		out = append(out, t.describePending(c))
@@ -75,7 +38,7 @@ func pendingFor(t agentTarget, messages []ChatMessage) []agentPendingQuery {
 // they ever run), denied ones get a denial message. The tool-role results are
 // appended to *transcript. It reports whether anything is still pending, and
 // errors if a verdict does not match a genuine pending call.
-func resolveApprovalsFor(ctx context.Context, t agentTarget, transcript *[]ChatMessage, approvals []agentApproval, progress agentProgress) (stillPending bool, err error) {
+func resolveApprovalsFor(ctx context.Context, t *threadTarget, transcript *[]ChatMessage, approvals []agentApproval, progress agentProgress) (stillPending bool, err error) {
 	for _, ap := range approvals {
 		call := pendingToolCall(*transcript, ap.ToolCallID)
 		if call == nil || !t.needsApproval(call.Function.Name) {
@@ -98,14 +61,6 @@ func resolveApprovalsFor(ctx context.Context, t agentTarget, transcript *[]ChatM
 	return pendingFor(t, *transcript) != nil, nil
 }
 
-// callDescriber is implemented by a target that can label a tool call for
-// the user ("Creating dashboard “Sales”"): the label streams as progress
-// while a turn runs and annotates the call in the rendered transcript. A
-// target without it is labelled by the client from the tool's name.
-type callDescriber interface {
-	describeCall(call ChatToolCall) string
-}
-
 // agentProgress receives what a turn is doing as it happens — an LLM call in
 // flight, or a tool about to run — so the client can show progress
 // iteration by iteration instead of a single spinner. nil means nobody is
@@ -118,15 +73,13 @@ func (p agentProgress) thinking() {
 	}
 }
 
-func (p agentProgress) tool(t agentTarget, call ChatToolCall) {
+func (p agentProgress) tool(t *threadTarget, call ChatToolCall) {
 	if p == nil {
 		return
 	}
 	label := call.Function.Name
-	if d, ok := t.(callDescriber); ok {
-		if l := d.describeCall(call); l != "" {
-			label = l
-		}
+	if l := t.describeCall(call); l != "" {
+		label = l
 	}
 	p("tool", label)
 }
@@ -155,7 +108,7 @@ type agentCheckpoint func(transcript []ChatMessage) error
 // progress (may be nil) hears each step as it starts. The returned
 // transcript is complete up to the point of failure (a verdict that matches
 // nothing, or an upstream failure).
-func (s *Server) runAgentTurn(ctx context.Context, apiKey string, t agentTarget, transcript []ChatMessage, approvals []agentApproval, maxRounds int, progress agentProgress, checkpoint agentCheckpoint) (agentTurn, error) {
+func (s *Server) runAgentTurn(ctx context.Context, apiKey string, t *threadTarget, transcript []ChatMessage, approvals []agentApproval, maxRounds int, progress agentProgress, checkpoint agentCheckpoint) (agentTurn, error) {
 	save := func() error {
 		if checkpoint == nil {
 			return nil
@@ -220,9 +173,9 @@ func (s *Server) runAgentTurn(ctx context.Context, apiKey string, t agentTarget,
 		}
 		for j := 0; j < len(rest); {
 			call := rest[j]
-			if t.batchTool() != "" && call.Function.Name == t.batchTool() {
+			if call.Function.Name == toolReplaceInCode {
 				k := j
-				for k < len(rest) && rest[k].Function.Name == t.batchTool() {
+				for k < len(rest) && rest[k].Function.Name == toolReplaceInCode {
 					k++
 				}
 				batch := rest[j:k]
@@ -254,7 +207,7 @@ func (s *Server) runAgentTurn(ctx context.Context, apiKey string, t agentTarget,
 // for the user's consent with reason, so a transcript cut short — a stop, a
 // deadline, a restart — is still a valid conversation for the next turn.
 // Consent-gated calls stay pending: they are the user's to answer.
-func closeOutInterrupted(t agentTarget, transcript []ChatMessage, reason string) []ChatMessage {
+func closeOutInterrupted(t *threadTarget, transcript []ChatMessage, reason string) []ChatMessage {
 	for _, c := range pendingCalls(transcript, func(tool string) bool { return !t.needsApproval(tool) }) {
 		content := "error: " + reason
 		transcript = append(transcript, ChatMessage{
@@ -293,12 +246,12 @@ func applyReplacements(src string, calls []ChatToolCall) (string, []string, bool
 	}
 	work := src
 	for i, call := range calls {
-		var args map[string]any
-		if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
+		args, ok := parseThreadArgs(call)
+		if !ok {
 			return fail(i, "error: invalid arguments")
 		}
-		old, ok1 := args["old"].(string)
-		replacement, ok2 := args["new"].(string)
+		old, ok1 := args.str("old")
+		replacement, ok2 := args.str("new")
 		if !ok1 || !ok2 {
 			return fail(i, "error: missing old/new")
 		}

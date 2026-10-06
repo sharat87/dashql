@@ -189,20 +189,21 @@ func TestTableDDL(t *testing.T) {
 	}
 }
 
-// --- toolArgStrings -----------------------------------------------------------
+// --- threadArgs.strings -----------------------------------------------------------
 
-func TestToolArgStrings(t *testing.T) {
+func TestThreadArgsStrings(t *testing.T) {
 	call := func(argsJSON string) ChatToolCall {
 		return ChatToolCall{Function: ChatFunction{Name: toolGetTableSchema, Arguments: argsJSON}}
 	}
 
-	if got := toolArgStrings(call(`{"tables":["a","b"]}`), "tables"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+	argsOf := func(c ChatToolCall) threadArgs { a, _ := parseThreadArgs(c); return a }
+	if got := argsOf(call(`{"tables":["a","b"]}`)).strings("tables"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
 		t.Errorf("array: %#v", got)
 	}
-	if got := toolArgStrings(call(`{"other":1}`), "tables"); got != nil {
+	if got := argsOf(call(`{"other":1}`)).strings("tables"); got != nil {
 		t.Errorf("missing key should be nil: %#v", got)
 	}
-	if got := toolArgStrings(call(`{"tables":["a",1,"b",null,""]}`), "tables"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+	if got := argsOf(call(`{"tables":["a",1,"b",null,""]}`)).strings("tables"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
 		t.Errorf("non-string/blank items should be dropped: %#v", got)
 	}
 }

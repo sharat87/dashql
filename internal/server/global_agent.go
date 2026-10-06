@@ -91,7 +91,6 @@ type threadTarget struct {
 
 func (t *threadTarget) systemPrompt() string { return threadSystemPrompt() }
 func (t *threadTarget) tools() []chatTool    { return threadTools() }
-func (t *threadTarget) batchTool() string    { return toolReplaceInCode }
 
 // noteCreated records a creation for the focus rule.
 func (t *threadTarget) noteCreated(kind string, id int64) {
@@ -694,24 +693,33 @@ func (a threadArgs) id() (int64, bool) {
 	return id, ok && id > 0
 }
 
-// toolArgInt is an integer argument of a call, 0 when absent.
-func toolArgInt(call ChatToolCall, key string) int64 {
-	args, ok := parseThreadArgs(call)
-	if !ok {
-		return 0
-	}
-	n, _ := args.integer(key)
+// text is a string argument, "" when absent or mistyped.
+func (a threadArgs) text(key string) string {
+	v, _ := a.str(key)
+	return v
+}
+
+// number is an integer argument, 0 when absent.
+func (a threadArgs) number(key string) int64 {
+	n, _ := a.integer(key)
 	return n
 }
 
-// toolArgID is the id argument of a call, 0 when absent.
-func toolArgID(call ChatToolCall) int64 {
-	args, ok := parseThreadArgs(call)
-	if !ok {
-		return 0
-	}
-	id, _ := args.id()
+// entityID is the id argument, 0 when absent or not positive.
+func (a threadArgs) entityID() int64 {
+	id, _ := a.id()
 	return id
+}
+
+// strings reads a string-array argument, dropping non-strings and blanks.
+func (a threadArgs) strings(key string) []string {
+	var out []string
+	for _, v := range asList(a[key]) {
+		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // --- execution --------------------------------------------------------------
@@ -754,7 +762,7 @@ func (t *threadTarget) execute(ctx context.Context, call ChatToolCall) string {
 		if err != nil {
 			return "error: " + err.Error()
 		}
-		return t.s.getTableSchemaResult(ctx, t.userID, dbID, toolArgStrings(call, "tables"))
+		return t.s.getTableSchemaResult(ctx, t.userID, dbID, args.strings("tables"))
 	case "create_dashboard":
 		return t.createDashboard(ctx, args)
 	case "update_dashboard":
@@ -1797,17 +1805,16 @@ func (t *threadTarget) deleteRow(ctx context.Context, args threadArgs, kind, tab
 // describePending renders a consent-gated call for the approval list: the
 // SQL and its database, or a label for a run or a delete.
 func (t *threadTarget) describePending(call ChatToolCall) agentPendingQuery {
+	args, _ := parseThreadArgs(call)
 	switch call.Function.Name {
 	case toolExecuteSQL:
-		return agentPendingQuery{ToolCallID: call.ID, SQL: toolArgString(call, "sql"), Database: toolArgString(call, "database")}
+		return agentPendingQuery{ToolCallID: call.ID, SQL: args.text("sql"), Database: args.text("database")}
 	case toolRunScript:
-		label := "Run " + t.entityLabel("script", toolArgID(call))
-		if args, ok := parseThreadArgs(call); ok {
-			if ev, err := args.event(); err == nil && ev.Type == "email" {
-				label += " with an email event"
-				if ev.EmailSubject != "" {
-					label += " (" + ev.EmailSubject + ")"
-				}
+		label := "Run " + t.entityLabel("script", args.entityID())
+		if ev, err := args.event(); err == nil && ev.Type == "email" {
+			label += " with an email event"
+			if ev.EmailSubject != "" {
+				label += " (" + ev.EmailSubject + ")"
 			}
 		}
 		return agentPendingQuery{ToolCallID: call.ID, Label: label}
@@ -1835,7 +1842,8 @@ func storageKeys(call ChatToolCall) string {
 // transcript, naming the entity when the title is known.
 func (t *threadTarget) describeCall(call ChatToolCall) string {
 	name := call.Function.Name
-	id := toolArgID(call)
+	args, _ := parseThreadArgs(call)
+	id := args.entityID()
 	switch name {
 	case "get_dashboard":
 		return "Reading " + t.entityLabel("dashboard", id)
@@ -1844,16 +1852,14 @@ func (t *threadTarget) describeCall(call ChatToolCall) string {
 	case "get_script_runs":
 		return "Reading runs of " + t.entityLabel("script", id)
 	case "get_inbound_emails":
-		if script, ok := parseThreadArgs(call); ok {
-			if sid, ok := script.integer("script"); ok && sid > 0 {
-				return "Reading mail received by " + t.entityLabel("script", sid)
-			}
+		if sid, ok := args.integer("script"); ok && sid > 0 {
+			return "Reading mail received by " + t.entityLabel("script", sid)
 		}
 		return "Reading mail no script owns"
 	case "get_email":
-		return "Reading inbound email " + toolArgString(call, "id")
+		return "Reading inbound email " + args.text("id")
 	case "get_script_run":
-		return "Reading run #" + strconv.FormatInt(toolArgInt(call, "run"), 10)
+		return "Reading run #" + strconv.FormatInt(args.number("run"), 10)
 	case "get_script_storage":
 		return "Reading storage of " + t.entityLabel("script", id)
 	case toolSetScriptStorage:
@@ -1863,19 +1869,19 @@ func (t *threadTarget) describeCall(call ChatToolCall) string {
 	case "run_dashboard":
 		return "Running " + t.entityLabel("dashboard", id)
 	case "get_code_history":
-		return "Reading history of " + t.entityLabel(toolArgString(call, "kind"), id)
+		return "Reading history of " + t.entityLabel(args.text("kind"), id)
 	case "get_code_version":
-		return "Reading a version of " + t.entityLabel(toolArgString(call, "kind"), id)
+		return "Reading a version of " + t.entityLabel(args.text("kind"), id)
 	case "get_api":
 		return "Reading " + t.entityLabel("api", id)
 	case toolGetTableSchema:
-		return "Reading schema of " + toolArgString(call, "database")
+		return "Reading schema of " + args.text("database")
 	case "create_dashboard":
-		return "Creating dashboard “" + toolArgString(call, "title") + "”"
+		return "Creating dashboard “" + args.text("title") + "”"
 	case "create_script":
-		return "Creating script “" + toolArgString(call, "title") + "”"
+		return "Creating script “" + args.text("title") + "”"
 	case "create_api":
-		return "Creating API “" + toolArgString(call, "title") + "”"
+		return "Creating API “" + args.text("title") + "”"
 	case "update_dashboard":
 		return "Updating " + t.entityLabel("dashboard", id)
 	case "update_script":
@@ -1886,7 +1892,7 @@ func (t *threadTarget) describeCall(call ChatToolCall) string {
 		kind, id := replaceKey(call)
 		return "Editing " + t.entityLabel(kind, id)
 	case toolExecuteSQL:
-		return "Running SQL on " + toolArgString(call, "database")
+		return "Running SQL on " + args.text("database")
 	case toolRunScript:
 		return "Running " + t.entityLabel("script", id)
 	case "delete_dashboard":

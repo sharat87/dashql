@@ -180,7 +180,7 @@ work.
     (evaluates only, touches no database). A dashboard's JSON carries no
     database id — `databases` lists the titles its code names.
   - Databases: `GET|POST /api/databases`, `GET|PUT|DELETE /api/databases/{id}`,
-    `POST /api/databases/schema` (DDL dump: tables with constraints, indexes
+    `POST /api/databases/schema` `{databaseId}` (DDL dump: tables with constraints, indexes
     and triggers, then trigger functions — `kind` is `table` or `function`).
   - The agent's threads: `GET /api/agent/threads` (`?focusKind=&focusId=`
     filters to the threads opened from one entity's page),
@@ -371,9 +371,10 @@ work.
   screen. A create page opens a thread with focus id 0; the first entity
   the agent creates of that kind becomes the focus and the page moves to
   it. The edit pages reload the row after every turn.
-- The loop (`internal/server/agent_loop.go`) is generic over an
-  `agentTarget` (prompt, tools, ephemeral context, `needsApproval(tool)`,
-  how a call applies). Consent-gated tools never run without an approval
+- The loop (`internal/server/agent_loop.go`) drives the one target,
+  `threadTarget` (prompt, tools, ephemeral context, `needsApproval(tool)`,
+  how a call applies); consecutive `replace_in_code` calls apply as a
+  batch. Consent-gated tools never run without an approval
   on a resume request. `runAgentTurn` runs one turn and reports progress
   (an LLM call in flight, a tool about to run — labelled by the target's
   `describeCall`) to a callback, which the chat endpoint streams.

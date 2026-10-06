@@ -31,9 +31,6 @@ func TestThreadTargetWiring(t *testing.T) {
 			t.Errorf("%s must not need approval", name)
 		}
 	}
-	if tg.batchTool() != toolReplaceInCode {
-		t.Fatalf("batch tool = %q", tg.batchTool())
-	}
 	// Every declared tool the target treats specially exists in the
 	// declaration list, and vice versa.
 	declared := map[string]bool{}

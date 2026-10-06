@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -214,22 +213,6 @@ func (s *Server) getTableSchemaResult(ctx context.Context, userID, dbID int64, t
 		return "error: " + err.Error()
 	}
 	return dump.tableDDL(tables)
-}
-
-// toolArgStrings reads a string-array argument of a tool call.
-func toolArgStrings(call ChatToolCall, key string) []string {
-	var args map[string]any
-	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
-		return nil
-	}
-	raw, _ := args[key].([]any)
-	var out []string
-	for _, v := range raw {
-		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 // schemaIndexText is the index of database id for an agent's context, or
