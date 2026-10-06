@@ -175,6 +175,11 @@ work.
     (the single response carries `widgets`, the evaluated layout),
     `POST /api/dashboards/{id}/run` `{widget?, params?, sort?, limit?, offset?}`
     (one table per call, by index into `widgets`; paged, read-only),
+    `POST /api/dashboards/{id}/action` `{widget, action, rows}` (runs a
+    table's `delete` or `update` statement from the SAVED code on rows sent
+    as column → value: one transaction, each row must affect exactly one
+    database row or nothing changes and it is a `409`; update takes one row,
+    delete up to 100),
     `POST /api/dashboards/preview` (same plus `code`, `values`; unsaved code),
     `POST /api/dashboards/layout` `{code, params}` → `{widgets, params}`
     (evaluates only, touches no database). A dashboard's JSON carries no
@@ -215,7 +220,20 @@ work.
   objects, capped at 1000 — for HTTP APIs and JS post-processing); and a
   block of markdown, `markdown(text)` → `{type:"markdown", text}`
   (headings, notes; rendered client-side by the same sanitised `Markdown`
-  component the chat uses). The code runs in the scripts' jsrun sandbox
+  component the chat uses). A table may take actions,
+  ``sqlToTable(db`T`, sql, {delete, update})`` (`dashboard_actions.go`):
+  each is one write statement whose `$names` are columns of the table,
+  bound from the row acted on. The widget also carries `edit`, which is
+  derived, never authored: the update's `$names` before `WHERE`, which are
+  the edit form's fields. The view shows a checkbox column and, at `lg`
+  width, per-row edit/delete buttons. On a phone you select rows, and the
+  sticky selection bar offers Edit (one row) and Delete. Every delete is
+  confirmed in a dialog, because there is no undo. The edit page's preview
+  shows the actions disabled. Actions are the dashboard's only writes:
+  the code's `db` handle, `/run` and `/preview` all stay read-only. The
+  agent's prompt says when to add actions (the user asked to manage,
+  delete or edit) and when to only offer them in one line (the user only
+  asked to see rows). The code runs in the scripts' jsrun sandbox
   (`internal/server/dashboard_runtime.go`) — `fetch`, `sleep`, `console`,
   and ``db`Title` `` with `.query` only, on a read-only session
   (`dashboardDBProvider`); the whole evaluation is capped at 30s
@@ -233,7 +251,8 @@ work.
   dashboards).
 - Saving verifies: the code must evaluate, every table's ``db`Title` `` must
   resolve (400 otherwise, user-scoped so another user's title is just
-  unknown), and every table's SQL must Parse against its database. The
+  unknown), and every table's SQL must Parse against its database — as must
+  its actions, each `$name` of which must be a column of the table. The
   agent applies the same verification to every edit (`verifyDashboardCode`).
 - The view page is a fixed header + shared param form with one scrolling
   pane of widgets beneath; each SQL table runs, sorts and pages on its own,

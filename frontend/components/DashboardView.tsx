@@ -3,12 +3,15 @@ import type { ComponentChildren } from "preact"
 import type { Param, RunResult, SortSpec, Widget } from "../types"
 import { localTimeZoneAbbr } from "./lib/time"
 import { Markdown } from "./Markdown"
+import { Modal } from "./Modal"
 
 // The dashboard view shared by the live page (DashboardDetail) and the edit
 // page's preview (PreviewDashboard): a shared param form above a scrolling
 // pane of widgets, each SQL table running, sorting and paging on its own. The
 // two differ only in the header they put on top and in how a table is run
-// (runDashboard vs previewDashboard), so they pass those in.
+// (runDashboard vs previewDashboard), so they pass those in — and only the
+// live page can act on rows (a table's delete/update actions), so only it
+// passes `actOnWidget`.
 
 // PAGE_SIZE is the rows requested per run — the server's maxDashboardRows.
 const PAGE_SIZE = 100
@@ -69,6 +72,7 @@ function renderWidget(
 		offset: number
 	}) => Promise<RunResult>,
 	onRunningChange: (running: boolean) => void,
+	actOnWidget: ActWidget | undefined,
 ) {
 	if (w.type === "markdown") {
 		return (
@@ -83,9 +87,11 @@ function renderWidget(
 	return (
 		<TableWidget
 			key={i}
+			widget={w}
 			epoch={epoch}
 			run={runTable(i)}
 			onRunningChange={onRunningChange}
+			act={actOnWidget && ((action, rows) => actOnWidget(i, action, rows))}
 		/>
 	)
 }
@@ -136,6 +142,14 @@ export type RunWidget = (
 	params: Record<string, unknown>,
 ) => Promise<RunResult>
 
+// Runs one of a table widget's actions on rows as the table showed them
+// (column → value). Without one, a table shows its actions disabled.
+export type ActWidget = (
+	index: number,
+	action: "delete" | "update",
+	rows: Record<string, unknown>[],
+) => Promise<unknown>
+
 // DashboardView lays out `header`, the shared param form, and the widgets
 // pane. `notice` replaces the widgets when there is something to say instead
 // (no widgets, a layout error); `paneClass` adds classes to the pane.
@@ -144,6 +158,7 @@ export function DashboardView({
 	params,
 	widgets,
 	runWidget,
+	actOnWidget,
 	header,
 	notice,
 	paneClass = "",
@@ -152,6 +167,7 @@ export function DashboardView({
 	params: Param[]
 	widgets: Widget[]
 	runWidget: RunWidget
+	actOnWidget?: ActWidget
 	header: ComponentChildren
 	notice: ComponentChildren
 	paneClass?: string
@@ -216,7 +232,7 @@ export function DashboardView({
 			<div class={`flex-fill overflow-auto min-h-0${paneClass}`}>
 				{notice ??
 					widgets.map((w, i) =>
-						renderWidget(w, i, epoch, runTable, setTableRunning),
+						renderWidget(w, i, epoch, runTable, setTableRunning, actOnWidget),
 					)}
 			</div>
 		</div>
@@ -286,6 +302,8 @@ function ParamInput({
 }
 
 interface TableWidgetProps {
+	// The widget as the code described it — its actions, if any.
+	widget: Extract<Widget, { type: "table" }>
 	// Bumped by the page to trigger a run in every table together (Refresh /
 	// Apply); see RunEpoch.
 	epoch: RunEpoch
@@ -301,18 +319,37 @@ interface TableWidgetProps {
 	// Reports this table's running state to the parent, which aggregates
 	// across every table for the Refresh/Apply buttons.
 	onRunningChange: (running: boolean) => void
+	// Runs one of this table's actions; absent in the edit page's preview,
+	// where the actions show but are disabled (they act on the saved code).
+	act?: (
+		action: "delete" | "update",
+		rows: Record<string, unknown>[],
+	) => Promise<unknown>
 }
 
 // TableWidget owns one table widget's run/sort/page state and renders it
 // in-flow in the page's single scrolling pane: it never scrolls on its own,
 // and its column headers stay `position-sticky top-0`, sticking relative to
 // that shared pane.
-function TableWidget({ epoch, run, onRunningChange }: TableWidgetProps) {
+function TableWidget({
+	widget,
+	epoch,
+	run,
+	onRunningChange,
+	act,
+}: TableWidgetProps) {
 	const [result, setResult] = useState<RunResult | null>(null)
 	const [running, setRunning] = useState(false)
 	const [error, setError] = useState("")
 	const [sort, setSort] = useState<SortSpec | null>(null)
 	const [offset, setOffset] = useState(0)
+	// Row indices into the current page, for the selection bar. Every run
+	// replaces the page, so every run clears it.
+	const [selected, setSelected] = useState<Set<number>>(new Set())
+	// The rows a delete is waiting on the user to confirm, and the row the
+	// edit form is open on.
+	const [deleting, setDeleting] = useState<number[] | null>(null)
+	const [editing, setEditing] = useState<number | null>(null)
 
 	// The epoch bump is the only thing that should trigger a run from an
 	// effect. `run` itself is rebuilt by the parent on every render (it
@@ -337,6 +374,7 @@ function TableWidget({ epoch, run, onRunningChange }: TableWidgetProps) {
 				offset: runOffset,
 			})
 			setResult(r)
+			setSelected(new Set())
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Failed to run dashboard")
 		} finally {
@@ -381,6 +419,44 @@ function TableWidget({ epoch, run, onRunningChange }: TableWidgetProps) {
 		void doRun(sort, off)
 	}
 
+	// Runs an action on rows of the current page, then re-runs this table as
+	// it stands. Throws (for the dialog to show) when the server refuses.
+	async function applyAction(
+		action: "delete" | "update",
+		rows: Record<string, unknown>[],
+	) {
+		if (!act) return
+		await act(action, rows)
+		setDeleting(null)
+		setEditing(null)
+		await doRun(sort, offset)
+	}
+
+	const actions: TableActions | null =
+		widget.delete || widget.update
+			? {
+					enabled: !!act && !running,
+					canDelete: !!widget.delete,
+					canEdit: !!widget.update,
+					selected,
+					toggle: (i) =>
+						setSelected((prev) => {
+							const next = new Set(prev)
+							if (next.has(i)) next.delete(i)
+							else next.add(i)
+							return next
+						}),
+					toggleAll: () =>
+						setSelected((prev) =>
+							result && prev.size < result.rows.length
+								? new Set(result.rows.map((_, i) => i))
+								: new Set(),
+						),
+					onDelete: (rows) => setDeleting(rows),
+					onEdit: (i) => setEditing(i),
+				}
+			: null
+
 	return (
 		<div class="pb-3">
 			{error ? (
@@ -392,9 +468,285 @@ function TableWidget({ epoch, run, onRunningChange }: TableWidgetProps) {
 					running={running}
 					onToggleSort={toggleSort}
 					onPage={onPage}
+					actions={actions}
+				/>
+			)}
+			{actions && result && selected.size > 0 && (
+				<SelectionBar
+					actions={actions}
+					onClear={() => setSelected(new Set())}
+				/>
+			)}
+			{result && deleting && (
+				<ConfirmDelete
+					count={deleting.length}
+					onClose={() => setDeleting(null)}
+					onConfirm={() =>
+						applyAction(
+							"delete",
+							deleting.map((i) => rowObject(result, i)),
+						)
+					}
+				/>
+			)}
+			{result && editing !== null && (
+				<EditRow
+					result={result}
+					row={editing}
+					fields={widget.edit ?? []}
+					onClose={() => setEditing(null)}
+					onSave={(row) => applyAction("update", [row])}
 				/>
 			)}
 		</div>
+	)
+}
+
+// TableActions is what a table with delete/update actions hands its body:
+// the selection, and what each control does. `enabled` is false in the
+// preview and while the table runs.
+interface TableActions {
+	enabled: boolean
+	canDelete: boolean
+	canEdit: boolean
+	selected: Set<number>
+	toggle: (row: number) => void
+	toggleAll: () => void
+	onDelete: (rows: number[]) => void
+	onEdit: (row: number) => void
+}
+
+// rowObject is one row of a run as column → value, the shape an action binds
+// its $names from.
+function rowObject(result: RunResult, i: number): Record<string, unknown> {
+	return Object.fromEntries(
+		result.columns.map((c, j) => [c, result.rows[i][j]]),
+	)
+}
+
+// SelectionBar sticks to the bottom of the pane while rows are selected, so
+// its buttons stay in reach however far the table scrolls. It is also the
+// phone's only way to act on rows (the per-row buttons are desktop-only):
+// select one to edit it, any number to delete them.
+function SelectionBar({
+	actions,
+	onClear,
+}: {
+	actions: TableActions
+	onClear: () => void
+}) {
+	const rows = [...actions.selected].sort((a, b) => a - b)
+	return (
+		<div
+			class="position-sticky bottom-0 bg-body border-top hstack flex-wrap gap-2 px-3 py-2"
+			style={{ zIndex: 2 }}
+		>
+			<span class="small">{rows.length} selected</span>
+			<span class="flex-grow-1" />
+			{actions.canEdit && rows.length === 1 && (
+				<button
+					type="button"
+					class="btn btn-outline-secondary small"
+					disabled={!actions.enabled}
+					onClick={() => actions.onEdit(rows[0])}
+				>
+					<i class="bi bi-pencil" />
+					Edit
+				</button>
+			)}
+			{actions.canDelete && (
+				<button
+					type="button"
+					class="btn btn-outline-danger small"
+					disabled={!actions.enabled}
+					onClick={() => actions.onDelete(rows)}
+				>
+					<i class="bi bi-trash3" />
+					Delete
+				</button>
+			)}
+			<button
+				type="button"
+				class="btn btn-outline-secondary small"
+				onClick={onClear}
+			>
+				<i class="bi bi-x-lg" />
+				Clear
+			</button>
+		</div>
+	)
+}
+
+// ConfirmDelete is the one guard on a delete: there is no undo, so every
+// delete — one row or many — is confirmed here first.
+function ConfirmDelete({
+	count,
+	onClose,
+	onConfirm,
+}: {
+	count: number
+	onClose: () => void
+	onConfirm: () => Promise<void>
+}) {
+	const [busy, setBusy] = useState(false)
+	const [error, setError] = useState("")
+	const noun = count === 1 ? "this row" : `these ${count} rows`
+	return (
+		<Modal
+			title={count === 1 ? "Delete row?" : `Delete ${count} rows?`}
+			onClose={onClose}
+		>
+			<p class="mb-0">
+				This deletes {noun} from the database. It can't be undone.
+			</p>
+			{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
+			<button
+				type="button"
+				class="btn btn-danger align-self-start"
+				disabled={busy}
+				onClick={async () => {
+					setBusy(true)
+					setError("")
+					try {
+						await onConfirm()
+					} catch (err) {
+						setError(err instanceof Error ? err.message : "Delete failed")
+						setBusy(false)
+					}
+				}}
+			>
+				<i class="bi bi-trash3" />
+				{busy ? "Deleting…" : "Delete"}
+			</button>
+		</Modal>
+	)
+}
+
+// fieldText is a cell as the edit form's starting text: empty for NULL, JSON
+// for a json value, the bare date for a date.
+function fieldText(cell: unknown, type: string): string {
+	if (cell === null || cell === undefined) return ""
+	if (typeof cell === "object") return JSON.stringify(cell)
+	if (type === "date") return String(cell).slice(0, 10)
+	return String(cell)
+}
+
+// EditRow is the update action's form: one field per $name before the
+// update's WHERE, prefilled from the row and typed from its column. Saving
+// sends the whole row with those fields replaced — the rest fill the WHERE.
+// A field left empty that was NULL stays NULL, and an empty number or date is
+// NULL; an emptied text field is the empty string.
+function EditRow({
+	result,
+	row,
+	fields,
+	onClose,
+	onSave,
+}: {
+	result: RunResult
+	row: number
+	fields: string[]
+	onClose: () => void
+	onSave: (row: Record<string, unknown>) => Promise<void>
+}) {
+	const original = rowObject(result, row)
+	const typeOf = (name: string) =>
+		result.types[result.columns.indexOf(name)] ?? "text"
+	const [values, setValues] = useState<Record<string, string>>(() =>
+		Object.fromEntries(
+			fields.map((f) => [f, fieldText(original[f], typeOf(f))]),
+		),
+	)
+	const [busy, setBusy] = useState(false)
+	const [error, setError] = useState("")
+
+	function edited(): Record<string, unknown> {
+		const out = { ...original }
+		for (const f of fields) {
+			const t = typeOf(f)
+			const v = values[f]
+			if (t === "bool") out[f] = v === "true"
+			else if (v === "" && (original[f] === null || t !== "text")) out[f] = null
+			else out[f] = v
+		}
+		return out
+	}
+
+	return (
+		<Modal title="Edit row" onClose={onClose}>
+			<form
+				class="vstack gap-3"
+				onSubmit={async (e) => {
+					e.preventDefault()
+					setBusy(true)
+					setError("")
+					try {
+						await onSave(edited())
+					} catch (err) {
+						setError(err instanceof Error ? err.message : "Save failed")
+						setBusy(false)
+					}
+				}}
+			>
+				{fields.map((f) => {
+					const t = typeOf(f)
+					const id = `edit-${f}`
+					const set = (v: string) => setValues((prev) => ({ ...prev, [f]: v }))
+					if (t === "bool") {
+						return (
+							<label key={f} class="form-check mb-0" for={id}>
+								<input
+									id={id}
+									class="form-check-input"
+									type="checkbox"
+									checked={values[f] === "true"}
+									onChange={(e) =>
+										set(
+											(e.target as HTMLInputElement).checked ? "true" : "false",
+										)
+									}
+								/>{" "}
+								{f}
+							</label>
+						)
+					}
+					return (
+						<div key={f}>
+							<label class="form-label" for={id}>
+								{f}
+							</label>
+							{t === "text" ? (
+								<textarea
+									id={id}
+									class="form-control"
+									rows={3}
+									value={values[f]}
+									onInput={(e) => set((e.target as HTMLTextAreaElement).value)}
+								/>
+							) : (
+								<input
+									id={id}
+									class="form-control"
+									type={t === "date" ? "date" : "text"}
+									inputmode={isNumericType(t) ? "decimal" : undefined}
+									value={values[f]}
+									onInput={(e) => set((e.target as HTMLInputElement).value)}
+								/>
+							)}
+						</div>
+					)
+				})}
+				{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
+				<button
+					type="submit"
+					class="btn btn-primary align-self-start"
+					disabled={busy}
+				>
+					<i class="bi bi-check-lg" />
+					{busy ? "Saving…" : "Save"}
+				</button>
+			</form>
+		</Modal>
 	)
 }
 
@@ -404,12 +756,14 @@ function TableWidgetBody({
 	running,
 	onToggleSort,
 	onPage,
+	actions,
 }: {
 	result: RunResult | null
 	sort: SortSpec | null
 	running: boolean
 	onToggleSort: (col: number) => void
 	onPage: (offset: number) => void
+	actions: TableActions | null
 }) {
 	if (!result) {
 		return (
@@ -443,11 +797,35 @@ function TableWidgetBody({
 	// the decimal points line up down the column (1.8 → 1.80 next to 5.45).
 	const frac = decimalsPerColumn(result)
 
+	// A table with actions gets a checkbox column first and, on a wide
+	// screen, a column of per-row buttons last. Phones select instead.
+	const disabledTitle = actions?.enabled
+		? undefined
+		: "Save the dashboard to act on its rows"
+	const allSelected = !!actions && actions.selected.size === result.rows.length
+
 	return (
 		<div>
 			<table class="table table-sm table-striped table-hover mb-0">
 				<thead>
 					<tr>
+						{actions && (
+							<th
+								scope="col"
+								class="position-sticky top-0 bg-body"
+								style={{ zIndex: 2, width: "1px" }}
+							>
+								<input
+									class="form-check-input"
+									type="checkbox"
+									aria-label="Select every row on this page"
+									title={disabledTitle}
+									disabled={!actions.enabled}
+									checked={allSelected}
+									onChange={actions.toggleAll}
+								/>
+							</th>
+						)}
 						{result.columns.map((c, i) => (
 							<th
 								scope="col"
@@ -479,11 +857,32 @@ function TableWidgetBody({
 								)}
 							</th>
 						))}
+						{actions && (
+							<th
+								scope="col"
+								class="position-sticky top-0 bg-body d-none d-lg-table-cell"
+								style={{ zIndex: 2, width: "1px" }}
+								aria-label="Actions"
+							/>
+						)}
 					</tr>
 				</thead>
 				<tbody>
 					{result.rows.map((row, i) => (
 						<tr key={i}>
+							{actions && (
+								<td>
+									<input
+										class="form-check-input"
+										type="checkbox"
+										aria-label={`Select row ${result.offset + i + 1}`}
+										title={disabledTitle}
+										disabled={!actions.enabled}
+										checked={actions.selected.has(i)}
+										onChange={() => actions.toggle(i)}
+									/>
+								</td>
+							)}
 							{row.map((cell, j) => (
 								<td
 									key={j}
@@ -494,12 +893,43 @@ function TableWidgetBody({
 									{cellDisplay(cell, result.types[j], frac[j])}
 								</td>
 							))}
+							{actions && (
+								<td class="d-none d-lg-table-cell text-nowrap">
+									{actions.canEdit && (
+										<button
+											type="button"
+											class="btn btn-link small text-body-tertiary"
+											aria-label="Edit row"
+											title={disabledTitle ?? "Edit row"}
+											disabled={!actions.enabled}
+											onClick={() => actions.onEdit(i)}
+										>
+											<i class="bi bi-pencil" />
+										</button>
+									)}
+									{actions.canDelete && (
+										<button
+											type="button"
+											class="btn btn-link small text-body-tertiary"
+											aria-label="Delete row"
+											title={disabledTitle ?? "Delete row"}
+											disabled={!actions.enabled}
+											onClick={() => actions.onDelete([i])}
+										>
+											<i class="bi bi-trash3" />
+										</button>
+									)}
+								</td>
+							)}
 						</tr>
 					))}
 				</tbody>
 				<tfoot>
 					<tr>
-						<td colspan={result.columns.length} class="text-body-secondary">
+						<td
+							colspan={result.columns.length + (actions ? 2 : 0)}
+							class="text-body-secondary"
+						>
 							{rowCountText(result)}
 						</td>
 					</tr>

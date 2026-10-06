@@ -157,12 +157,14 @@ func (s *Server) routeDashboards(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// routeDashboardDetail handles /api/dashboards/{id} plus its sub-resource
-// action (run). Sub-paths are matched by suffix.
+// routeDashboardDetail handles /api/dashboards/{id} plus its sub-resources
+// (run, action). Sub-paths are matched by suffix.
 func (s *Server) routeDashboardDetail(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/run") && r.Method == http.MethodPost:
 		s.runDashboard(w, r)
+	case strings.HasSuffix(r.URL.Path, "/action") && r.Method == http.MethodPost:
+		s.dashboardAction(w, r)
 	default:
 		switch r.Method {
 		case http.MethodGet:
@@ -519,11 +521,7 @@ func (s *Server) inferParamsForWidgets(ctx context.Context, userID int64, res da
 		if w.Type != "table" {
 			continue
 		}
-		id, err := scriptDBProvider{s: s, userID: userID}.resolve(ctx, w.DB)
-		if err != nil {
-			return nil, err
-		}
-		ps, err := s.inferParamsForDB(ctx, userID, id, w.SQL)
+		ps, err := s.verifyTableWidget(ctx, userID, w)
 		if err != nil {
 			return nil, fmt.Errorf("widget %d: %w", i, err)
 		}
@@ -539,6 +537,24 @@ func (s *Server) inferParamsForWidgets(ctx context.Context, userID int64, res da
 		}
 	}
 	return out, nil
+}
+
+// verifyTableWidget Parses one table widget's SQL — and its actions, if any —
+// against the database it names, returning the SQL's inferred params.
+func (s *Server) verifyTableWidget(ctx context.Context, userID int64, w dashboardWidget) ([]BindParam, error) {
+	conn, err := s.connectWidgetDatabase(ctx, userID, w)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close(ctx)
+	ps, err := inferParams(ctx, conn, w.SQL)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyTableActions(ctx, conn, w); err != nil {
+		return nil, err
+	}
+	return ps, nil
 }
 
 // connectWidgetDatabase opens the database a dashboard widget named, resolved

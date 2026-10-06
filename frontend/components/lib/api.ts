@@ -223,6 +223,25 @@ export function runDashboard(
 	})
 }
 
+// dashboardAction runs one of a saved dashboard table's actions on rows as the
+// table showed them (column → value; for update, one row with the edited
+// fields replaced). The server takes the statement from the saved code, runs
+// every row in one transaction, and refuses (changing nothing) if any row
+// matches other than exactly one database row.
+export function dashboardAction(
+	id: number | string,
+	body: {
+		widget: number
+		action: "delete" | "update"
+		rows: Record<string, unknown>[]
+	},
+): Promise<{ affected: number }> {
+	return request<{ affected: number }>(`/api/dashboards/${id}/action`, {
+		method: "POST",
+		body,
+	})
+}
+
 // PreviewOptions is the body shipped to POST /api/dashboards/preview — a live
 // run of the edit page's CURRENT, unsaved dashboard code. The code names its
 // own database with db`Title`, so there is no databaseId here. It carries the

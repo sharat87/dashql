@@ -45,7 +45,18 @@ export interface Database {
 // `main()` may be async (it can `fetch`) and returns one widget or an array
 // of them.
 export type Widget =
-	| { type: "table"; db: string; sql: string }
+	| {
+			type: "table"
+			db: string
+			sql: string
+			// The table's actions, as its code declared them: each is a write
+			// statement run on one row (POST /api/dashboards/:id/action). `edit`
+			// is derived server-side — the update's $names before WHERE, the
+			// edit form's fields.
+			delete?: string
+			update?: string
+			edit?: string[]
+	  }
 	| { type: "data"; columns: string[]; rows: unknown[][] }
 	| { type: "markdown"; text: string }
 

@@ -33,12 +33,21 @@ const dashboardDataMaxRows = 1000
 
 // dashboardWidget is one block of a dashboard, as its code describes it: a
 // table backed by SQL, run against the database the code named by title
-// (sqlToTable(db`Title`, sql)); a block of markdown (markdown(text)); or
-// rows the code computed itself (rowsToTable(rows)).
+// (sqlToTable(db`Title`, sql, actions?)); a block of markdown
+// (markdown(text)); or rows the code computed itself (rowsToTable(rows)).
+//
+// A table's actions are write statements the view page runs against one of
+// its rows (dashboard_actions.go): Delete gives each row a delete button and a
+// checkbox for bulk delete, Update an edit form. Edit is derived, never
+// authored — the $names of Update's SET part (editFields), which the form
+// shows prefilled from the row.
 type dashboardWidget struct {
 	Type    string   `json:"type"`
 	DB      string   `json:"db,omitempty"`
 	SQL     string   `json:"sql,omitempty"`
+	Delete  string   `json:"delete,omitempty"`
+	Update  string   `json:"update,omitempty"`
+	Edit    []string `json:"edit,omitempty"`
 	Text    string   `json:"text,omitempty"`
 	Columns []string `json:"columns,omitempty"`
 	Rows    [][]any  `json:"rows,omitempty"`
@@ -120,6 +129,7 @@ return await main()
 		if err := validateDashboardWidget(w); err != nil {
 			return dashboardScriptResult{}, fmt.Errorf("widget %d: %w", i, err)
 		}
+		widgets[i].Edit = editFields(w.Update)
 	}
 	return dashboardScriptResult{Widgets: widgets}, nil
 }
@@ -139,7 +149,7 @@ func validateDashboardWidget(w dashboardWidget) error {
 		if isWriteStatement(w.SQL) {
 			return fmt.Errorf("table SQL must not write to the database (SELECT only)")
 		}
-		return nil
+		return validateTableActions(w)
 	case "markdown":
 		if strings.TrimSpace(w.Text) == "" {
 			return fmt.Errorf("markdown text is required")
@@ -162,7 +172,8 @@ func validateDashboardWidget(w dashboardWidget) error {
 
 // dashboardPrelude defines the widget constructors. sqlToTable takes the
 // database first — the handle db`Title` returns; the title is what the
-// widget carries out, and nothing is opened. markdown takes the text to
+// widget carries out, and nothing is opened — then the SQL, and optionally
+// the table's actions ({delete, update}, each one write statement). markdown takes the text to
 // render. rowsToTable takes rows the code computed (an array of plain
 // objects) and freezes them into a widget: columns are the union of the
 // rows' keys, sorted — "first-seen order" is not deterministic for objects
@@ -175,14 +186,28 @@ function markdown(text) {
   }
   return { type: "markdown", text: text }
 }
-function sqlToTable(db, sql) {
+function sqlToTable(db, sql, actions) {
   if (db === null || typeof db !== "object" || typeof db.title !== "string") {
     throw new Error("sqlToTable(db\x60Title\x60, sql): the first argument must be a database, as in db\x60Title\x60")
   }
   if (typeof sql !== "string" || sql.trim() === "") {
     throw new Error("sqlToTable(db\x60Title\x60, sql): sql must be a non-empty string")
   }
-  return { type: "table", db: db.title, sql: sql }
+  const w = { type: "table", db: db.title, sql: sql }
+  if (actions === undefined) return w
+  if (actions === null || typeof actions !== "object" || Array.isArray(actions)) {
+    throw new Error("sqlToTable(db\x60Title\x60, sql, actions): actions must be an object, as in {delete: sql, update: sql}")
+  }
+  for (const k of Object.keys(actions)) {
+    if (k !== "delete" && k !== "update") {
+      throw new Error("sqlToTable(db\x60Title\x60, sql, actions): unknown action " + JSON.stringify(k) + " (use delete or update)")
+    }
+    if (typeof actions[k] !== "string" || actions[k].trim() === "") {
+      throw new Error("sqlToTable(db\x60Title\x60, sql, actions): " + k + " must be a non-empty SQL string")
+    }
+    w[k] = actions[k]
+  }
+  return w
 }
 function rowsToTable(rows) {
   if (!Array.isArray(rows)) {

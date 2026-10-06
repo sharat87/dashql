@@ -42,8 +42,9 @@ function main() {
 
 Three widget kinds:
 
-- ``sqlToTable(db`Title`, sql)`` — a table the server runs for you:
-  read-only, server-side sorting and paging, `$name` bind params.
+- ``sqlToTable(db`Title`, sql, actions?)`` — a table the server runs for
+  you: read-only, server-side sorting and paging, `$name` bind params, and
+  optionally delete/edit actions on its rows (below).
 - `rowsToTable(rows)` — rows your code computed itself (an HTTP API, some
   post-processing in JS). An array of plain objects, capped at 1000.
 - `markdown(text)` — headings and notes, rendered client-side.
@@ -57,9 +58,32 @@ optional filter: clearing the input widens the query instead of breaking it.
 
 Params are bound through pgx placeholders, never concatenated.
 
+**A table can act on its rows.** Give `sqlToTable` a third argument and the
+view grows the controls for it:
+
+```js
+sqlToTable(db`MyData`, `SELECT id, content, created_at FROM messages`, {
+  delete: `DELETE FROM messages WHERE id = $id`,
+  update: `UPDATE messages SET content = $content WHERE id = $id`,
+})
+```
+
+Each action is one write statement whose `$names` are columns of the table,
+filled from the row acted on. `delete` adds a checkbox per row and a delete
+button. Every delete is confirmed first, because there is no undo. `update`
+adds an edit form: the `$names` before `WHERE` are its fields, prefilled from
+the row. On a wide screen each row has its own edit and delete buttons. On a
+phone you select rows instead, and a bar at the bottom offers Edit (one row
+selected) and Delete. All rows of an action run in one transaction, and each
+must change exactly one database row, or nothing is changed. That catches a
+`WHERE` that isn't really the key, and a row someone already deleted.
+Everything else about a dashboard stays read-only: actions run only through
+their own endpoint, and only as the saved code declares them.
+
 Saving verifies the dashboard: the code must evaluate, every ``db`Title` ``
-must resolve to one of your databases, and every table's SQL must parse
-against its database. The code is re-evaluated on every view, so keep it
+must resolve to one of your databases, every table's SQL must parse against
+its database, and so must its actions, whose `$names` must be columns of the
+table. The code is re-evaluated on every view, so keep it
 fast — a 30s cap is enforced.
 
 ### Scripts — scheduled JavaScript

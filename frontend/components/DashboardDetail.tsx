@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks"
 import type { Dashboard } from "../types"
-import { getDashboard, runDashboard } from "./lib/api"
+import { dashboardAction, getDashboard, runDashboard } from "./lib/api"
 import { titleSlug } from "./lib/slug"
 import { DashboardView, useDashboardRun } from "./DashboardView"
 
@@ -89,6 +89,9 @@ function LiveDashboard({ dashboard }: { dashboard: Dashboard }) {
 					limit: opts.limit,
 					offset: opts.offset,
 				})
+			}
+			actOnWidget={(index, action, rows) =>
+				dashboardAction(dashboard.id, { widget: index, action, rows })
 			}
 			header={
 				<Header
