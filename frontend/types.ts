@@ -218,7 +218,7 @@ export interface SchemaTable {
 // keep them in sync with the authoritative source.
 // An assistant tool_call carries its `arguments` as a JSON string: the caller
 // JSON.parses it before executing the tool.
-export interface ChatToolCall {
+interface ChatToolCall {
 	id: string
 	type: "function"
 	function: {

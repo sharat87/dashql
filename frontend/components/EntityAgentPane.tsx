@@ -14,7 +14,7 @@ interface EntityAgentPaneProps {
 	onChanged: () => void
 	// Fired when a create-page thread's turn created the entity: the page
 	// moves to it.
-	onCreated: (id: number) => void
+	onCreated?: (id: number) => void
 	// A message the page wants sent on the user's behalf (a "Fix it" button);
 	// sent once, then onPromptSent fires so the page clears it.
 	prompt?: string
@@ -41,7 +41,7 @@ export function EntityAgentPane({
 		onCreated: (t) => setThreads((ts) => [t, ...ts]),
 		onTurnEnd: (t) => {
 			if (focus.id === 0) {
-				if (t.focusId) onCreated(t.focusId)
+				if (t.focusId) onCreated?.(t.focusId)
 				return
 			}
 			setThreads((ts) => [t, ...ts.filter((x) => x.id !== t.id)])

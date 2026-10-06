@@ -518,7 +518,7 @@ export async function listThreads(focus?: ThreadFocus): Promise<AgentThread[]> {
 	return data.threads
 }
 
-export interface ThreadDetail {
+interface ThreadDetail {
 	thread: AgentThread
 	messages: ChatMessage[]
 	// Consent-gated calls still awaiting the user's verdict (a paused turn).
@@ -551,7 +551,8 @@ export function announceChanged() {
 }
 
 // threadChat runs one turn of the global agent and reports the stream's
-// events as they arrive (see ThreadEvent). A missing threadId starts a new
+// events as they arrive (see ThreadEvent). The browser's time zone rides
+// along on every turn so the agent can convert "7pm my time" to UTC cron. A missing threadId starts a new
 // thread with the message (about `focus`, when opened from an entity's
 // page); approvals resume a paused turn. Resolves when the stream ends;
 // rejects on a failed request (the events carry turn errors).
@@ -561,14 +562,16 @@ export async function threadChat(
 		message?: string
 		approvals?: AgentApproval[]
 		focus?: ThreadFocus
-		clientTimezone?: string
 	},
 	onEvent: (ev: ThreadEvent) => void,
 ): Promise<void> {
 	const res = await fetch("/api/agent/threads/chat", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(body),
+		body: JSON.stringify({
+			...body,
+			clientTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+		}),
 	})
 	if (res.status === 401) {
 		window.location.assign("/login")

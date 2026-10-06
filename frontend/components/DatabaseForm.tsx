@@ -485,7 +485,6 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 										<EntityAgentPane
 											focus={{ kind: "database", id: Number(editId) }}
 											onChanged={() => setSchemaVersion((v) => v + 1)}
-											onCreated={() => {}}
 											intro="Ask about this database's schema, or tell me what to change — add a column, create or drop an index, write or edit a trigger. I show you every statement and run it only after you approve."
 											placeholder="What should we look at or change?"
 										/>

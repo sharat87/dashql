@@ -22,13 +22,13 @@ interface AgentChatProps {
 	// What the in-flight turn is doing, step by step (the global agent streams
 	// these); shown in place of the plain "Thinking…" while sending. The last
 	// step is the current one.
-	progress?: ProgressStep[]
+	progress: ProgressStep[]
 	// A label per tool call (by tool_call id) from the server, preferred over
 	// the client's name-based guess when present.
-	labels?: Record<string, string>
+	labels: Record<string, string>
 	// Cancels the in-flight turn; while sending, this replaces the composer's
 	// Send button.
-	onStop?: () => void
+	onStop: () => void
 	// A small "linked to X" banner shown just above the composer, when the
 	// thread was opened from an entity's page — the link is permanent, and
 	// the global Agents page (unlike an entity's own agent pane) has no
@@ -41,10 +41,10 @@ export interface ProgressStep {
 	text: string
 }
 
-// Presentational chat UI for the Agent tab of the dashboard form: the message
-// thread on top and a pinned composer at the bottom. The transcript, the tool
-// loop, and the sending/error state all live in DashboardForm so they survive
-// tab switches; this component only renders what it's told. The pendingApproval
+// Presentational chat UI for an agent thread: the message thread on top and a
+// pinned composer at the bottom. The transcript, the tool loop, and the
+// sending/error state live in useThread (held by the page, so they survive
+// tab switches); this component only renders what it's told. The pendingApproval
 // approval list is the one interactive element beyond the composer.
 export function AgentChat({
 	messages,
@@ -125,9 +125,7 @@ export function AgentChat({
 				{sending && !pendingApproval && (
 					<Progress
 						steps={
-							progress && progress.length > 0
-								? progress
-								: [{ kind: "thinking", text: "" }]
+							progress.length > 0 ? progress : [{ kind: "thinking", text: "" }]
 						}
 					/>
 				)}
@@ -195,8 +193,8 @@ export function AgentChat({
 					<button
 						type="button"
 						class="btn btn-primary text-nowrap"
-						disabled={sending ? !onStop : !!pendingApproval}
-						onClick={() => (sending ? onStop?.() : submit())}
+						disabled={!sending && !!pendingApproval}
+						onClick={() => (sending ? onStop() : submit())}
 					>
 						<i class={`bi ${sending ? "bi-stop-fill" : "bi-send"}`} />
 					</button>
@@ -500,7 +498,7 @@ function MessageBubble({
 	results,
 }: {
 	msg: ChatMessage
-	labels?: Record<string, string>
+	labels: Record<string, string>
 	results: Record<string, string>
 }) {
 	// Tool-role results are not rendered as bubbles — the assistant's activity
@@ -535,7 +533,7 @@ function MessageBubble({
 				{msg.content && <Markdown text={msg.content} />}
 				{toolCalls.map((tc, i) => {
 					const label =
-						labels?.[tc.id] ??
+						labels[tc.id] ??
 						toolActivityLabel(tc.function.name, tc.function.arguments)
 					const result = results[tc.id]
 					const failed =

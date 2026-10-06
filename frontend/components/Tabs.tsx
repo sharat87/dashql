@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact"
-import { useId, useState } from "preact/hooks"
+import { useId } from "preact/hooks"
 
 interface TabDef {
 	/** Stable identifier for the tab; also used as the aria id suffix. */
@@ -21,24 +21,19 @@ interface TabsProps {
 	/** aria-label for the tablist. */
 	label: string
 	tabs: TabDef[]
-	/**
-	 * Controlled active key (optional). When provided, the parent owns which
-	 * tab is active (and must pass onTabChange to update it) — use this when
-	 * some other part of the UI needs to programmatically switch tabs (e.g.
-	 * the "Fix it" button jumping to the Agent tab). When omitted, the
-	 * component manages its own state and defaults to the first tab.
-	 */
-	activeKey?: string
+	/** The active tab's key; the parent owns it. */
+	activeKey: string
 	/** Fired when a tab is clicked; receives the clicked tab's key. */
-	onTabChange?: (key: string) => void
+	onTabChange: (key: string) => void
 }
 
 /**
  * A tab bar whose bodies switch without unmounting. All bodies stay in the DOM
  * (the inactive ones are hidden with `d-none`), so per-body state — form
  * scroll position, a preview's run state, an agent chat's composer text —
- * survives switching. Uncontrolled by default (first tab active); pass a
- * controlled `activeKey` + `onTabChange` when external code must switch tabs.
+ * survives switching.
+ * The parent owns the active tab (`activeKey` + `onTabChange`), so other parts
+ * of the UI can switch it.
  *
  * Renders the standard Bootstrap nav-tabs bar plus matched bodies used by the
  * dashboard editor (form + preview on the left, schema + agent on the right).
@@ -46,19 +41,13 @@ interface TabsProps {
  * swaps the visible body rather than changing the URL.
  */
 export function Tabs({ label, tabs, activeKey, onTabChange }: TabsProps) {
-	const [internal, setInternal] = useState(tabs[0]?.key)
 	const baseId = useId()
-	const active = activeKey ?? internal
-
-	// When the controlled key changes to something not in the current tab set
+	// When the key changes to something not in the current tab set
 	// (e.g. the tab list swaps), fall back to the first tab so we don't point
-	// at a body that no longer exists. Only relevant for controlled use.
-	const activeTab = tabs.some((t) => t.key === active) ? active : tabs[0]?.key
-
-	function select(key: string) {
-		if (onTabChange) onTabChange(key)
-		if (activeKey === undefined) setInternal(key)
-	}
+	// at a body that no longer exists.
+	const activeTab = tabs.some((t) => t.key === activeKey)
+		? activeKey
+		: tabs[0]?.key
 
 	return (
 		<>
@@ -77,7 +66,7 @@ export function Tabs({ label, tabs, activeKey, onTabChange }: TabsProps) {
 							class={`nav-link${selected ? " active" : ""}`}
 							aria-selected={selected}
 							aria-controls={`${baseId}-${tab.key}-panel`}
-							onClick={() => select(tab.key)}
+							onClick={() => onTabChange(tab.key)}
 						>
 							{tab.label}
 						</button>

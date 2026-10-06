@@ -261,25 +261,23 @@ function Header({
 	running,
 }: {
 	dashboard: Dashboard
-	onRefresh?: () => void
-	running?: boolean
+	onRefresh: () => void
+	running: boolean
 }) {
 	return (
 		<header class="vstack flex-grow-0 gap-1 m-3">
 			<div class="hstack flex-wrap gap-2">
 				<h1 class="h3 mb-0">{dashboard.title}</h1>
 				<span class="flex-grow-1" />
-				{onRefresh && (
-					<button
-						type="button"
-						class="btn btn-outline-primary small"
-						disabled={running}
-						onClick={onRefresh}
-					>
-						<i class="bi bi-arrow-clockwise" />
-						{running ? "Refreshing…" : "Refresh"}
-					</button>
-				)}
+				<button
+					type="button"
+					class="btn btn-outline-primary small"
+					disabled={running}
+					onClick={onRefresh}
+				>
+					<i class="bi bi-arrow-clockwise" />
+					{running ? "Refreshing…" : "Refresh"}
+				</button>
 				<a
 					role="button"
 					class="btn-outline-secondary small"
@@ -375,15 +373,14 @@ interface TableWidgetProps {
 	}) => Promise<RunResult>
 	// Reports this table's running state to the parent, which aggregates
 	// across every table for the Refresh/Apply buttons.
-	onRunningChange?: (running: boolean) => void
+	onRunningChange: (running: boolean) => void
 }
 
 // TableWidget owns one table widget's run/sort/page state and renders it
 // in-flow in the page's single scrolling pane: it never scrolls on its own,
 // and its column headers stay `position-sticky top-0`, sticking relative to
-// that shared pane. Exported so the edit page's preview can render the same
-// table with a preview-flavored `run`.
-export function TableWidget({ epoch, run, onRunningChange }: TableWidgetProps) {
+// that shared pane.
+function TableWidget({ epoch, run, onRunningChange }: TableWidgetProps) {
 	const [result, setResult] = useState<RunResult | null>(null)
 	const [running, setRunning] = useState(false)
 	const [error, setError] = useState("")
@@ -399,15 +396,12 @@ export function TableWidget({ epoch, run, onRunningChange }: TableWidgetProps) {
 	const runRef = useRef(run)
 	runRef.current = run
 
-	async function doRun(next?: { sort?: SortSpec | null; offset?: number }) {
+	async function doRun(runSort: SortSpec | null, runOffset: number) {
 		// Use the values passed in (rather than state) so we don't race on a
 		// stale read when a header click both flips sort and resets offset in
 		// the same render.
-		const runSort = next && "sort" in next ? (next.sort ?? null) : sort
-		const runOffset =
-			(next && "offset" in next ? next.offset : offset) ?? offset
 		setRunning(true)
-		onRunningChange?.(true)
+		onRunningChange(true)
 		setError("")
 		try {
 			const r = await runRef.current({
@@ -420,7 +414,7 @@ export function TableWidget({ epoch, run, onRunningChange }: TableWidgetProps) {
 			setError(err instanceof Error ? err.message : "Failed to run dashboard")
 		} finally {
 			setRunning(false)
-			onRunningChange?.(false)
+			onRunningChange(false)
 		}
 	}
 
@@ -432,9 +426,9 @@ export function TableWidget({ epoch, run, onRunningChange }: TableWidgetProps) {
 		if (epoch.reset) {
 			setSort(null)
 			setOffset(0)
-			void doRun({ sort: null, offset: 0 })
+			void doRun(null, 0)
 		} else {
-			void doRun()
+			void doRun(sort, offset)
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [epoch.n])
@@ -452,12 +446,12 @@ export function TableWidget({ epoch, run, onRunningChange }: TableWidgetProps) {
 		}
 		setSort(next)
 		setOffset(0)
-		void doRun({ sort: next, offset: 0 })
+		void doRun(next, 0)
 	}
 
 	function onPage(off: number) {
 		setOffset(off)
-		void doRun({ offset: off })
+		void doRun(sort, off)
 	}
 
 	return (
@@ -606,7 +600,6 @@ function rowCountText(result: RunResult): string {
 // client-side (header click cycles asc → desc → none, same as TableWidget),
 // and reuses the same cell formatting/alignment (`cellDisplay`,
 // `isNumericType`) so a data widget looks identical to a SQL table widget.
-// Exported so the edit page's preview renders the same thing.
 function DataWidget({ widget }: { widget: Extract<Widget, { type: "data" }> }) {
 	const [sort, setSort] = useState<SortSpec | null>(null)
 

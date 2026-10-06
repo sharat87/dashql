@@ -13,7 +13,7 @@ import { announceChanged, getThread, stopThread, threadChat } from "./api"
 // reload) is re-read to follow its progress.
 const FOLLOW_INTERVAL_MS = 2000
 
-export interface UseThreadOptions {
+interface UseThreadOptions {
 	// The entity a NEW thread is about (an edit page's agent pane); absent
 	// on the Agents page.
 	focus?: ThreadFocus
@@ -143,7 +143,6 @@ export function useThread(opts: UseThreadOptions) {
 					threadId: current?.id,
 					focus: current ? undefined : opts.focus,
 					...body,
-					clientTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
 				},
 				(ev) => {
 					if (active.current !== turn) return

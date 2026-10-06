@@ -9,7 +9,7 @@ import type { Param } from "../../types"
 
 // parseParamNames extracts the bind-param names in a SQL template, in
 // first-seen order and deduped.
-export function parseParamNames(sql: string): string[] {
+function parseParamNames(sql: string): string[] {
 	const names: string[] = []
 	const seen = new Set<string>()
 	const re = /\$([A-Za-z_][A-Za-z0-9_]*)/g

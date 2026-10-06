@@ -8,8 +8,6 @@ interface ModalProps {
 	onClose: () => void
 	/** Rendered inside the modal body. */
 	children: ComponentChildren
-	/** Optional action row shown at the bottom. When omitted the footer is hidden. */
-	footer?: ComponentChildren
 }
 
 function restoreFocus(previous: Element | null) {
@@ -29,7 +27,7 @@ function restoreFocus(previous: Element | null) {
  * across the app. A modal should expose a single close affordance in the
  * header (the X); do not add a duplicate "Cancel" button in the footer.
  */
-export function Modal({ title, onClose, children, footer }: ModalProps) {
+export function Modal({ title, onClose, children }: ModalProps) {
 	const previousFocus = useRef<Element | null>(null)
 	const dialogRef = useRef<HTMLDivElement | null>(null)
 	// Keep the latest onClose in a ref so the Escape listener below stays
@@ -100,7 +98,6 @@ export function Modal({ title, onClose, children, footer }: ModalProps) {
 						/>
 					</div>
 					<div class="modal-body vstack gap-3">{children}</div>
-					{footer && <div class="modal-footer">{footer}</div>}
 				</div>
 			</div>
 		</div>
