@@ -209,37 +209,6 @@ func TestAppendEphemeralContext(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
-// quoteLiteral wraps a string as a single-quoted Postgres literal, escaping
-// embedded single quotes, for constructing test SQL with literal filters.
-func quoteLiteral(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
-}
-
-// TestParamsFromSQL verifies params are a pure function of the SQL: one
-// BindParam per $placeholder, in first-seen order, deduped. There is no
-// metadata to preserve — a param is just a name — so the result is always
-// fresh from the SQL, never merged with a prior set.
-func TestParamsFromSQL(t *testing.T) {
-	got := paramsFromSQL("SELECT * FROM t WHERE level = $level AND name = $name")
-	want := []BindParam{{Name: "level"}, {Name: "name"}}
-	if len(got) != len(want) {
-		t.Fatalf("len = %d, want %d; got %#v", len(got), len(want), got)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("param %d: got %#v, want %#v", i, got[i], want[i])
-		}
-	}
-	// No placeholders → empty (non-nil) set.
-	if got := paramsFromSQL("SELECT 1"); len(got) != 0 {
-		t.Fatalf("expected empty params, got %#v", got)
-	}
-	// Duplicates collapse to one.
-	if got := paramsFromSQL("SELECT $a WHERE a = $a"); len(got) != 1 || got[0].Name != "a" {
-		t.Fatalf("dedupe: got %#v", got)
-	}
-}
-
 // newToolCall builds a ChatToolCall for a named tool with a JSON argument body.
 func TestCountReplacements(t *testing.T) {
 	cases := []struct {

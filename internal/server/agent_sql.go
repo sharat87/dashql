@@ -8,15 +8,15 @@ import (
 	"time"
 )
 
-// databaseAgentSQLTimeout bounds one approved execute_sql call. Generous
+// executeSQLTimeout bounds one approved execute_sql call. Generous
 // because a schema change (an index on a big table, a backfill) legitimately
 // takes a while.
-const databaseAgentSQLTimeout = 60 * time.Second
+const executeSQLTimeout = 60 * time.Second
 
 // executeDatabaseSQL runs sql — one or more statements, any kind — against
 // database id in a single transaction and renders every statement's result
-// for the model: rows for a result set (capped like the dashboard agent's
-// reads), the command tag otherwise. Any failure rolls the whole call back
+// for the model: rows for a result set (capped like the other
+// read tools), the command tag otherwise. Any failure rolls the whole call back
 // and is reported as the error. The simple protocol is used deliberately:
 // it is what allows several statements in one call and yields a result per
 // statement.
@@ -30,7 +30,7 @@ func (s *Server) executeDatabaseSQL(ctx context.Context, userID, databaseID int6
 	}
 	defer conn.Close(ctx)
 
-	qctx, cancel := context.WithTimeout(ctx, databaseAgentSQLTimeout)
+	qctx, cancel := context.WithTimeout(ctx, executeSQLTimeout)
 	defer cancel()
 
 	tx, err := conn.Begin(qctx)
@@ -108,7 +108,7 @@ func (s *Server) executeDatabaseSQL(ctx context.Context, userID, databaseID int6
 }
 
 // textCell renders one simple-protocol cell (text format, nil for NULL) for
-// the model, truncated like the dashboard agent's cells.
+// the model, truncated like the other read tools' cells.
 func textCell(v []byte) any {
 	if v == nil {
 		return nil

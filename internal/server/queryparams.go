@@ -94,7 +94,7 @@ func validateDashboardSpec(d *Dashboard) error {
 // validateBoundSQL validates the parts dashboards and APIs share: a non-empty
 // title, a non-empty SQL body, and a required database. It deliberately does
 // NOT validate a bind-param spec: params are a pure function of the SQL's
-// $placeholders (see paramsFromSQL), so there is no client-authored list to
+// $placeholders (see parseParamNames), so there is no client-authored list to
 // check. Inferred names are valid identifiers by construction, so no
 // param-level validation is needed here.
 func validateBoundSQL(title, sql string, databaseID *int64) error {
@@ -187,20 +187,6 @@ func parseParamNames(sql string) []string {
 		}
 	}
 	return names
-}
-
-// paramsFromSQL derives the param NAMES from the SQL — one BindParam per
-// $placeholder, first-seen order, deduped, with Type left empty (unknown →
-// clients treat it as "text"). It is a pure function of the SQL and the
-// fallback whenever the inferred/cached type is unavailable. The frontend
-// mirrors it (parseParamNames) for live display while editing.
-func paramsFromSQL(sql string) []BindParam {
-	names := parseParamNames(sql)
-	out := make([]BindParam, len(names))
-	for i, n := range names {
-		out[i] = BindParam{Name: n}
-	}
-	return out
 }
 
 // joinParamTypes is the read-time view: the authoritative param names come

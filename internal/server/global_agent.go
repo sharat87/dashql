@@ -19,7 +19,7 @@ import (
 
 // The global agent: one assistant for the whole workspace, reached from the
 // Agents page rather than from an entity's edit page. It runs the same loop
-// as the per-entity agents (agent_loop.go) but its tools span everything —
+// (agent_loop.go) and its tools span everything —
 // it reads, creates, edits and deletes dashboards, scripts and APIs, reads
 // schemas, runs SQL and runs scripts — so a conversation can cross entities
 // ("make a script that fills this table and a dashboard over it"). Every
@@ -27,8 +27,8 @@ import (
 // functions the forms use: a code edit that doesn't verify is not applied.
 //
 // There is no form and nothing the loop persists on the target's behalf:
-// each tool persists its own effect, so `execute` never reports a change and
-// `persist` is a no-op. Consent is per tool, not per one tool: SQL, script
+// each tool persists its own effect, so the loop never reports a change on a
+// tool's behalf. Consent is per tool: SQL, script
 // runs and every delete pause for the user's verdict; reads, creates and
 // edits run on their own (an edit is verified, and reversible by another
 // edit; a delete is not).
@@ -38,7 +38,7 @@ import (
 
 const (
 	// threadMaxRounds caps the LLM rounds one message may run. Higher than
-	// the per-entity agents' cap: a cross-entity task legitimately takes a
+	// a single-entity cap would be too low: a cross-entity task legitimately takes a
 	// dozen steps (inspect, create, run, fix, create the next thing).
 	threadMaxRounds = 24
 	// threadRunsDefault/threadRunsMax bound get_script_runs.
@@ -116,7 +116,7 @@ func (t *threadTarget) needsApproval(tool string) bool {
 
 // --- prompt -----------------------------------------------------------------
 
-// threadSystemPrompt is the union of what the per-entity agents know, plus
+// threadSystemPrompt tells the agent what it can do, plus
 // how to work across entities: reference things by id in tool calls, link
 // them by path in replies, and never claim an effect a tool didn't report.
 func threadSystemPrompt() string {

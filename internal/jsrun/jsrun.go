@@ -241,10 +241,9 @@ func Run(ctx context.Context, code string, opts Options) Result {
 }
 
 // RunScript runs a user script: code declaring `function main(event) {}`,
-// called with the event from opts.Event (which may be nil — callers always
-// pass one, so main receives one argument for every trigger). The return
-// value of main is ignored: a script's outcome is its side effects, read from
-// Result.Log. This is what the scheduler, "run now", the in-editor test, and
+// called with the event from opts.Event (nil means no event). The return
+// value of main is captured as Result.Result (stored as script_runs.result);
+// the rest of a script's outcome is its side effects, read from Result.Log. This is what the scheduler, "run now", the in-editor test, and
 // the inbound-email trigger all use; dashboards call Run directly.
 //
 // RunScript wraps the code exactly the way Run does — `(async () => { <code>
@@ -773,10 +772,6 @@ func dbRowsValue(vm *goja.Runtime, cols []string, rows [][]any) goja.Value {
 	}
 	return vm.ToValue(out)
 }
-
-// StorageUsage is the error a wrong $storage call shape gets.
-const StorageUsage = "$storage has two methods: .set({key: value, …}) to write " +
-	"one or more keys (a null value clears a key), and .get(key) to read one (null when absent)"
 
 // storageObject builds the {set, get} object a script reaches as $storage.
 // It is a plain object (not a callable): set takes exactly one argument, an

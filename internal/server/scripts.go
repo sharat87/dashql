@@ -66,7 +66,7 @@ const scriptRunsRetained = 20
 const scriptTestTimeout = 60 * time.Second
 
 // cronParser accepts the standard 5-field expression plus @hourly/@daily/…
-// descriptors. Times are in the server's local zone.
+// descriptors. Times are always UTC.
 var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 
 // Schedules are always UTC: one rule, no per-script knob. The agent turns

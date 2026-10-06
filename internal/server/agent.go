@@ -41,7 +41,7 @@ const (
 	toolExecuteSQL = "execute_sql"
 )
 
-// ChatMessage is one OpenAI-format message in a dashboard chat transcript. The
+// ChatMessage is one OpenAI-format message in a thread's chat transcript. The
 // LLM accepts exactly three shapes, all carried by a single struct with
 // omitempty fields so JSON round-trips verbatim:
 //
@@ -93,7 +93,7 @@ type agentApproval struct {
 type agentPendingQuery struct {
 	ToolCallID string `json:"toolCallId"`
 	SQL        string `json:"sql,omitempty"`
-	// Database is the title the SQL would run against (dashboard agent).
+	// Database is the title the SQL would run against (execute_sql).
 	Database string `json:"database,omitempty"`
 	// Label describes a pending call that has no SQL to show (a script run).
 	Label string `json:"label,omitempty"`
@@ -126,7 +126,7 @@ func appendEphemeralContext(messages []ChatMessage, suffix string) []ChatMessage
 }
 
 // chatTool is an OpenAI-format function tool declaration sent to the LLM. The
-// server executes these against its working copy of the form on every turn.
+// server executes these against the workspace's rows on every turn.
 type chatTool struct {
 	Type     string       `json:"type"`
 	Function chatToolFunc `json:"function"`

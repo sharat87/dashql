@@ -74,7 +74,7 @@ func (p scriptStorageProvider) Set(ctx context.Context, values map[string]any) e
 
 // memoryStorageProvider is the $storage for runs that have no saved script to
 // attach state to — the in-editor test (POST /api/scripts/test) and the
-// script agent's verify/edit run of unsaved code. It is a plain in-memory map
+// agent's verify/edit run of unsaved code. It is a plain in-memory map
 // so the sandbox surface matches a real run: set/get work, nothing persists.
 // Backing it with a map (not a JS object) keeps jsrun free of storage
 // lifecycle and makes the test path exercise the same $storage object.
