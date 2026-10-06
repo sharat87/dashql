@@ -12,8 +12,9 @@ interface EntityAgentPaneProps {
 	intro: string
 	placeholder: string
 	// Fired after a turn on an existing entity: the agent may have changed
-	// the row, so the page reloads it.
-	onChanged: () => void
+	// the row, so the page reloads it. (A page that refetches on
+	// CHANGED_EVENT, which every turn raises, needs none.)
+	onChanged?: () => void
 	// Fired when a create-page thread's turn created the entity: the page
 	// moves to it.
 	onCreated?: (id: number) => void
@@ -47,7 +48,7 @@ export function EntityAgentPane({
 				return
 			}
 			setThreads((ts) => [t, ...ts.filter((x) => x.id !== t.id)])
-			onChanged()
+			onChanged?.()
 		},
 	})
 
@@ -142,7 +143,7 @@ export function EntityAgentPane({
 
 const PANE_KEY = "dashql:agent-pane"
 
-// useAgentPane remembers whether the edit pages' agent pane is shown, across
+// useAgentPane remembers whether the database form's agent pane is shown, across
 // pages and reloads.
 export function useAgentPane(): [boolean, () => void] {
 	const [shown, setShown] = useState(() => {
@@ -195,10 +196,11 @@ function AgentPaneOpener({ onOpen }: { onOpen: () => void }) {
 	)
 }
 
-// AgentSplitPane is the right half of every entity edit page: the divider
-// (or, while the pane is hidden, the opener bubble) and the pane itself, with
-// the agent as the first tab (`children` is its EntityAgentPane) and one other
-// tab beside it (the schema, the sandbox docs). `shown`/`onToggle` come from
+// AgentSplitPane is the right half of the database form (dashboards, scripts
+// and APIs use the edit sidebar instead, EditSidebar.tsx): the divider (or,
+// while the pane is hidden, the opener bubble) and the pane itself, with the
+// agent as the first tab (`children` is its EntityAgentPane) and one other
+// tab beside it (the schema). `shown`/`onToggle` come from
 // useAgentPane, which the page keeps so it can also reveal the pane itself.
 // A sibling of the form's pane inside `.query-form-split`.
 export function AgentSplitPane({

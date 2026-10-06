@@ -3,7 +3,6 @@ import type { User } from "../types"
 import { AccountPage } from "./AccountPage"
 import { AgentPage } from "./AgentPage"
 import { ApiDetail } from "./ApiDetail"
-import { ApiForm } from "./ApiForm"
 import { ApisPage } from "./ApisPage"
 import { DashboardDetail } from "./DashboardDetail"
 import { DashboardsPage } from "./DashboardsPage"
@@ -14,7 +13,6 @@ import { Login } from "./Login"
 import { fetchMe } from "./lib/api"
 import { ResetPassword } from "./ResetPassword"
 import { ScriptDetail } from "./ScriptDetail"
-import { ScriptForm } from "./ScriptForm"
 import { ScriptsPage } from "./ScriptsPage"
 import { Sidebar } from "./Sidebar"
 import { VerifyEmail, VerifyPending } from "./VerifyEmail"
@@ -405,32 +403,35 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 	if (path === "/apis") {
 		return <ApisPage />
 	}
+	// An API's page, with /edit opening the sidebar beside it; keyed by id
+	// so opening or closing the sidebar keeps the page mounted.
 	if (path === "/apis/new") {
-		return <ApiForm key="/apis/new" mode="create" />
+		return <ApiDetail key="/apis/new" editing />
 	}
 	m = path.match(/^\/apis\/([^/]+)\/edit$/)
 	if (m) {
-		return <ApiForm key={path} mode="edit" editId={m[1]} />
+		return <ApiDetail key={`/apis/${m[1]}`} id={m[1]} editing />
 	}
 	m = path.match(/^\/apis\/([^/]+)$/)
 	if (m) {
-		return <ApiDetail id={m[1]} />
+		return <ApiDetail key={`/apis/${m[1]}`} id={m[1]} editing={false} />
 	}
 
 	// Scripts (scheduled JavaScript).
 	if (path === "/scripts") {
 		return <ScriptsPage />
 	}
+	// Same shape as APIs.
 	if (path === "/scripts/new") {
-		return <ScriptForm key="/scripts/new" mode="create" />
+		return <ScriptDetail key="/scripts/new" editing />
 	}
 	m = path.match(/^\/scripts\/([^/]+)\/edit$/)
 	if (m) {
-		return <ScriptForm key={path} mode="edit" editId={m[1]} />
+		return <ScriptDetail key={`/scripts/${m[1]}`} id={m[1]} editing />
 	}
 	m = path.match(/^\/scripts\/([^/]+)$/)
 	if (m) {
-		return <ScriptDetail id={m[1]} />
+		return <ScriptDetail key={`/scripts/${m[1]}`} id={m[1]} editing={false} />
 	}
 
 	// Dashboards. The list lives at /dashboards (what the sidebar heading links

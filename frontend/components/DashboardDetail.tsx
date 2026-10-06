@@ -1,7 +1,18 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { Dashboard } from "../types"
 import { DashboardSidebar } from "./DashboardSidebar"
-import { dashboardAction, getDashboard, runDashboard } from "./lib/api"
+import {
+	EditToggle,
+	NewEntityNotice,
+	SidebarPage,
+	useConfirmDiscard,
+} from "./EditSidebar"
+import {
+	CHANGED_EVENT,
+	dashboardAction,
+	getDashboard,
+	runDashboard,
+} from "./lib/api"
 import { titleSlug } from "./lib/slug"
 import { DashboardView, useDashboardRun } from "./DashboardView"
 
@@ -25,17 +36,22 @@ interface DashboardDetailProps {
 }
 
 // The dashboard page: the live, saved dashboard, and — while editing — the
-// sidebar beside it. The agent writes straight to the saved row, so there is
-// no separate edit mode: after every agent turn (or a save from the Form tab)
-// the row is reloaded and the view shows the new version. The view stays
-// mounted when the sidebar opens or closes, so param values survive.
+// sidebar beside it (EditSidebar.tsx has the shape). The row is reloaded on
+// every CHANGED_EVENT (an agent turn, a save from the Form tab) and the view
+// shows the new version; it stays mounted when the sidebar opens or closes,
+// so param values survive.
 export function DashboardDetail({ id, editing }: DashboardDetailProps) {
 	const [dashboard, setDashboard] = useState<Dashboard | null>(null)
 	const [loading, setLoading] = useState(id !== undefined)
 	const [error, setError] = useState("")
 	const [version, setVersion] = useState(0)
-	// Whether the Form tab holds unsaved edits; closing the sidebar asks first.
-	const [formDirty, setFormDirty] = useState(false)
+	const [setFormDirty, confirmClose] = useConfirmDiscard()
+
+	useEffect(() => {
+		const bump = () => setVersion((v) => v + 1)
+		window.addEventListener(CHANGED_EVENT, bump)
+		return () => window.removeEventListener(CHANGED_EVENT, bump)
+	}, [])
 
 	useEffect(() => {
 		if (id === undefined) return
@@ -85,63 +101,34 @@ export function DashboardDetail({ id, editing }: DashboardDetailProps) {
 		)
 	}
 
-	// Where closing the sidebar goes: the plain view, or off a create page
-	// that never made anything.
-	const closeHref = dashboard
-		? detailRoute(dashboard.id, dashboard.title)
-		: "/dashboards"
-	function confirmClose(e: Event) {
-		if (
-			formDirty &&
-			!window.confirm("Discard the unsaved changes in the Form tab?")
-		) {
-			e.preventDefault()
-		}
-	}
-
 	return (
-		<div class="h-100 overflow-auto">
-			<div class="query-form-split">
-				<div class="query-form-pane d-flex flex-column">
+		<SidebarPage
+			editing={editing}
+			closeHref={
+				dashboard ? detailRoute(dashboard.id, dashboard.title) : "/dashboards"
+			}
+			onClose={confirmClose}
+			main={
+				<>
 					{error && <div class="alert alert-danger py-2 m-3 mb-0">{error}</div>}
 					{dashboard ? (
 						<LiveDashboard
 							dashboard={dashboard}
 							editing={editing}
-							onToggleClick={confirmClose}
+							onClose={confirmClose}
 						/>
 					) : (
-						<div class="container py-4 vstack gap-2">
-							<h1 class="h3 mb-0">New dashboard</h1>
-							<p class="text-body-secondary mb-0">
-								Tell the agent what this dashboard should show, or write it in
-								the Form tab. It appears here once it's saved.
-							</p>
-						</div>
+						<NewEntityNotice title="New dashboard">
+							Tell the agent what this dashboard should show, or write it in the
+							Form tab. It appears here once it's saved.
+						</NewEntityNotice>
 					)}
-				</div>
-
-				{editing && (
-					<>
-						<div class="query-form-divider" aria-hidden="true" />
-						<div class="query-form-pane d-flex flex-column position-relative">
-							<a
-								class="btn-close agent-pane-close d-block"
-								href={closeHref}
-								aria-label="Close the sidebar"
-								title="Close the sidebar"
-								onClick={confirmClose}
-							/>
-							<DashboardSidebar
-								dashboard={dashboard}
-								onChanged={() => setVersion((v) => v + 1)}
-								onDirty={setFormDirty}
-							/>
-						</div>
-					</>
-				)}
-			</div>
-		</div>
+				</>
+			}
+			sidebar={
+				<DashboardSidebar dashboard={dashboard} onDirty={setFormDirty} />
+			}
+		/>
 	)
 }
 
@@ -152,11 +139,11 @@ export function DashboardDetail({ id, editing }: DashboardDetailProps) {
 function LiveDashboard({
 	dashboard,
 	editing,
-	onToggleClick,
+	onClose,
 }: {
 	dashboard: Dashboard
 	editing: boolean
-	onToggleClick: (e: Event) => void
+	onClose: (e: Event) => void
 }) {
 	const params = dashboard.params ?? []
 	const widgets = dashboard.widgets ?? []
@@ -215,26 +202,12 @@ function LiveDashboard({
 							<i class="bi bi-arrow-clockwise" />
 							{run.running ? "Refreshing…" : "Refresh"}
 						</button>
-						{editing ? (
-							<a
-								role="button"
-								class="btn-primary small"
-								href={detailRoute(dashboard.id, dashboard.title)}
-								onClick={onToggleClick}
-							>
-								<i class="bi bi-check-lg" />
-								Done
-							</a>
-						) : (
-							<a
-								role="button"
-								class="btn-outline-secondary small"
-								href={editRoute(dashboard.id, dashboard.title)}
-							>
-								<i class="bi bi-pencil" />
-								Edit
-							</a>
-						)}
+						<EditToggle
+							editing={editing}
+							viewHref={detailRoute(dashboard.id, dashboard.title)}
+							editHref={editRoute(dashboard.id, dashboard.title)}
+							onClose={onClose}
+						/>
 					</div>
 					{dashboard.description && (
 						<p class="text-body-secondary mb-0 text-break">

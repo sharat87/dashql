@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type { Dashboard, Database, SchemaTable } from "../types"
+import type { Dashboard, Database } from "../types"
 import { editRoute } from "./DashboardDetail"
+import { DraftNotice, FormButtons, useDraft } from "./EditSidebar"
 import { EntityAgentPane } from "./EntityAgentPane"
 import {
+	announceChanged,
 	createDashboard,
 	deleteDashboard,
-	getSchema,
-	listDatabases,
 	updateDashboard,
 } from "./lib/api"
 import { CodeEditor } from "./lib/codeEditor"
-import { SchemaPane } from "./SchemaPane"
+import { SchemaBrowser, useDatabases } from "./SchemaPane"
 import { Tabs } from "./Tabs"
 
 // codePlaceholder is the code textarea's hint for a new dashboard, naming
@@ -31,44 +31,26 @@ type SidebarTab = "agent" | "schema" | "form"
 // DashboardSidebar is the right half of a dashboard page while editing: the
 // agent (the global agent focused on this dashboard — it edits the saved row
 // directly), the schema of a database, and the form for editing by hand.
-// `dashboard` is null on /d/new. `onChanged` fires whenever the saved row may
-// have changed (an agent turn, a save), and the page reloads it.
+// `dashboard` is null on /d/new.
 export function DashboardSidebar({
 	dashboard,
-	onChanged,
 	onDirty,
 }: {
 	dashboard: Dashboard | null
-	onChanged: () => void
 	onDirty: (dirty: boolean) => void
 }) {
 	// Controlled, so the Form tab's "Fix it" can switch to the agent.
 	const [tab, setTab] = useState<SidebarTab>("agent")
 	// A message the "Fix it" button hands to the agent pane.
 	const [fixPrompt, setFixPrompt] = useState("")
-	const [databases, setDatabases] = useState<Database[]>([])
-	const [databasesLoaded, setDatabasesLoaded] = useState(false)
-	const [databasesError, setDatabasesError] = useState("")
-
-	useEffect(() => {
-		let cancelled = false
-		listDatabases()
-			.then((ds) => {
-				if (cancelled) return
-				setDatabases(ds)
-				setDatabasesLoaded(true)
-			})
-			.catch((err: unknown) => {
-				if (cancelled) return
-				setDatabasesError(
-					err instanceof Error ? err.message : "Failed to load databases",
-				)
-				setDatabasesLoaded(true)
-			})
-		return () => {
-			cancelled = true
-		}
-	}, [])
+	const {
+		databases,
+		loaded: databasesLoaded,
+		error: databasesError,
+	} = useDatabases()
+	// The Schema tab follows the saved code's first db`Title` reference.
+	const tag = (dashboard?.code ?? "").match(dbTagRe)
+	const follow = tag ? databases.find((d) => d.title === tag[1])?.id : undefined
 
 	return (
 		<Tabs
@@ -85,7 +67,6 @@ export function DashboardSidebar({
 							focus={{ kind: "dashboard", id: dashboard?.id ?? 0 }}
 							prompt={fixPrompt}
 							onPromptSent={() => setFixPrompt("")}
-							onChanged={onChanged}
 							onCreated={(id) => window.location.assign(editRoute(id, ""))}
 							intro={
 								dashboard
@@ -101,10 +82,11 @@ export function DashboardSidebar({
 					label: "Schema",
 					bodyClass: "container py-4 vstack gap-3",
 					children: (
-						<SchemaTab
-							code={dashboard?.code ?? ""}
+						<SchemaBrowser
 							databases={databases}
 							databasesLoaded={databasesLoaded}
+							follow={follow}
+							help="the first db`Title` reference in the dashboard's code"
 						/>
 					),
 				},
@@ -119,7 +101,6 @@ export function DashboardSidebar({
 							databases={databases}
 							databasesLoaded={databasesLoaded}
 							databasesError={databasesError}
-							onSaved={onChanged}
 							onDirty={onDirty}
 							onFixIt={(message) => {
 								setTab("agent")
@@ -135,114 +116,15 @@ export function DashboardSidebar({
 	)
 }
 
-// SchemaTab browses any configured database's schema. The picker is a viewing
-// aid only, never saved; it follows the saved code's first db`Title`
-// reference, defaulting to the first database.
-function SchemaTab({
-	code,
-	databases,
-	databasesLoaded,
-}: {
-	code: string
-	databases: Database[]
-	databasesLoaded: boolean
-}) {
-	const [databaseId, setDatabaseId] = useState<number | "">("")
-	const [schema, setSchema] = useState<SchemaTable[] | null>(null)
-	const [loading, setLoading] = useState(false)
-	const [error, setError] = useState("")
-
-	useEffect(() => {
-		if (!databasesLoaded) return
-		const m = code.match(dbTagRe)
-		const found = m ? databases.find((d) => d.title === m[1]) : undefined
-		if (found) {
-			setDatabaseId(found.id)
-			return
-		}
-		setDatabaseId((prev) =>
-			prev === "" && databases.length > 0 ? databases[0].id : prev,
-		)
-	}, [code, databases, databasesLoaded])
-
-	useEffect(() => {
-		if (!databaseId) {
-			setSchema(null)
-			setError("")
-			setLoading(false)
-			return
-		}
-		let cancelled = false
-		setLoading(true)
-		setError("")
-		getSchema(databaseId)
-			.then((tables) => {
-				if (cancelled) return
-				setSchema(tables)
-				setLoading(false)
-			})
-			.catch((err) => {
-				if (cancelled) return
-				setSchema(null)
-				setError(err instanceof Error ? err.message : "Couldn't load schema")
-				setLoading(false)
-			})
-		return () => {
-			cancelled = true
-		}
-	}, [databaseId])
-
-	return (
-		<>
-			<div>
-				<label class="form-label" for="dashboard-schema-database">
-					Schema of
-				</label>
-				<select
-					id="dashboard-schema-database"
-					class="form-select"
-					value={databaseId}
-					onChange={(e) =>
-						setDatabaseId(Number((e.target as HTMLSelectElement).value))
-					}
-				>
-					<option value="" disabled>
-						{!databasesLoaded ? "Loading databases…" : "Choose a database…"}
-					</option>
-					{databases.map((d) => (
-						<option key={d.id} value={d.id}>
-							{d.title}
-						</option>
-					))}
-				</select>
-				<div class="form-text">
-					A viewing aid only, not saved. Follows the first{" "}
-					<code>db`Title`</code> reference in the dashboard's code.
-				</div>
-			</div>
-			<SchemaPane
-				hasDatabase={databaseId !== ""}
-				loading={loading}
-				error={error}
-				schema={schema}
-			/>
-		</>
-	)
-}
-
-// DashboardForm edits the dashboard by hand. Its fields are a draft of the
-// saved row (`base`, the version they were loaded from): a new version of
-// the row (an agent turn) replaces them unless they hold unsaved edits, in
-// which case it is offered instead of applied. Saving persists the draft and
-// the page reloads; nothing here previews unsaved code — the view shows what
-// is saved.
+// DashboardForm edits the dashboard by hand, as a draft of the saved row
+// (useDraft). Saving persists it and the page reloads; nothing here previews
+// unsaved code — the view shows what is saved.
 function DashboardForm({
 	dashboard,
 	active,
 	databases,
 	databasesLoaded,
 	databasesError,
-	onSaved,
 	onDirty,
 	onFixIt,
 }: {
@@ -253,14 +135,19 @@ function DashboardForm({
 	databases: Database[]
 	databasesLoaded: boolean
 	databasesError: string
-	onSaved: () => void
 	onDirty: (dirty: boolean) => void
 	onFixIt: (message: string) => void
 }) {
-	const [base, setBase] = useState<Dashboard | null>(dashboard)
-	const [title, setTitle] = useState(dashboard?.title ?? "")
-	const [description, setDescription] = useState(dashboard?.description ?? "")
-	const [code, setCode] = useState(dashboard?.code ?? "")
+	const draft = useDraft(
+		dashboard,
+		(d) => ({
+			title: d?.title ?? "",
+			description: d?.description ?? "",
+			code: d?.code ?? "",
+		}),
+		onDirty,
+	)
+	const { title, description, code } = draft.fields
 	const [saving, setSaving] = useState(false)
 	const [deleting, setDeleting] = useState(false)
 	// The server's save-time verification failure, shown with a "Fix it"
@@ -268,27 +155,6 @@ function DashboardForm({
 	const [saveError, setSaveError] = useState<string | null>(null)
 	const [error, setError] = useState("")
 	const firstFieldRef = useRef<HTMLInputElement>(null)
-
-	const dirty =
-		title !== (base?.title ?? "") ||
-		description !== (base?.description ?? "") ||
-		code !== (base?.code ?? "")
-	// A newer saved version than the one the draft started from.
-	const stale = dashboard !== null && base?.updatedAt !== dashboard.updatedAt
-
-	function load(d: Dashboard | null) {
-		setBase(d)
-		setTitle(d?.title ?? "")
-		setDescription(d?.description ?? "")
-		setCode(d?.code ?? "")
-		setSaveError(null)
-	}
-
-	useEffect(() => {
-		if (stale && !dirty) load(dashboard)
-	}, [dashboard])
-
-	useEffect(() => onDirty(dirty), [dirty])
 
 	useEffect(() => {
 		if (active) firstFieldRef.current?.focus()
@@ -306,10 +172,8 @@ function DashboardForm({
 		try {
 			if (dashboard) {
 				await updateDashboard(String(dashboard.id), spec)
-				// The reload brings the saved row back as a new version, which
-				// replaces the (now clean) draft.
-				setBase({ ...dashboard, ...spec })
-				onSaved()
+				draft.saved()
+				announceChanged()
 			} else {
 				const res = await createDashboard(spec)
 				window.location.assign(editRoute(res.dashboard.id, title))
@@ -348,22 +212,14 @@ function DashboardForm({
 				</div>
 			)}
 
-			{stale && dirty && (
-				<div class="alert alert-warning py-2 mb-0 d-flex flex-wrap gap-2 align-items-center">
-					<span class="flex-grow-1">
-						The dashboard changed since you started editing here (the agent,
-						most likely). Saving would overwrite that.
-					</span>
-					<button
-						type="button"
-						class="btn small btn-outline-secondary text-nowrap"
-						onClick={() => load(dashboard)}
-					>
-						<i class="bi bi-arrow-repeat" />
-						Load it
-					</button>
-				</div>
-			)}
+			<DraftNotice
+				stale={draft.stale}
+				dirty={draft.dirty}
+				onLoad={() => {
+					draft.load()
+					setSaveError(null)
+				}}
+			/>
 
 			{!dashboard && databases.length === 0 && databasesLoaded && (
 				<div class="alert alert-warning py-2 mb-0 small">
@@ -387,7 +243,9 @@ function DashboardForm({
 					value={title}
 					required
 					placeholder="e.g. Errors by level"
-					onInput={(e) => setTitle((e.target as HTMLInputElement).value)}
+					onInput={(e) =>
+						draft.set({ title: (e.target as HTMLInputElement).value })
+					}
 				/>
 			</div>
 
@@ -402,7 +260,7 @@ function DashboardForm({
 					value={description}
 					placeholder="What does this dashboard show? (optional)"
 					onInput={(e) =>
-						setDescription((e.target as HTMLTextAreaElement).value)
+						draft.set({ description: (e.target as HTMLTextAreaElement).value })
 					}
 				/>
 			</div>
@@ -420,7 +278,7 @@ function DashboardForm({
 					spellcheck={false}
 					rekey={String(active)}
 					placeholder={codePlaceholder(databases[0]?.title ?? "Local")}
-					onInput={setCode}
+					onInput={(code) => draft.set({ code })}
 				/>
 				<div class="form-text">
 					Define <code>main()</code> (it may be async and use <code>fetch</code>
@@ -480,26 +338,15 @@ function DashboardForm({
 				</div>
 			)}
 
-			<div class="d-flex flex-wrap gap-2 align-items-center">
-				<button
-					type="submit"
-					class="btn btn-primary"
-					disabled={saving || (!!dashboard && !dirty)}
-				>
-					<i class="bi bi-check-lg" />
-					{saving ? "Saving…" : dashboard ? "Save" : "Create"}
-				</button>
-				{dashboard && (
-					<button
-						type="button"
-						class="btn btn-outline-secondary"
-						disabled={!dirty}
-						onClick={() => load(dashboard)}
-					>
-						<i class="bi bi-arrow-counterclockwise" />
-						Revert
-					</button>
-				)}
+			<FormButtons
+				creating={!dashboard}
+				saving={saving}
+				dirty={draft.dirty}
+				onRevert={() => {
+					draft.load()
+					setSaveError(null)
+				}}
+			>
 				{dashboard && (
 					<>
 						<span class="flex-grow-1" />
@@ -514,7 +361,7 @@ function DashboardForm({
 						</button>
 					</>
 				)}
-			</div>
+			</FormButtons>
 		</form>
 	)
 }

@@ -317,25 +317,6 @@ func TestScriptLifecycle(t *testing.T) {
 		t.Fatalf("bad result value: %v (%s)", res, top.Result)
 	}
 
-	// Test endpoint runs unsaved code synchronously. A script now declares
-	// main(event); the test runs it with a "manual" event.
-	var tested struct {
-		Log   string `json:"log"`
-		Error string `json:"error"`
-	}
-	if err := json.Unmarshal(do(http.MethodPost, "/api/scripts/test", `{"code":"async function main(event){ console.log(40+2, event.type); await sleep(1) }"}`, alice, 200), &tested); err != nil {
-		t.Fatal(err)
-	}
-	if tested.Log != "42 manual\n" || tested.Error != "" {
-		t.Fatalf("bad test result: %+v", tested)
-	}
-	if err := json.Unmarshal(do(http.MethodPost, "/api/scripts/test", `{"code":"function main(){ undefinedFn() }"}`, alice, 200), &tested); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(tested.Error, "undefinedFn") {
-		t.Fatalf("expected a ReferenceError: %+v", tested)
-	}
-
 	// Delete cascades the runs.
 	do(http.MethodDelete, path, "", alice, 200)
 	do(http.MethodGet, path, "", alice, 404)

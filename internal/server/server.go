@@ -162,11 +162,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/scripts":
 		s.routeScripts(w, r)
 
-	case r.URL.Path == "/api/scripts/test":
-		// Run unsaved editor code synchronously. Routed before
-		// /api/scripts/{id} so "test" isn't parsed as an id.
-		s.testScript(w, r)
-
 	case strings.HasPrefix(r.URL.Path, "/api/scripts/"):
 		s.routeScriptDetail(w, r)
 

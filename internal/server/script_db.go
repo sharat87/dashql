@@ -416,8 +416,7 @@ func (d readOnlyDB) Exec(ctx context.Context, sql string, args ...any) (int64, e
 // access as its owner, and $storage. Every place that runs a script goes
 // through here, so a run can never end up with someone else's databases — or
 // with none. scriptID > 0 binds $storage to that script's keys in the table;
-// scriptID == 0 (unsaved code: the in-editor test, a verify/edit run) gets an
-// in-memory store so the surface still matches a real run without persisting.
+// scriptID == 0 (code with no saved script behind it) gets an in-memory store so the surface still matches a real run without persisting.
 // A nil event becomes the manual one.
 func (s *Server) scriptOptions(userID, scriptID int64, lim jsrun.Limits, event *jsrun.Event) jsrun.Options {
 	if event == nil {

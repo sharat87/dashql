@@ -13,9 +13,19 @@ import {
 	runScript,
 } from "./lib/api"
 import { formatDateTime, formatDuration, relativeTime } from "./lib/time"
+import {
+	EditToggle,
+	NewEntityNotice,
+	SidebarPage,
+	useConfirmDiscard,
+} from "./EditSidebar"
+import { ScriptSidebar } from "./ScriptSidebar"
 
 interface ScriptDetailProps {
-	id: string
+	// Absent on /scripts/new, where there is nothing to show yet.
+	id?: string
+	// Whether the sidebar is open (/scripts/{id}/edit).
+	editing: boolean
 }
 
 // How often to refresh the run list while a run is in flight.
@@ -23,8 +33,9 @@ const POLL_MS = 2000
 
 // A script's page: what it is, when it fires, a Run-now button, and the
 // retained runs with their logs. A plain scrolling document — the run list
-// is the content, not a control surface.
-export function ScriptDetail({ id }: ScriptDetailProps) {
+// is the content, not a control surface. While editing, the sidebar sits
+// beside it (EditSidebar.tsx).
+export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 	const [script, setScript] = useState<Script | null>(null)
 	const [runs, setRuns] = useState<ScriptRun[] | null>(null)
 	const [emails, setEmails] = useState<InboundEmail[] | null>(null)
@@ -32,16 +43,19 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 	const [error, setError] = useState("")
 	const [starting, setStarting] = useState(false)
 	const [regenerating, setRegenerating] = useState(false)
+	const [setFormDirty, confirmClose] = useConfirmDiscard()
 
 	// Everything the page shows, fetched together so runs, their receipts and
 	// storage never disagree.
-	const load = () =>
-		Promise.all([
-			getScript(id),
-			listScriptRuns(id),
-			listScriptEmails(id),
-			getScriptStorage(id),
+	const load = () => {
+		const sid = id as string
+		return Promise.all([
+			getScript(sid),
+			listScriptRuns(sid),
+			listScriptEmails(sid),
+			getScriptStorage(sid),
 		])
+	}
 	const refetch = () =>
 		load().then(([s, rs, es, st]) => {
 			setScript(s)
@@ -51,6 +65,7 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 		})
 
 	useEffect(() => {
+		if (id === undefined) return
 		let cancelled = false
 		setScript(null)
 		setRuns(null)
@@ -92,6 +107,7 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 	// Also refetch after the global agent finishes a turn — it may have run
 	// this script, toggled it, or otherwise changed things out from under us.
 	useEffect(() => {
+		if (id === undefined) return
 		const onChanged = () => {
 			refetch().catch(() => {
 				// Same reasoning as the poll: not worth surfacing.
@@ -102,9 +118,10 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 	}, [id])
 
 	async function handleRunNow() {
+		if (!script) return
 		setStarting(true)
 		try {
-			const run = await runScript(id)
+			const run = await runScript(script.id)
 			setRuns((prev) => [run, ...(prev ?? [])])
 		} catch (err) {
 			window.alert(err instanceof Error ? err.message : "Run failed to start")
@@ -114,6 +131,7 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 	}
 
 	async function handleRegenerate() {
+		if (!script) return
 		if (
 			script?.emailAddress &&
 			!window.confirm(
@@ -125,7 +143,7 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 		setRegenerating(true)
 		try {
 			// The new address replaces the old in place.
-			const emailAddress = await regenerateEmailToken(id)
+			const emailAddress = await regenerateEmailToken(script.id)
 			setScript((s) => (s ? { ...s, emailAddress } : s))
 		} catch (err) {
 			window.alert(err instanceof Error ? err.message : "Regenerate failed")
@@ -149,6 +167,22 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 			</div>
 		)
 	}
+	if (id === undefined) {
+		return (
+			<SidebarPage
+				editing={editing}
+				closeHref="/scripts"
+				onClose={confirmClose}
+				main={
+					<NewEntityNotice title="New script">
+						Tell the agent what this script should do, or write it in the Form
+						tab. It appears here once it's saved.
+					</NewEntityNotice>
+				}
+				sidebar={<ScriptSidebar script={null} onDirty={setFormDirty} />}
+			/>
+		)
+	}
 	if (!script || !runs) {
 		return (
 			<div class="container py-4">
@@ -157,6 +191,60 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 		)
 	}
 
+	return (
+		<SidebarPage
+			editing={editing}
+			closeHref={`/scripts/${script.id}`}
+			onClose={confirmClose}
+			main={
+				<ScriptPage
+					script={script}
+					runs={runs}
+					emails={emails}
+					storage={storage}
+					setStorage={setStorage}
+					starting={starting}
+					running={running}
+					regenerating={regenerating}
+					editing={editing}
+					onRunNow={() => void handleRunNow()}
+					onRegenerate={() => void handleRegenerate()}
+					onClose={confirmClose}
+				/>
+			}
+			sidebar={<ScriptSidebar script={script} onDirty={setFormDirty} />}
+		/>
+	)
+}
+
+// ScriptPage is the script's document: header, triggers, storage, runs.
+function ScriptPage({
+	script,
+	runs,
+	emails,
+	storage,
+	setStorage,
+	starting,
+	running,
+	regenerating,
+	editing,
+	onRunNow,
+	onRegenerate,
+	onClose,
+}: {
+	script: Script
+	runs: ScriptRun[]
+	emails: InboundEmail[] | null
+	storage: Record<string, unknown> | null
+	setStorage: (storage: Record<string, unknown>) => void
+	starting: boolean
+	running: boolean
+	regenerating: boolean
+	editing: boolean
+	onRunNow: () => void
+	onRegenerate: () => void
+	onClose: (e: Event) => void
+}) {
 	return (
 		<div class="container py-4 vstack gap-4" style={{ maxWidth: "56rem" }}>
 			<header class="vstack gap-2">
@@ -167,19 +255,17 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 						type="button"
 						class="btn-primary small"
 						disabled={starting || running}
-						onClick={() => void handleRunNow()}
+						onClick={onRunNow}
 					>
 						<i class="bi bi-play-fill" />
 						{running ? "Running…" : "Run now"}
 					</button>
-					<a
-						role="button"
-						class="btn-outline-secondary small"
-						href={`/scripts/${script.id}/edit`}
-					>
-						<i class="bi bi-pencil" />
-						Edit
-					</a>
+					<EditToggle
+						editing={editing}
+						viewHref={`/scripts/${script.id}`}
+						editHref={`/scripts/${script.id}/edit`}
+						onClose={onClose}
+					/>
 					<DeleteButton id={script.id} />
 				</div>
 				{script.description && (
@@ -209,7 +295,7 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 				address={script.emailAddress}
 				emails={emails}
 				regenerating={regenerating}
-				onRegenerate={() => void handleRegenerate()}
+				onRegenerate={onRegenerate}
 			/>
 
 			<StorageSection id={script.id} storage={storage} onChange={setStorage} />

@@ -67,12 +67,12 @@ type ScriptRun struct {
 // How many runs to keep per script; older ones are pruned after each run.
 const scriptRunsRetained = 20
 
-// scriptTestTimeout caps an interactive "run this unsaved code" request,
-// which the browser waits on synchronously — shorter than a real run.
+// scriptTestTimeout caps a run the agent waits on synchronously — shorter
+// than a real run.
 const scriptTestTimeout = 60 * time.Second
 
 // scriptTestLimits is the sandbox's default limits with the interactive
-// timeout: what the in-editor test and the agent's script run use.
+// timeout: what the agent's run_script uses.
 func scriptTestLimits() jsrun.Limits {
 	lim := jsrun.DefaultLimits
 	lim.Timeout = scriptTestTimeout
@@ -212,7 +212,7 @@ func scanScriptRun(row pgx.Row) (*ScriptRun, error) {
 
 // --- routes ----------------------------------------------------------------
 
-// routeScripts handles /api/scripts (the collection) and /api/scripts/test.
+// routeScripts handles /api/scripts (the collection).
 func (s *Server) routeScripts(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -591,35 +591,4 @@ func (s *Server) listScriptEmails(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"emails": emails})
-}
-
-// testScript handles POST /api/scripts/test {code}: runs unsaved code from
-// the editor synchronously (with the shorter interactive timeout) and returns
-// the log/error. Nothing is persisted — this is the edit form's "Run" button.
-func (s *Server) testScript(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	var in struct {
-		Code string `json:"code"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if strings.TrimSpace(in.Code) == "" {
-		writeJSONError(w, http.StatusBadRequest, "code is required")
-		return
-	}
-	res := jsrun.RunScript(r.Context(), in.Code, s.scriptOptions(currentUser(r).ID, 0, scriptTestLimits(), nil))
-	out := map[string]any{
-		"log":        res.Log,
-		"durationMs": res.Duration.Milliseconds(),
-		"error":      "",
-	}
-	if res.Err != nil {
-		out["error"] = res.Err.Error()
-	}
-	writeJSON(w, http.StatusOK, out)
 }

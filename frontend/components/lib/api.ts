@@ -439,22 +439,6 @@ export async function regenerateEmailToken(
 	return d.emailAddress
 }
 
-// TestRunResult is the outcome of running unsaved editor code synchronously.
-export interface TestRunResult {
-	log: string
-	error: string
-	durationMs: number
-}
-
-// testScript runs the given code right now (not persisted, shorter timeout)
-// and returns its output — the edit form's Run button.
-export function testScript(code: string): Promise<TestRunResult> {
-	return request<TestRunResult>("/api/scripts/test", {
-		method: "POST",
-		body: { code },
-	})
-}
-
 // getScriptStorage returns every $storage key the script has set, with its
 // current JSON value.
 export async function getScriptStorage(

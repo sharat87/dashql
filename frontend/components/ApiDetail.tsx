@@ -8,25 +8,38 @@ import {
 	regenerateApiKey,
 } from "./lib/api"
 import { formatDateTime } from "./lib/time"
+import { ApiSidebar } from "./ApiSidebar"
+import {
+	EditToggle,
+	NewEntityNotice,
+	SidebarPage,
+	useConfirmDiscard,
+} from "./EditSidebar"
 
 interface ApiDetailProps {
-	id: string
+	// Absent on /apis/new, where there is nothing to show yet.
+	id?: string
+	// Whether the sidebar is open (/apis/{id}/edit).
+	editing: boolean
 }
 
 // Renders a single API as a normal scrolling document: header, public
 // endpoint URL, API key section with reveal/regenerate, a curl example, the
 // declared parameters table, and the calls it has answered. No live controls
-// to pin.
-export function ApiDetail({ id }: ApiDetailProps) {
+// to pin. While editing, the sidebar sits beside it (EditSidebar.tsx).
+export function ApiDetail({ id, editing }: ApiDetailProps) {
 	const [api, setApi] = useState<Api | null>(null)
 	const [calls, setCalls] = useState<ApiCall[] | null>(null)
-	const [loading, setLoading] = useState(true)
+	const [loading, setLoading] = useState(id !== undefined)
 	const [error, setError] = useState("")
+	const [setFormDirty, confirmClose] = useConfirmDiscard()
 
 	// Both fetched together so the page never shows one without the other.
-	const load = () => Promise.all([getApi(id), listApiCalls(id)])
+	const load = () =>
+		Promise.all([getApi(id as string), listApiCalls(id as string)])
 
 	useEffect(() => {
+		if (id === undefined) return
 		let cancelled = false
 		setApi(null)
 		setCalls(null)
@@ -52,6 +65,7 @@ export function ApiDetail({ id }: ApiDetailProps) {
 	// Refetch after the global agent finishes a turn — it may have edited
 	// this API or run something against it.
 	useEffect(() => {
+		if (id === undefined) return
 		const onChanged = () => {
 			load()
 				.then(([a, cs]) => {
@@ -74,7 +88,7 @@ export function ApiDetail({ id }: ApiDetailProps) {
 		)
 	}
 
-	if (error || !api) {
+	if (id !== undefined && (error || !api)) {
 		return (
 			<div class="h-100 overflow-auto">
 				<div class="container py-5 vstack gap-3">
@@ -93,30 +107,52 @@ export function ApiDetail({ id }: ApiDetailProps) {
 	}
 
 	return (
-		<div class="h-100 overflow-auto">
-			<div class="container py-4 vstack gap-3" style={{ maxWidth: "48rem" }}>
-				<Header api={api} />
-				<WriteDetail api={api} />
-				<CallsSection calls={calls} />
-			</div>
-		</div>
+		<SidebarPage
+			editing={editing}
+			closeHref={api ? `/apis/${api.id}` : "/apis"}
+			onClose={confirmClose}
+			main={
+				api ? (
+					<div
+						class="container py-4 vstack gap-3"
+						style={{ maxWidth: "48rem" }}
+					>
+						<Header api={api} editing={editing} onClose={confirmClose} />
+						<WriteDetail api={api} />
+						<CallsSection calls={calls} />
+					</div>
+				) : (
+					<NewEntityNotice title="New API">
+						Tell the agent what this endpoint should record, or fill in the Form
+						tab. It appears here once it's saved.
+					</NewEntityNotice>
+				)
+			}
+			sidebar={<ApiSidebar api={api} onDirty={setFormDirty} />}
+		/>
 	)
 }
 
-function Header({ api }: { api: Api }) {
+function Header({
+	api,
+	editing,
+	onClose,
+}: {
+	api: Api
+	editing: boolean
+	onClose: (e: Event) => void
+}) {
 	return (
 		<header class="vstack gap-1">
 			<div class="d-flex flex-wrap align-items-center gap-2">
 				<h1 class="h3 mb-0">{api.title}</h1>
 				<span class="flex-grow-1" />
-				<a
-					role="button"
-					class="btn-outline-secondary small"
-					href={`/apis/${api.id}/edit`}
-				>
-					<i class="bi bi-pencil" />
-					Edit
-				</a>
+				<EditToggle
+					editing={editing}
+					viewHref={`/apis/${api.id}`}
+					editHref={`/apis/${api.id}/edit`}
+					onClose={onClose}
+				/>
 				<DeleteButton id={api.id} />
 			</div>
 			{api.description && (
@@ -258,6 +294,13 @@ function WriteDetail({ api }: { api: Api }) {
 					</pre>
 					<CopyButton text={curlExample} />
 				</div>
+			</section>
+
+			<section class="vstack gap-2">
+				<h2 class="h5 mb-0">SQL</h2>
+				<pre class="bg-body-secondary rounded p-3 font-monospace small overflow-auto mb-0">
+					{api.sql}
+				</pre>
 			</section>
 
 			<section class="vstack gap-2">

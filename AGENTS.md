@@ -161,8 +161,8 @@ work.
     newest first, last 20 — including mail skipped while it was disabled),
     `GET|PUT /api/scripts/{id}/storage` (`{storage}`, every `$storage` key
     as stored; the PUT takes `{values}` and sets keys like `$storage.set`,
-    null clearing one),
-    `POST /api/scripts/test` `{code}` (synchronous, unsaved code).
+    null clearing one). Nothing runs unsaved script code: Run now runs what
+    is saved.
   - APIs: `GET|POST /api/apis`, `GET|PUT|DELETE /api/apis/{id}`,
     `POST /api/apis/{id}/regenerate-key`, `GET /api/apis/{id}/calls` (the
     endpoint's receipts, newest first, last 20). Every `POST /api/q/{name}`
@@ -257,18 +257,9 @@ work.
 - The view page is a fixed header + shared param form with one scrolling
   pane of widgets beneath; each SQL table runs, sorts and pages on its own,
   and data/markdown widgets render straight from the evaluated layout.
-- There is no separate edit page (`DashboardDetail.tsx`). `/d/{id}/{slug}/edit`
-  is the same live view with a sidebar beside it (`DashboardSidebar.tsx`):
-  Agent, Schema and Form tabs. The header's Edit button opens it and becomes
-  Done, which closes it; the URL, not localStorage, says whether it is open,
-  so a plain link to a dashboard always opens clean. The agent writes the
-  saved row directly, so the view reloads after every turn and simply shows
-  the new version — nothing is pending, so there is nothing to save. The
-  Form tab is the one draft: hand edits there are unsaved until its Save
-  (which verifies like any save), the view never previews them, and a newer
-  version of the row (an agent turn) replaces the form's fields unless they
-  hold edits, in which case it is offered. Closing the sidebar with a dirty
-  form asks first. `/d/new` is the same page with nothing to view yet.
+- There is no separate edit page: `/d/{id}/{slug}/edit` is the same live
+  view with the edit sidebar beside it (`DashboardSidebar.tsx`: Agent,
+  Schema, Form) — see *The agent* for how that sidebar works.
 
 ## Scripts (scheduled JavaScript)
 
@@ -357,9 +348,7 @@ work.
   workspace. Its threads (`threads.go`, table `agent_threads`, messages in
   `llm_messages.thread_id`) are listed on the Agents page
   (`frontend/components/AgentPage.tsx`) and, focused on an entity, in the
-  right-hand pane of every edit page (`EntityAgentPane.tsx`; the pane is
-  collapsible via the divider, remembered in localStorage) — on a dashboard,
-  the Agent tab of the sidebar beside the live view. The
+  Agent tab of the edit sidebar (`EntityAgentPane.tsx`, below). The
   conversation state is `lib/useThread.ts` in both places. There are no
   per-entity agents any more (retired in migration 032).
 - Tools work on ids: `get_dashboard` / `get_script` / `get_script_runs` /
@@ -398,7 +387,23 @@ work.
   that entity's full contents, so "this dashboard" means the one on
   screen. A create page opens a thread with focus id 0; the first entity
   the agent creates of that kind becomes the focus and the page moves to
-  it. The edit pages reload the row after every turn.
+  it. Every turn's end raises `dashql:changed`, and the pages refetch.
+- Dashboards, scripts and APIs have no separate edit page. `/{entity}/{id}/edit`
+  is the entity's own page with a sidebar beside it (`EditSidebar.tsx` has
+  the shared parts; `DashboardSidebar` / `ScriptSidebar` / `ApiSidebar` the
+  tabs): Agent, a reference tab (Schema, or the sandbox Docs for scripts),
+  and Form. The header's Edit button opens it and becomes Done, which
+  closes it; the URL, not localStorage, says whether it is open, so a plain
+  link always opens clean. The agent writes the saved row directly, so the
+  page refetches after every turn and simply shows the new version —
+  nothing is pending, so there is nothing to save. The Form tab is the one
+  draft (`useDraft`): hand edits are unsaved until its Save (which verifies
+  like any save), the page never previews them, and a newer version of the
+  row replaces the form's fields unless they hold edits, in which case it is
+  offered. Closing the sidebar with a dirty form asks first. `…/new` is the
+  same page with nothing to show yet. Databases keep a plain form page with
+  a collapsible agent pane (`AgentSplitPane`, `useAgentPane`): the agent
+  never edits a connection, so that form really is the only editor.
 - The loop (`internal/server/agent_loop.go`) drives the one target,
   `threadTarget` (prompt, tools, ephemeral context, `needsApproval(tool)`,
   how a call applies); consecutive `replace_in_code` calls apply as a
