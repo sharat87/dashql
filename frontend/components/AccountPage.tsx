@@ -97,7 +97,7 @@ export function AccountPage({ user }: AccountPageProps) {
 						class="form-control"
 						autocomplete="new-password"
 						required
-						minLength={8}
+						minLength={4}
 						value={next}
 						onInput={(e) => setNext((e.target as HTMLInputElement).value)}
 					/>

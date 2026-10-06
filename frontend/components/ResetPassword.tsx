@@ -79,7 +79,7 @@ export function ResetPassword({ onAuthenticated }: ResetPasswordProps) {
 						class="form-control"
 						autocomplete="new-password"
 						required
-						minLength={8}
+						minLength={4}
 						value={password}
 						onInput={(e) => setPassword((e.target as HTMLInputElement).value)}
 					/>
