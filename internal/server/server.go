@@ -138,15 +138,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// The global agent's threads (threads.go).
 		s.routeThreads(w, r)
 
-	case r.URL.Path == "/api/dashboards/preview":
-		// Live preview of the edit page's current (unsaved) dashboard code.
-		// Routed before /api/dashboards/{id} so "preview" isn't parsed as an id.
-		s.handleDashboardPreview(w, r)
-
-	case r.URL.Path == "/api/dashboards/layout":
-		// The widgets the unsaved code describes, for the edit page.
-		s.handleDashboardLayout(w, r)
-
 	case strings.HasPrefix(r.URL.Path, "/api/dashboards/"):
 		s.routeDashboardDetail(w, r)
 

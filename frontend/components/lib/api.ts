@@ -28,7 +28,6 @@ import type {
 	ThreadEvent,
 	ThreadFocus,
 	User,
-	Widget,
 } from "../../types"
 
 // --- auth (raw fetch, no auto-redirect) ------------------------------------
@@ -240,51 +239,6 @@ export function dashboardAction(
 		method: "POST",
 		body,
 	})
-}
-
-// PreviewOptions is the body shipped to POST /api/dashboards/preview — a live
-// run of the edit page's CURRENT, unsaved dashboard code. The code names its
-// own database with db`Title`, so there is no databaseId here. It carries the
-// code being edited, the param specs (name + type, for the input widgets and
-// binding), `widget` (the index of the table widget to run, default 0), and
-// the same run options as a saved run so the preview renders exactly like the
-// saved view.
-export interface PreviewOptions {
-	code: string
-	params: Param[]
-	values: Record<string, unknown>
-	widget?: number
-	sort?: SortSpec
-	limit?: number
-	offset?: number
-}
-
-// previewDashboard runs the current (unsaved) dashboard code and returns the
-// same RunResult shape as runDashboard.
-export function previewDashboard(opts: PreviewOptions): Promise<RunResult> {
-	return request<RunResult>("/api/dashboards/preview", {
-		method: "POST",
-		body: opts,
-	})
-}
-
-// layoutDashboard evaluates unsaved dashboard code (no database touched) and
-// returns the widgets it describes plus the param specs derived from every
-// table widget's SQL — the union of $placeholders across all tables, typed
-// from `params` by name where given (unknown names come back type ""/text).
-// A code error (syntax, a bad widget shape, misuse of `db`) throws with the
-// server's message.
-export function layoutDashboard(body: {
-	code: string
-	params: Param[]
-}): Promise<{ widgets: Widget[]; params: Param[] }> {
-	return request<{ widgets: Widget[]; params: Param[] }>(
-		"/api/dashboards/layout",
-		{
-			method: "POST",
-			body,
-		},
-	)
 }
 
 // --- apis --------------------------------------------------------------------

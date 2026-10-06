@@ -624,11 +624,10 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 
 // runPagedQuery runs a (read-only) SQL template on an already-connected
 // database, binding the flattened param values and paging/ordering the result
-// server-side. It is the shared runtime for saved-dashboard runs and the
-// unsaved-dashboard preview: the SQL and param specs come from the caller
-// rather than a stored row, so both the run and the edit-time preview stay in
-// lockstep. Connection management (and its error mapping) stays with the
-// caller.
+// server-side. It is the shared runtime for the view page's runs and the
+// agent's run_dashboard: the SQL and param specs come from the caller, so the
+// two stay in lockstep. Connection management (and its error mapping) stays
+// with the caller.
 //
 // The query runs in a read-only transaction so it can never write to or lock
 // rows on the target database — even if a SQL body slips past the

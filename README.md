@@ -165,7 +165,8 @@ remain hashed — this is the one secret in the schema stored as itself.
 ## The agent
 
 One assistant for the whole workspace, on its own page and in a pane on every
-edit page. It knows your catalog — every database with a compact schema index,
+edit page — on a dashboard, a sidebar beside the live view, which reloads after
+each turn to show what the agent saved. It knows your catalog — every database with a compact schema index,
 and every dashboard, script and API with its id — so it answers questions
 about what you have without a single tool call, and it can fetch full table
 DDL on demand.

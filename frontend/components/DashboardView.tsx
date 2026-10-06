@@ -5,25 +5,20 @@ import { localTimeZoneAbbr } from "./lib/time"
 import { Markdown } from "./Markdown"
 import { Modal } from "./Modal"
 
-// The dashboard view shared by the live page (DashboardDetail) and the edit
-// page's preview (PreviewDashboard): a shared param form above a scrolling
-// pane of widgets, each SQL table running, sorting and paging on its own. The
-// two differ only in the header they put on top and in how a table is run
-// (runDashboard vs previewDashboard), so they pass those in — and only the
-// live page can act on rows (a table's delete/update actions), so only it
-// passes `actOnWidget`.
+// The dashboard view (DashboardDetail puts its header on top and says how a
+// table is run and acted on): a shared param form above a scrolling pane of
+// widgets, each SQL table running, sorting and paging on its own.
 
 // PAGE_SIZE is the rows requested per run — the server's maxDashboardRows.
 const PAGE_SIZE = 100
 
-// paramsBody builds the run/preview bind-values object from the declared
+// paramsBody builds the run bind-values object from the declared
 // param specs and the form's string values: a bool sends a boolean, a number
 // sends Number(v) when non-empty, anything else sends the text value. Empty
 // optional values are omitted so the param is unbound (NULL) — the
 // `WHERE ($p IS NULL OR col = $p)` idiom. (The server stringifies and
 // Postgres coerces at bind, so the type only picks the widget; it never gates
-// correctness.) The one place this is built — shared by the view page and the
-// edit page's preview.
+// correctness.)
 export function paramsBody(
 	params: Param[],
 	values: Record<string, string>,
@@ -58,8 +53,7 @@ interface RunEpoch {
 // renderWidget renders one widget of a dashboard's widget list: markdown
 // prose, a data widget (rendered straight from the evaluated layout, no
 // server call), or a SQL table widget (wired into the page's shared
-// run-epoch machinery). Shared by the live dashboard view and the edit
-// page's preview so the two stay identical.
+// run-epoch machinery).
 function renderWidget(
 	w: Widget,
 	i: number,
@@ -72,7 +66,7 @@ function renderWidget(
 		offset: number
 	}) => Promise<RunResult>,
 	onRunningChange: (running: boolean) => void,
-	actOnWidget: ActWidget | undefined,
+	actOnWidget: ActWidget,
 ) {
 	if (w.type === "markdown") {
 		return (
@@ -91,7 +85,7 @@ function renderWidget(
 			epoch={epoch}
 			run={runTable(i)}
 			onRunningChange={onRunningChange}
-			act={actOnWidget && ((action, rows) => actOnWidget(i, action, rows))}
+			act={(action, rows) => actOnWidget(i, action, rows)}
 		/>
 	)
 }
@@ -108,8 +102,7 @@ export function defaultValues(params: Param[]): Record<string, string> {
 // at reset:false — on mount each TableWidget's effect fires regardless of
 // `reset`, so this only matters for later bumps), and how many table widgets
 // have a run in flight. The page owns it (rather than DashboardView) because
-// the preview also bumps the epoch after a fresh layout and backfills values
-// as the declared params change.
+// the page restarts the runs when it reloads a new version of the dashboard.
 export function useDashboardRun(params: Param[]) {
 	const [values, setValues] = useState<Record<string, string>>(() =>
 		defaultValues(params),
@@ -143,7 +136,7 @@ export type RunWidget = (
 ) => Promise<RunResult>
 
 // Runs one of a table widget's actions on rows as the table showed them
-// (column → value). Without one, a table shows its actions disabled.
+// (column → value).
 export type ActWidget = (
 	index: number,
 	action: "delete" | "update",
@@ -152,7 +145,7 @@ export type ActWidget = (
 
 // DashboardView lays out `header`, the shared param form, and the widgets
 // pane. `notice` replaces the widgets when there is something to say instead
-// (no widgets, a layout error); `paneClass` adds classes to the pane.
+// (no widgets, a load error).
 export function DashboardView({
 	run,
 	params,
@@ -161,16 +154,14 @@ export function DashboardView({
 	actOnWidget,
 	header,
 	notice,
-	paneClass = "",
 }: {
 	run: ReturnType<typeof useDashboardRun>
 	params: Param[]
 	widgets: Widget[]
 	runWidget: RunWidget
-	actOnWidget?: ActWidget
+	actOnWidget: ActWidget
 	header: ComponentChildren
 	notice: ComponentChildren
-	paneClass?: string
 }) {
 	const { values, setValues, epoch, running, setTableRunning } = run
 
@@ -229,7 +220,7 @@ export function DashboardView({
 				</form>
 			)}
 
-			<div class={`flex-fill overflow-auto min-h-0${paneClass}`}>
+			<div class={"flex-fill overflow-auto min-h-0"}>
 				{notice ??
 					widgets.map((w, i) =>
 						renderWidget(w, i, epoch, runTable, setTableRunning, actOnWidget),
@@ -319,9 +310,8 @@ interface TableWidgetProps {
 	// Reports this table's running state to the parent, which aggregates
 	// across every table for the Refresh/Apply buttons.
 	onRunningChange: (running: boolean) => void
-	// Runs one of this table's actions; absent in the edit page's preview,
-	// where the actions show but are disabled (they act on the saved code).
-	act?: (
+	// Runs one of this table's actions.
+	act: (
 		action: "delete" | "update",
 		rows: Record<string, unknown>[],
 	) => Promise<unknown>
@@ -425,7 +415,6 @@ function TableWidget({
 		action: "delete" | "update",
 		rows: Record<string, unknown>[],
 	) {
-		if (!act) return
 		await act(action, rows)
 		setDeleting(null)
 		setEditing(null)
@@ -435,7 +424,7 @@ function TableWidget({
 	const actions: TableActions | null =
 		widget.delete || widget.update
 			? {
-					enabled: !!act && !running,
+					enabled: !running,
 					canDelete: !!widget.delete,
 					canEdit: !!widget.update,
 					selected,
@@ -503,8 +492,8 @@ function TableWidget({
 }
 
 // TableActions is what a table with delete/update actions hands its body:
-// the selection, and what each control does. `enabled` is false in the
-// preview and while the table runs.
+// the selection, and what each control does. `enabled` is false while the
+// table runs.
 interface TableActions {
 	enabled: boolean
 	canDelete: boolean
@@ -799,9 +788,6 @@ function TableWidgetBody({
 
 	// A table with actions gets a checkbox column first and, on a wide
 	// screen, a column of per-row buttons last. Phones select instead.
-	const disabledTitle = actions?.enabled
-		? undefined
-		: "Save the dashboard to act on its rows"
 	const allSelected = !!actions && actions.selected.size === result.rows.length
 
 	return (
@@ -819,7 +805,6 @@ function TableWidgetBody({
 									class="form-check-input"
 									type="checkbox"
 									aria-label="Select every row on this page"
-									title={disabledTitle}
 									disabled={!actions.enabled}
 									checked={allSelected}
 									onChange={actions.toggleAll}
@@ -876,7 +861,6 @@ function TableWidgetBody({
 										class="form-check-input"
 										type="checkbox"
 										aria-label={`Select row ${result.offset + i + 1}`}
-										title={disabledTitle}
 										disabled={!actions.enabled}
 										checked={actions.selected.has(i)}
 										onChange={() => actions.toggle(i)}
@@ -900,7 +884,7 @@ function TableWidgetBody({
 											type="button"
 											class="btn btn-link small text-body-tertiary"
 											aria-label="Edit row"
-											title={disabledTitle ?? "Edit row"}
+											title="Edit row"
 											disabled={!actions.enabled}
 											onClick={() => actions.onEdit(i)}
 										>
@@ -912,7 +896,7 @@ function TableWidgetBody({
 											type="button"
 											class="btn btn-link small text-body-tertiary"
 											aria-label="Delete row"
-											title={disabledTitle ?? "Delete row"}
+											title="Delete row"
 											disabled={!actions.enabled}
 											onClick={() => actions.onDelete([i])}
 										>

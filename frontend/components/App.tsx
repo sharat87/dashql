@@ -6,7 +6,6 @@ import { ApiDetail } from "./ApiDetail"
 import { ApiForm } from "./ApiForm"
 import { ApisPage } from "./ApisPage"
 import { DashboardDetail } from "./DashboardDetail"
-import { DashboardForm } from "./DashboardForm"
 import { DashboardsPage } from "./DashboardsPage"
 import { DatabaseForm } from "./DatabaseForm"
 import { DatabasesPage } from "./DatabasesPage"
@@ -144,6 +143,9 @@ export function App() {
 	// don't cause a full page reload.
 	useEffect(() => {
 		const handler = (event: MouseEvent) => {
+			// A link's own onClick may veto the navigation (a "discard your
+			// changes?" confirm).
+			if (event.defaultPrevented) return
 			const a = (event.target as Element).closest("a")
 			if (!a) return
 
@@ -431,25 +433,26 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 		return <ScriptDetail id={m[1]} />
 	}
 
-	// Dashboards (read-only SELECT views). The list lives at /dashboards (what
-	// the sidebar heading links to); a dashboard's own URL is /d/{id}/{title-slug};
-	// the optional slug is presentational only and the numeric id is the key.
-	// The form is keyed by route so a fresh component is mounted on every
-	// navigation — otherwise Preact reuses the instance and its state (title,
-	// SQL, agent chat) leaks from the dashboard you were editing into /d/new.
+	// Dashboards. The list lives at /dashboards (what the sidebar heading links
+	// to); a dashboard's own URL is /d/{id}/{title-slug}, and /edit on the end
+	// opens the editing sidebar beside the same view. The optional slug is
+	// presentational only and the numeric id is the key. The page is keyed by
+	// id, not path, so opening or closing the sidebar keeps the view (and its
+	// param values) mounted; /d/new gets its own instance so nothing leaks
+	// into it from the dashboard you were on.
 	if (path === "/dashboards") {
 		return <DashboardsPage />
 	}
 	if (path === "/d/new") {
-		return <DashboardForm key="/d/new" mode="create" />
+		return <DashboardDetail key="/d/new" editing />
 	}
 	m = path.match(/^\/d\/([^/]+)(?:\/[^/]+)?\/edit$/)
 	if (m) {
-		return <DashboardForm key={path} mode="edit" editId={m[1]} />
+		return <DashboardDetail key={`/d/${m[1]}`} id={m[1]} editing />
 	}
 	m = path.match(/^\/d\/([^/]+)(?:\/[^/]+)?$/)
 	if (m) {
-		return <DashboardDetail id={m[1]} />
+		return <DashboardDetail key={`/d/${m[1]}`} id={m[1]} editing={false} />
 	}
 
 	// Unknown path — a plain not-found within the app shell.

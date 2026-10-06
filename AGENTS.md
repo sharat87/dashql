@@ -179,10 +179,8 @@ work.
     table's `delete` or `update` statement from the SAVED code on rows sent
     as column → value: one transaction, each row must affect exactly one
     database row or nothing changes and it is a `409`; update takes one row,
-    delete up to 100),
-    `POST /api/dashboards/preview` (same plus `code`, `values`; unsaved code),
-    `POST /api/dashboards/layout` `{code, params}` → `{widgets, params}`
-    (evaluates only, touches no database). A dashboard's JSON carries no
+    delete up to 100). There is no endpoint that runs unsaved code: the page
+    only ever shows the saved dashboard. A dashboard's JSON carries no
     database id — `databases` lists the titles its code names.
   - Databases: `GET|POST /api/databases`, `GET|PUT|DELETE /api/databases/{id}`,
     `POST /api/databases/schema` `{databaseId}` (DDL dump: tables with constraints, indexes
@@ -230,9 +228,9 @@ work.
   the edit form's fields. The view shows a checkbox column and, at `lg`
   width, per-row edit/delete buttons. On a phone you select rows, and the
   sticky selection bar offers Edit (one row) and Delete. Every delete is
-  confirmed in a dialog, because there is no undo. The edit page's preview
-  shows the actions disabled. Actions are the dashboard's only writes:
-  the code's `db` handle, `/run` and `/preview` all stay read-only. The
+  confirmed in a dialog, because there is no undo. Actions are the
+  dashboard's only writes: the code's `db` handle and `/run` stay
+  read-only. The
   agent's prompt says when to add actions (the user asked to manage,
   delete or edit) and when to only offer them in one line (the user only
   asked to see rows). The code runs in the scripts' jsrun sandbox
@@ -258,11 +256,19 @@ work.
   agent applies the same verification to every edit (`verifyDashboardCode`).
 - The view page is a fixed header + shared param form with one scrolling
   pane of widgets beneath; each SQL table runs, sorts and pages on its own,
-  and data/markdown widgets render straight from the evaluated layout. The
-  edit page's preview is agent-first: it lays out via
-  `/api/dashboards/layout` when the Preview tab is active and the code has
-  changed (an agent turn, a tab switch) — never debounced on keystrokes,
-  since typing code by hand is not a primary channel.
+  and data/markdown widgets render straight from the evaluated layout.
+- There is no separate edit page (`DashboardDetail.tsx`). `/d/{id}/{slug}/edit`
+  is the same live view with a sidebar beside it (`DashboardSidebar.tsx`):
+  Agent, Schema and Form tabs. The header's Edit button opens it and becomes
+  Done, which closes it; the URL, not localStorage, says whether it is open,
+  so a plain link to a dashboard always opens clean. The agent writes the
+  saved row directly, so the view reloads after every turn and simply shows
+  the new version — nothing is pending, so there is nothing to save. The
+  Form tab is the one draft: hand edits there are unsaved until its Save
+  (which verifies like any save), the view never previews them, and a newer
+  version of the row (an agent turn) replaces the form's fields unless they
+  hold edits, in which case it is offered. Closing the sidebar with a dirty
+  form asks first. `/d/new` is the same page with nothing to view yet.
 
 ## Scripts (scheduled JavaScript)
 
@@ -352,7 +358,8 @@ work.
   `llm_messages.thread_id`) are listed on the Agents page
   (`frontend/components/AgentPage.tsx`) and, focused on an entity, in the
   right-hand pane of every edit page (`EntityAgentPane.tsx`; the pane is
-  collapsible via the divider, remembered in localStorage). The
+  collapsible via the divider, remembered in localStorage) — on a dashboard,
+  the Agent tab of the sidebar beside the live view. The
   conversation state is `lib/useThread.ts` in both places. There are no
   per-entity agents any more (retired in migration 032).
 - Tools work on ids: `get_dashboard` / `get_script` / `get_script_runs` /

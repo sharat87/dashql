@@ -30,13 +30,13 @@ interface TabsProps {
 /**
  * A tab bar whose bodies switch without unmounting. All bodies stay in the DOM
  * (the inactive ones are hidden with `d-none`), so per-body state — form
- * scroll position, a preview's run state, an agent chat's composer text —
+ * fields and scroll position, an agent chat's composer text —
  * survives switching.
  * The parent owns the active tab (`activeKey` + `onTabChange`), so other parts
  * of the UI can switch it.
  *
- * Renders the standard Bootstrap nav-tabs bar plus matched bodies used by the
- * dashboard editor (form + preview on the left, schema + agent on the right).
+ * Renders the standard Bootstrap nav-tabs bar plus matched bodies, as in the
+ * edit pages' agent pane and the dashboard sidebar.
  * A tab button is an in-page action (a real `<button>`, not navigation), so it
  * swaps the visible body rather than changing the URL.
  */

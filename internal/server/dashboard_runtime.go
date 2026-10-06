@@ -61,7 +61,7 @@ type dashboardScriptResult struct {
 }
 
 // tableWidget returns the widget at index i, which must be a table — the
-// shape run and preview need.
+// shape a run needs.
 func (r dashboardScriptResult) tableWidget(i int) (dashboardWidget, error) {
 	if i < 0 || i >= len(r.Widgets) {
 		return dashboardWidget{}, fmt.Errorf("widget %d does not exist (the dashboard has %d)", i, len(r.Widgets))
