@@ -126,7 +126,7 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 		setSchemaLoading(true)
 		setSchemaError("")
 
-		getSchema({ databaseId })
+		getSchema(databaseId)
 			.then((tables) => {
 				if (cancelled) return
 				setSchema(tables)

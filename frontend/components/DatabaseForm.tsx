@@ -152,7 +152,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 		setSchemaLoading(true)
 		setSchemaError("")
 
-		getSchema({ databaseId: Number(editId) })
+		getSchema(Number(editId))
 			.then((tables) => {
 				if (cancelled) return
 				setSchema(tables)

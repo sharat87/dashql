@@ -188,7 +188,7 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 		setSchemaLoading(true)
 		setSchemaError("")
 
-		getSchema({ databaseId: schemaDatabaseId })
+		getSchema(schemaDatabaseId)
 			.then((tables) => {
 				if (cancelled) return
 				setSchema(tables)

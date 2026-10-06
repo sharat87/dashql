@@ -179,7 +179,6 @@ export async function listDashboards(): Promise<Dashboard[]> {
 
 export interface CreateDashboardResult {
 	dashboard: Dashboard
-	created: true
 }
 
 export function createDashboard(
@@ -289,10 +288,6 @@ export async function listApis(): Promise<Api[]> {
 
 export interface CreateApiResult {
 	api: Api
-	created: true
-	// apiKey is present only on the first successful create — it is never
-	// shown again (regenerate a new one if lost).
-	apiKey?: string
 }
 
 export function createApi(spec: ApiSpec): Promise<CreateApiResult> {
@@ -354,14 +349,8 @@ export async function listDatabases(): Promise<Database[]> {
 	return d.databases
 }
 
-export interface CreateDatabaseResult {
-	database: Database
-}
-
-export function createDatabase(
-	spec: DatabaseSpec,
-): Promise<CreateDatabaseResult> {
-	return request<CreateDatabaseResult>("/api/databases", {
+export async function createDatabase(spec: DatabaseSpec): Promise<void> {
+	await request<{ database: Database }>("/api/databases", {
 		method: "POST",
 		body: spec,
 	})
@@ -387,17 +376,11 @@ export async function deleteDatabase(id: number | string): Promise<void> {
 	await request<{ ok: true }>(`/api/databases/${id}`, { method: "DELETE" })
 }
 
-// getSchema returns formatted CREATE TABLE statements for a database
-// connection. It accepts either a saved databaseId (whose stored connection,
-// including its password, is used) or explicit connection fields, or both —
-// any fields present are overlaid onto the stored config. A blank password in
-// create/preview mode can't connect; in edit mode it means "use the stored one".
-export async function getSchema(
-	payload: { databaseId?: number } & Partial<DatabaseSpec>,
-): Promise<SchemaTable[]> {
+// getSchema returns the reconstructed DDL of a saved database connection.
+export async function getSchema(databaseId: number): Promise<SchemaTable[]> {
 	const d = await request<{ schema: SchemaTable[] }>("/api/databases/schema", {
 		method: "POST",
-		body: payload,
+		body: { databaseId },
 	})
 	return d.schema
 }

@@ -31,12 +31,9 @@ export interface Database {
 	port: number
 	database: string
 	user: string
-	hasPassword: boolean
 	dashboardCount: number
 	apiCount: number
 	scriptCount: number
-	createdAt: string
-	updatedAt: string
 }
 
 // A widget is one item of a dashboard's rendered output, in order. A "table"
@@ -69,7 +66,6 @@ export interface Dashboard {
 	params?: Param[]
 	widgets?: Widget[]
 	databases: string[]
-	createdAt: string
 	updatedAt: string
 }
 
@@ -88,12 +84,10 @@ export interface Api {
 	apiKey?: string
 	sql?: string
 	params?: Param[]
-	createdAt: string
-	updatedAt: string
 }
 
 // A script is a piece of JavaScript run in the server's sandbox (goja) on a
-// cron `schedule` ('' = manual only, evaluated in the server's time zone) or
+// cron `schedule` ('' = manual only, always UTC) or
 // by hand. `code` is present only in single-fetch responses; `lastRun` (no
 // log) only in list responses. `nextRunAt` is absent when disabled/unscheduled.
 export interface Script {
@@ -113,10 +107,14 @@ export interface Script {
 	emailAddress?: string
 	// The next few fire times (ISO, UTC) for an enabled, scheduled script.
 	nextRuns?: string[]
-	lastRun?: ScriptRun
-	createdAt: string
-	updatedAt: string
+	lastRun?: ScriptLastRun
 }
+
+// What the scripts list carries of a script's latest run.
+export type ScriptLastRun = Pick<
+	ScriptRun,
+	"status" | "startedAt" | "durationMs"
+>
 
 // One call answered by an API's public endpoint (POST /api/q/{name}), newest
 // first, capped at 20 (GET /api/apis/:id/calls). `body` is the JSON body the
@@ -138,11 +136,9 @@ export interface ApiCall {
 // that still have a receipt (the InboundEmail that started this run).
 export interface ScriptRun {
 	id: number
-	scriptId: number
 	trigger: "schedule" | "manual" | "email"
 	status: "running" | "ok" | "error"
 	startedAt: string
-	finishedAt?: string
 	durationMs?: number
 	log: string
 	error: string
@@ -150,7 +146,6 @@ export interface ScriptRun {
 	email?: {
 		id: string
 		from: string
-		to: string[]
 		subject: string
 		receivedAt: string
 	}
@@ -164,7 +159,6 @@ export interface ScriptRun {
 export interface InboundEmail {
 	id: string
 	from: string
-	to: string[]
 	subject: string
 	receivedAt: string
 	skipped: string
@@ -287,7 +281,6 @@ export interface AgentThread {
 	// True while a turn is in flight on the server (it runs on even when no
 	// client is watching; open the thread to follow it).
 	running: boolean
-	createdAt: string
 	updatedAt: string
 }
 
