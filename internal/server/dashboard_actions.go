@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A dashboard table may carry actions — sqlToTable(db`Title`, sql, {delete,
-// update}) — each one write statement whose $names are columns of the table's
+// A dashboard table may carry actions — sqlToTable(db`Title`, sql,
+// {actions: {delete, update}}) — each one write statement whose $names are columns of the table's
 // result, filled from the row the viewer acted on. Everything else about a
 // dashboard stays read-only: the code's db`Title` handle, /run, /preview. Only
 // POST /api/dashboards/{id}/action writes, and only the statement the SAVED

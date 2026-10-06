@@ -221,8 +221,10 @@ work.
   block of markdown, `markdown(text)` → `{type:"markdown", text}`
   (headings, notes; rendered client-side by the same sanitised `Markdown`
   component the chat uses). A table may take actions,
-  ``sqlToTable(db`T`, sql, {delete, update})`` (`dashboard_actions.go`):
-  each is one write statement whose `$names` are columns of the table,
+  ``sqlToTable(db`T`, sql, {actions: {delete, update}})``
+  (`dashboard_actions.go`). The third argument is the table's options
+  object, and any future table option becomes a key in it, not another
+  argument. Each action is one write statement whose `$names` are columns of the table,
   bound from the row acted on. The widget also carries `edit`, which is
   derived, never authored: the update's `$names` before `WHERE`, which are
   the edit form's fields. The view shows a checkbox column and, at `lg`

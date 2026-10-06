@@ -79,7 +79,7 @@ func TestDashboardActions(t *testing.T) {
 	}
 
 	create := func(actions string) *httptest.ResponseRecorder {
-		code := fmt.Sprintf("function main() {\n  return sqlToTable(db`%s`, `SELECT id, content FROM %s ORDER BY id`, %s)\n}", testDBTitle, table, actions)
+		code := fmt.Sprintf("function main() {\n  return sqlToTable(db`%s`, `SELECT id, content FROM %s ORDER BY id`, {actions: %s})\n}", testDBTitle, table, actions)
 		cj, _ := json.Marshal(code)
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/api/dashboards", strings.NewReader(`{"title":"Actions","description":"","code":`+string(cj)+`}`))
@@ -150,5 +150,37 @@ func TestDashboardActions(t *testing.T) {
 	}
 	if rec := act(`{"action":"archive","rows":[{"id":2}]}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown action: %d %s, want 400", rec.Code, rec.Body.String())
+	}
+}
+
+// TestSqlToTableOptions pins the third argument's shape: actions nest under
+// `actions`, and the flat {delete, update} form (or any other unknown key) is
+// refused by name rather than silently ignored. DB-backed.
+func TestSqlToTableOptions(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	insertTestDatabase(t, s, uid)
+
+	eval := func(options string) error {
+		code := "function main() {\n  return sqlToTable(db`" + testDBTitle + "`, `SELECT 1 AS id`, " + options + ")\n}"
+		_, err := s.evalDashboard(context.Background(), uid, code)
+		return err
+	}
+	if err := eval("{actions: {delete: `DELETE FROM t WHERE id = $id`}}"); err != nil {
+		t.Fatalf("nested actions: %v", err)
+	}
+	if err := eval("{}"); err != nil {
+		t.Fatalf("empty options: %v", err)
+	}
+	for options, want := range map[string]string{
+		"{delete: `DELETE FROM t WHERE id = $id`}":   `unknown option "delete"`,
+		"{actions: {archive: `UPDATE t SET a = 1`}}": `unknown action "archive"`,
+		"{actions: []}":                              "actions must be an object",
+		"`DELETE FROM t WHERE id = $id`":             "options must be an object",
+		"{actions: {update: `UPDATE t SET a = $a`}}": "after WHERE",
+		"{actions: {delete: ``}}":                    "actions.delete must be a non-empty SQL string",
+	} {
+		if err := eval(options); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("options %s: %v, want an error mentioning %q", options, err, want)
+		}
 	}
 }

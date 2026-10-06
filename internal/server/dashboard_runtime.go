@@ -33,7 +33,7 @@ const dashboardDataMaxRows = 1000
 
 // dashboardWidget is one block of a dashboard, as its code describes it: a
 // table backed by SQL, run against the database the code named by title
-// (sqlToTable(db`Title`, sql, actions?)); a block of markdown
+// (sqlToTable(db`Title`, sql, options?)); a block of markdown
 // (markdown(text)); or rows the code computed itself (rowsToTable(rows)).
 //
 // A table's actions are write statements the view page runs against one of
@@ -173,8 +173,9 @@ func validateDashboardWidget(w dashboardWidget) error {
 // dashboardPrelude defines the widget constructors. sqlToTable takes the
 // database first — the handle db`Title` returns; the title is what the
 // widget carries out, and nothing is opened — then the SQL, and optionally
-// the table's actions ({delete, update}, each one write statement). markdown takes the text to
-// render. rowsToTable takes rows the code computed (an array of plain
+// an options object. Its one key today is `actions` ({delete, update}, each
+// one write statement); a later table option is another key beside it, never
+// another argument. markdown takes the text to render. rowsToTable takes rows the code computed (an array of plain
 // objects) and freezes them into a widget: columns are the union of the
 // rows' keys, sorted — "first-seen order" is not deterministic for objects
 // parsed from JSON, whose key order comes from a Go map.
@@ -186,7 +187,7 @@ function markdown(text) {
   }
   return { type: "markdown", text: text }
 }
-function sqlToTable(db, sql, actions) {
+function sqlToTable(db, sql, options) {
   if (db === null || typeof db !== "object" || typeof db.title !== "string") {
     throw new Error("sqlToTable(db\x60Title\x60, sql): the first argument must be a database, as in db\x60Title\x60")
   }
@@ -194,16 +195,27 @@ function sqlToTable(db, sql, actions) {
     throw new Error("sqlToTable(db\x60Title\x60, sql): sql must be a non-empty string")
   }
   const w = { type: "table", db: db.title, sql: sql }
+  if (options === undefined) return w
+  const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
+  if (!isObject(options)) {
+    throw new Error("sqlToTable(db\x60Title\x60, sql, options): options must be an object, as in {actions: {delete: sql, update: sql}}")
+  }
+  for (const k of Object.keys(options)) {
+    if (k !== "actions") {
+      throw new Error("sqlToTable(db\x60Title\x60, sql, options): unknown option " + JSON.stringify(k) + " (the one option is actions)")
+    }
+  }
+  const actions = options.actions
   if (actions === undefined) return w
-  if (actions === null || typeof actions !== "object" || Array.isArray(actions)) {
-    throw new Error("sqlToTable(db\x60Title\x60, sql, actions): actions must be an object, as in {delete: sql, update: sql}")
+  if (!isObject(actions)) {
+    throw new Error("sqlToTable(db\x60Title\x60, sql, options): actions must be an object, as in {delete: sql, update: sql}")
   }
   for (const k of Object.keys(actions)) {
     if (k !== "delete" && k !== "update") {
-      throw new Error("sqlToTable(db\x60Title\x60, sql, actions): unknown action " + JSON.stringify(k) + " (use delete or update)")
+      throw new Error("sqlToTable(db\x60Title\x60, sql, options): unknown action " + JSON.stringify(k) + " (use delete or update)")
     }
     if (typeof actions[k] !== "string" || actions[k].trim() === "") {
-      throw new Error("sqlToTable(db\x60Title\x60, sql, actions): " + k + " must be a non-empty SQL string")
+      throw new Error("sqlToTable(db\x60Title\x60, sql, options): actions." + k + " must be a non-empty SQL string")
     }
     w[k] = actions[k]
   }

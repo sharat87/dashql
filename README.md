@@ -42,7 +42,7 @@ function main() {
 
 Three widget kinds:
 
-- ``sqlToTable(db`Title`, sql, actions?)`` — a table the server runs for
+- ``sqlToTable(db`Title`, sql, options?)`` — a table the server runs for
   you: read-only, server-side sorting and paging, `$name` bind params, and
   optionally delete/edit actions on its rows (below).
 - `rowsToTable(rows)` — rows your code computed itself (an HTTP API, some
@@ -58,13 +58,15 @@ optional filter: clearing the input widens the query instead of breaking it.
 
 Params are bound through pgx placeholders, never concatenated.
 
-**A table can act on its rows.** Give `sqlToTable` a third argument and the
-view grows the controls for it:
+**A table can act on its rows.** Give `sqlToTable` actions in its third
+argument, the table's options, and the view grows the controls for them:
 
 ```js
 sqlToTable(db`MyData`, `SELECT id, content, created_at FROM messages`, {
-  delete: `DELETE FROM messages WHERE id = $id`,
-  update: `UPDATE messages SET content = $content WHERE id = $id`,
+  actions: {
+    delete: `DELETE FROM messages WHERE id = $id`,
+    update: `UPDATE messages SET content = $content WHERE id = $id`,
+  },
 })
 ```
 
