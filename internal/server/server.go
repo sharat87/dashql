@@ -161,7 +161,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case r.URL.Path == "/api/databases/schema":
 		// Reconstructed CREATE TABLE statements for a database connection —
-		// by id (stored) or by an explicit spec (as the form is being filled).
+		// for a stored database, by id.
 		// Routed before /api/databases/{id} so "schema" isn't parsed as an id.
 		s.handleSchema(w, r)
 

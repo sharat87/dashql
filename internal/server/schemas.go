@@ -12,58 +12,26 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var errInvalidSchemaSpec = fmt.Errorf("invalid schema spec")
-
-// schemaRequest is the payload for POST /api/databases/schema. It accepts
-// either a saved database id (whose stored connection, including its
-// password, is used) or an explicit connection spec, or both — any spec fields
-// present are overlaid onto the stored config. This lets the schema panel show
-// the schema for both a stored database (edit mode) and a connection the user
-// is still typing in (create mode).
+// schemaRequest is the payload for POST /api/databases/schema: the saved
+// database whose stored connection (password included) is dumped.
 type schemaRequest struct {
-	DatabaseID int64  `json:"databaseId,omitempty"`
-	Host       string `json:"host,omitempty"`
-	Port       int    `json:"port,omitempty"`
-	Database   string `json:"database,omitempty"`
-	User       string `json:"user,omitempty"`
-	Password   string `json:"password,omitempty"`
+	DatabaseID int64 `json:"databaseId"`
 }
 
-// resolveSpec resolves the connection to use for a schema request: the stored
-// row when a database id is given (scoped to the owning user), then any spec
-// fields overlaid on top. A blank password means "keep the stored one".
+// resolveSchemaSpec resolves the stored connection for a schema request,
+// scoped to the owning user.
 func (s *Server) resolveSchemaSpec(ctx context.Context, userID int64, req *schemaRequest) (*databaseSpec, error) {
-	spec := &databaseSpec{}
-	if req.DatabaseID > 0 {
-		row, err := s.fetchDatabase(ctx, userID, req.DatabaseID)
-		if err != nil {
-			return nil, err
-		}
-		spec.Host = row.Host
-		spec.Port = row.Port
-		spec.Database = row.Database.Database
-		spec.User = row.User
-		spec.Password = row.Password
+	row, err := s.fetchDatabase(ctx, userID, req.DatabaseID)
+	if err != nil {
+		return nil, err
 	}
-	if req.Host != "" {
-		spec.Host = req.Host
-	}
-	if req.Port > 0 {
-		spec.Port = req.Port
-	}
-	if req.Database != "" {
-		spec.Database = req.Database
-	}
-	if req.User != "" {
-		spec.User = req.User
-	}
-	if req.Password != "" {
-		spec.Password = req.Password
-	}
-	if spec.Database == "" {
-		return nil, errInvalidSchemaSpec
-	}
-	return spec, nil
+	return &databaseSpec{
+		Host:     row.Host,
+		Port:     row.Port,
+		Database: row.Database.Database,
+		User:     row.User,
+		Password: row.Password,
+	}, nil
 }
 
 // schemaTable is one entry of the schema dump: a table's reconstructed DDL
@@ -369,17 +337,13 @@ func (s *Server) handleSchema(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.DatabaseID <= 0 && req.Database == "" && req.User == "" {
-		writeJSONError(w, http.StatusBadRequest, "choose a database or fill in the connection fields")
+	if req.DatabaseID <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "choose a database")
 		return
 	}
 
 	spec, err := s.resolveSchemaSpec(r.Context(), currentUser(r).ID, &req)
 	if err != nil {
-		if err == errInvalidSchemaSpec {
-			writeJSONError(w, http.StatusBadRequest, "a database name is required")
-			return
-		}
 		if err == errNotFound {
 			writeJSONError(w, http.StatusNotFound, "not found")
 			return
