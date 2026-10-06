@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { SchemaTable } from "../types"
 import {
-	AgentPaneClose,
-	AgentPaneOpener,
+	AgentSplitPane,
 	EntityAgentPane,
 	useAgentPane,
 } from "./EntityAgentPane"
@@ -16,7 +15,6 @@ import {
 } from "./lib/api"
 import { Modal } from "./Modal"
 import { SchemaPane } from "./SchemaPane"
-import { Tabs } from "./Tabs"
 
 interface DatabaseFormProps {
 	mode: "create" | "edit"
@@ -462,51 +460,33 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 					<div class="container py-4">{formSection}</div>
 				</div>
 
-				{agentShown ? (
-					<div class="query-form-divider" aria-hidden="true" />
-				) : (
-					<AgentPaneOpener onOpen={toggleAgent} />
-				)}
-
-				{/* Right: the agent focused on this database, and its schema. */}
-				{agentShown && (
-					<div class="query-form-pane d-flex flex-column position-relative">
-						<AgentPaneClose onClose={toggleAgent} />
-						<Tabs
-							label="Database tabs"
-							activeKey={rightTab}
-							onTabChange={(k) => setRightTab(k as "agent" | "schema")}
-							tabs={[
-								{
-									key: "agent",
-									label: "Agent",
-									bodyClass: "d-flex flex-column",
-									children: (
-										<EntityAgentPane
-											focus={{ kind: "database", id: Number(editId) }}
-											onChanged={() => setSchemaVersion((v) => v + 1)}
-											intro="Ask about this database's schema, or tell me what to change — add a column, create or drop an index, write or edit a trigger. I show you every statement and run it only after you approve."
-											placeholder="What should we look at or change?"
-										/>
-									),
-								},
-								{
-									key: "schema",
-									label: "Schema",
-									bodyClass: "container py-4",
-									children: (
-										<SchemaPane
-											hasDatabase={true}
-											loading={schemaLoading}
-											error={schemaError}
-											schema={schema}
-										/>
-									),
-								},
-							]}
-						/>
-					</div>
-				)}
+				<AgentSplitPane
+					shown={agentShown}
+					onToggle={toggleAgent}
+					label="Database tabs"
+					activeKey={rightTab}
+					onTabChange={(k) => setRightTab(k as "agent" | "schema")}
+					other={{
+						key: "schema",
+						label: "Schema",
+						bodyClass: "container py-4",
+						children: (
+							<SchemaPane
+								hasDatabase={true}
+								loading={schemaLoading}
+								error={schemaError}
+								schema={schema}
+							/>
+						),
+					}}
+				>
+					<EntityAgentPane
+						focus={{ kind: "database", id: Number(editId) }}
+						onChanged={() => setSchemaVersion((v) => v + 1)}
+						intro="Ask about this database's schema, or tell me what to change — add a column, create or drop an index, write or edit a trigger. I show you every statement and run it only after you approve."
+						placeholder="What should we look at or change?"
+					/>
+				</AgentSplitPane>
 			</div>
 
 			{urlModal}

@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { Database, Param, SchemaTable } from "../types"
 import {
-	AgentPaneClose,
-	AgentPaneOpener,
+	AgentSplitPane,
 	EntityAgentPane,
 	useAgentPane,
 } from "./EntityAgentPane"
@@ -16,7 +15,6 @@ import {
 import { CodeEditor } from "./lib/codeEditor"
 import { paramsFromSQL } from "./lib/params"
 import { SchemaPane } from "./SchemaPane"
-import { Tabs } from "./Tabs"
 
 const namePattern = /^[a-z0-9][a-z0-9-]*$/
 
@@ -390,59 +388,38 @@ export function ApiForm({ mode, editId }: ApiFormProps) {
 					</div>
 				</div>
 
-				{agentShown ? (
-					<div class="query-form-divider" aria-hidden="true" />
-				) : (
-					<AgentPaneOpener onOpen={toggleAgent} />
-				)}
-
-				{/* Right: the agent focused on this API, and the selected
-					database's schema. */}
-				{agentShown && (
-					<div class="query-form-pane d-flex flex-column position-relative">
-						<AgentPaneClose onClose={toggleAgent} />
-						<Tabs
-							label="API tabs"
-							activeKey={rightTab}
-							onTabChange={(k) => setRightTab(k as "agent" | "schema")}
-							tabs={[
-								{
-									key: "agent",
-									label: "Agent",
-									bodyClass: "d-flex flex-column",
-									children: (
-										<EntityAgentPane
-											focus={{ kind: "api", id: editId ? Number(editId) : 0 }}
-											onChanged={() => setRowVersion((v) => v + 1)}
-											onCreated={(id) =>
-												window.location.assign(`/apis/${id}/edit`)
-											}
-											intro={
-												mode === "create"
-													? "Tell me what this endpoint should record and which database it writes to. I write the INSERT/UPDATE/DELETE and its $parameters, pick a URL path, create the API, and this page follows it."
-													: "Tell me what this endpoint should record. I write the INSERT/UPDATE/DELETE and its $parameters directly — the form follows — keep the title and description right, and can read the data (with your approval) to check what I'm writing against."
-											}
-											placeholder="What should this endpoint do?"
-										/>
-									),
-								},
-								{
-									key: "schema",
-									label: "Schema",
-									bodyClass: "container py-4",
-									children: (
-										<SchemaPane
-											hasDatabase={databaseId !== ""}
-											loading={schemaLoading}
-											error={schemaError}
-											schema={schema}
-										/>
-									),
-								},
-							]}
-						/>
-					</div>
-				)}
+				<AgentSplitPane
+					shown={agentShown}
+					onToggle={toggleAgent}
+					label="API tabs"
+					activeKey={rightTab}
+					onTabChange={(k) => setRightTab(k as "agent" | "schema")}
+					other={{
+						key: "schema",
+						label: "Schema",
+						bodyClass: "container py-4",
+						children: (
+							<SchemaPane
+								hasDatabase={databaseId !== ""}
+								loading={schemaLoading}
+								error={schemaError}
+								schema={schema}
+							/>
+						),
+					}}
+				>
+					<EntityAgentPane
+						focus={{ kind: "api", id: editId ? Number(editId) : 0 }}
+						onChanged={() => setRowVersion((v) => v + 1)}
+						onCreated={(id) => window.location.assign(`/apis/${id}/edit`)}
+						intro={
+							mode === "create"
+								? "Tell me what this endpoint should record and which database it writes to. I write the INSERT/UPDATE/DELETE and its $parameters, pick a URL path, create the API, and this page follows it."
+								: "Tell me what this endpoint should record. I write the INSERT/UPDATE/DELETE and its $parameters directly — the form follows — keep the title and description right, and can read the data (with your approval) to check what I'm writing against."
+						}
+						placeholder="What should this endpoint do?"
+					/>
+				</AgentSplitPane>
 			</div>
 		</div>
 	)

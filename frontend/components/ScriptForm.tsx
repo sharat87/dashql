@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import {
-	AgentPaneClose,
-	AgentPaneOpener,
+	AgentSplitPane,
 	EntityAgentPane,
 	useAgentPane,
 } from "./EntityAgentPane"
@@ -360,53 +359,34 @@ export function ScriptForm({ mode, editId }: ScriptFormProps) {
 					/>
 				</div>
 
-				{agentShown ? (
-					<div class="query-form-divider" aria-hidden="true" />
-				) : (
-					<AgentPaneOpener onOpen={toggleAgent} />
-				)}
-
-				{agentShown && (
-					<div class="query-form-pane d-flex flex-column position-relative">
-						<AgentPaneClose onClose={toggleAgent} />
-						<Tabs
-							label="Agent tabs"
-							activeKey={rightTab}
-							onTabChange={(k) => setRightTab(k as "agent" | "docs")}
-							tabs={[
-								{
-									key: "agent",
-									label: "Agent",
-									bodyClass: "d-flex flex-column",
-									children: (
-										<EntityAgentPane
-											focus={{
-												kind: "script",
-												id: editId ? Number(editId) : 0,
-											}}
-											onChanged={() => setRowVersion((v) => v + 1)}
-											onCreated={(id) =>
-												window.location.assign(`/scripts/${id}/edit`)
-											}
-											intro={
-												mode === "create"
-													? "Tell me what this script should do. I write the code, create the script, and this page follows it. I keep the title, description and schedule right, and can run it (with your approval) to check it works."
-													: "Tell me what this script should do. I write and fix the code directly — the form follows. I keep the title, description and schedule right, and can run it (with your approval) to check it works."
-											}
-											placeholder="What should this script do?"
-										/>
-									),
-								},
-								{
-									key: "docs",
-									label: "Docs",
-									bodyClass: "container py-3",
-									children: <SandboxDocs />,
-								},
-							]}
-						/>
-					</div>
-				)}
+				<AgentSplitPane
+					shown={agentShown}
+					onToggle={toggleAgent}
+					label="Agent tabs"
+					activeKey={rightTab}
+					onTabChange={(k) => setRightTab(k as "agent" | "docs")}
+					other={{
+						key: "docs",
+						label: "Docs",
+						bodyClass: "container py-3",
+						children: <SandboxDocs />,
+					}}
+				>
+					<EntityAgentPane
+						focus={{
+							kind: "script",
+							id: editId ? Number(editId) : 0,
+						}}
+						onChanged={() => setRowVersion((v) => v + 1)}
+						onCreated={(id) => window.location.assign(`/scripts/${id}/edit`)}
+						intro={
+							mode === "create"
+								? "Tell me what this script should do. I write the code, create the script, and this page follows it. I keep the title, description and schedule right, and can run it (with your approval) to check it works."
+								: "Tell me what this script should do. I write and fix the code directly — the form follows. I keep the title, description and schedule right, and can run it (with your approval) to check it works."
+						}
+						placeholder="What should this script do?"
+					/>
+				</AgentSplitPane>
 			</div>
 		</div>
 	)

@@ -32,10 +32,6 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 	const [error, setError] = useState("")
 	const [starting, setStarting] = useState(false)
 	const [regenerating, setRegenerating] = useState(false)
-	// The inbound address, tracked separately so a regenerate swaps it in place.
-	const [emailAddress, setEmailAddress] = useState<string | undefined>(
-		undefined,
-	)
 
 	// Everything the page shows, fetched together so runs, their receipts and
 	// storage never disagree.
@@ -52,7 +48,6 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 			setRuns(rs)
 			setEmails(es)
 			setStorage(st)
-			setEmailAddress(s.emailAddress)
 		})
 
 	useEffect(() => {
@@ -69,7 +64,6 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 				setRuns(rs)
 				setEmails(es)
 				setStorage(st)
-				setEmailAddress(s.emailAddress)
 			})
 			.catch((err: unknown) => {
 				if (cancelled) return
@@ -120,9 +114,8 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 	}
 
 	async function handleRegenerate() {
-		const addr = emailAddress ?? script?.emailAddress
 		if (
-			addr &&
+			script?.emailAddress &&
 			!window.confirm(
 				"Replace this script's email address? Mail to the old address stops triggering runs immediately.",
 			)
@@ -131,7 +124,9 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 		}
 		setRegenerating(true)
 		try {
-			setEmailAddress(await regenerateEmailToken(id))
+			// The new address replaces the old in place.
+			const emailAddress = await regenerateEmailToken(id)
+			setScript((s) => (s ? { ...s, emailAddress } : s))
 		} catch (err) {
 			window.alert(err instanceof Error ? err.message : "Regenerate failed")
 		} finally {
@@ -211,7 +206,7 @@ export function ScriptDetail({ id }: ScriptDetailProps) {
 			<ScheduleTriggerSection script={script} />
 
 			<EmailTriggerSection
-				address={emailAddress ?? script.emailAddress}
+				address={script.emailAddress}
 				emails={emails}
 				regenerating={regenerating}
 				onRegenerate={() => void handleRegenerate()}

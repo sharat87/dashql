@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { Database, Param, SchemaTable } from "../types"
 import {
-	AgentPaneClose,
-	AgentPaneOpener,
+	AgentSplitPane,
 	EntityAgentPane,
 	useAgentPane,
 } from "./EntityAgentPane"
@@ -498,102 +497,76 @@ export function DashboardForm({ mode, editId }: DashboardFormProps) {
 					/>
 				</div>
 
-				{agentShown ? (
-					<div class="query-form-divider" aria-hidden="true" />
-				) : (
-					<AgentPaneOpener onOpen={toggleAgent} />
-				)}
-
-				{/* Right pane: the agent focused on this dashboard, plus the schema
-					of the database picked to browse, as two tabs. Hidden by the
-					divider's toggle. */}
-				{agentShown && (
-					<div class="query-form-pane d-flex flex-column position-relative">
-						<AgentPaneClose onClose={toggleAgent} />
-						<Tabs
-							label="Detail tabs"
-							activeKey={activeTab}
-							onTabChange={(k) => setActiveTab(k as "agent" | "schema")}
-							tabs={[
-								{
-									key: "agent",
-									label: "Agent",
-									bodyClass: "d-flex flex-column",
-									children: (
-										<EntityAgentPane
-											focus={{
-												kind: "dashboard",
-												id: editId ? Number(editId) : 0,
-											}}
-											prompt={fixPrompt}
-											onPromptSent={() => setFixPrompt("")}
-											onChanged={() => setRowVersion((v) => v + 1)}
-											onCreated={(id) =>
-												window.location.assign(editRoute(id, title))
-											}
-											intro={
-												mode === "create"
-													? "Tell me what this dashboard should show. I write the code, create the dashboard, and this page follows it. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
-													: "Ask me to write or tweak this dashboard's code. I edit it directly — the form and preview follow. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
-											}
-											placeholder="Ask me to write or tweak the dashboard code…"
-										/>
-									),
-								},
-								{
-									key: "schema",
-									label: "Schema",
-									bodyClass: "container py-4 vstack gap-3",
-									children: (
-										<>
-											<div>
-												<label
-													class="form-label"
-													for="dashboard-schema-database"
-												>
-													Schema of
-												</label>
-												<select
-													id="dashboard-schema-database"
-													class="form-select"
-													value={schemaDatabaseId}
-													onChange={(e) =>
-														setSchemaDatabaseId(
-															Number((e.target as HTMLSelectElement).value),
-														)
-													}
-												>
-													<option value="" disabled>
-														{databases.length === 0 && !databasesLoaded
-															? "Loading databases…"
-															: "Choose a database…"}
-													</option>
-													{databases.map((d) => (
-														<option key={d.id} value={d.id}>
-															{d.title}
-														</option>
-													))}
-												</select>
-												<div class="form-text">
-													A viewing aid only, not saved — browse any configured
-													database's schema while writing code. Follows the
-													first <code>db`Title`</code> reference in the code
-													automatically.
-												</div>
-											</div>
-											<SchemaPane
-												hasDatabase={schemaDatabaseId !== ""}
-												loading={schemaLoading}
-												error={schemaError}
-												schema={schema}
-											/>
-										</>
-									),
-								},
-							]}
-						/>
-					</div>
-				)}
+				<AgentSplitPane
+					shown={agentShown}
+					onToggle={toggleAgent}
+					label="Detail tabs"
+					activeKey={activeTab}
+					onTabChange={(k) => setActiveTab(k as "agent" | "schema")}
+					other={{
+						key: "schema",
+						label: "Schema",
+						bodyClass: "container py-4 vstack gap-3",
+						children: (
+							<>
+								<div>
+									<label class="form-label" for="dashboard-schema-database">
+										Schema of
+									</label>
+									<select
+										id="dashboard-schema-database"
+										class="form-select"
+										value={schemaDatabaseId}
+										onChange={(e) =>
+											setSchemaDatabaseId(
+												Number((e.target as HTMLSelectElement).value),
+											)
+										}
+									>
+										<option value="" disabled>
+											{databases.length === 0 && !databasesLoaded
+												? "Loading databases…"
+												: "Choose a database…"}
+										</option>
+										{databases.map((d) => (
+											<option key={d.id} value={d.id}>
+												{d.title}
+											</option>
+										))}
+									</select>
+									<div class="form-text">
+										A viewing aid only, not saved — browse any configured
+										database's schema while writing code. Follows the first{" "}
+										<code>db`Title`</code> reference in the code automatically.
+									</div>
+								</div>
+								<SchemaPane
+									hasDatabase={schemaDatabaseId !== ""}
+									loading={schemaLoading}
+									error={schemaError}
+									schema={schema}
+								/>
+							</>
+						),
+					}}
+				>
+					<EntityAgentPane
+						focus={{
+							kind: "dashboard",
+							id: editId ? Number(editId) : 0,
+						}}
+						prompt={fixPrompt}
+						onPromptSent={() => setFixPrompt("")}
+						onChanged={() => setRowVersion((v) => v + 1)}
+						onCreated={(id) => window.location.assign(editRoute(id, title))}
+						intro={
+							mode === "create"
+								? "Tell me what this dashboard should show. I write the code, create the dashboard, and this page follows it. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
+								: "Ask me to write or tweak this dashboard's code. I edit it directly — the form and preview follow. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
+						}
+						placeholder="Ask me to write or tweak the dashboard code…"
+					/>
+				</AgentSplitPane>
 			</div>
 		</div>
 	)
