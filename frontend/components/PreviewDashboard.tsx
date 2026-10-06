@@ -1,12 +1,6 @@
 import { useEffect, useState } from "preact/hooks"
-import type { Param, SortSpec, Widget } from "../types"
-import type { RunEpoch } from "./DashboardDetail"
-import {
-	ParamInput,
-	ParamLabel,
-	paramsBody,
-	renderWidget,
-} from "./DashboardDetail"
+import type { Param, Widget } from "../types"
+import { DashboardView, useDashboardRun } from "./DashboardView"
 import { layoutDashboard, previewDashboard } from "./lib/api"
 
 // PreviewDashboard renders the live dashboard view of the CURRENT, unsaved JS
@@ -28,12 +22,6 @@ interface PreviewDashboardProps {
 	active: boolean
 }
 
-function defaultValues(params: Param[]): Record<string, string> {
-	return Object.fromEntries(
-		params.map((p) => [p.name, p.type === "bool" ? "false" : ""]),
-	)
-}
-
 export function PreviewDashboard({
 	code,
 	params,
@@ -47,20 +35,12 @@ export function PreviewDashboard({
 	// tell "the code changed since we last laid out" from "nothing to do" —
 	// null means nothing has been laid out yet (or the code was cleared).
 	const [lastLayoutCode, setLastLayoutCode] = useState<string | null>(null)
-	const [values, setValues] = useState<Record<string, string>>(() =>
-		defaultValues(params),
-	)
-	// The run epoch every TableWidget reacts to — bumped after a fresh layout
-	// (reset: true, since the query may have changed entirely), by Refresh
-	// (reset: false, keep each table's sort/page) and by Apply (reset: true).
-	const [epoch, setEpoch] = useState<RunEpoch>({ n: 0, reset: false })
-	// How many table widgets currently have a preview run in flight.
-	const [runningCount, setRunningCount] = useState(0)
-	const running = runningCount > 0
-
-	function setTableRunning(r: boolean) {
-		setRunningCount((n) => n + (r ? 1 : -1))
-	}
+	// The shared run state: param values, the run epoch every TableWidget
+	// reacts to (bumped after a fresh layout with reset: true, since the query
+	// may have changed entirely, by Refresh with reset: false, and by Apply),
+	// and how many table widgets have a preview run in flight.
+	const run = useDashboardRun(params)
+	const { setValues } = run
 
 	// Keep the param value store in sync with the set of declared params as
 	// the code changes: backfill newly-declared params to their default and
@@ -109,7 +89,7 @@ export function PreviewDashboard({
 				setWidgets(res.widgets)
 				setLayoutError("")
 				onParams(res.params)
-				setEpoch((e) => ({ n: e.n + 1, reset: true }))
+				run.restart()
 			})
 			.catch((err: unknown) => {
 				if (cancelled) return
@@ -128,22 +108,6 @@ export function PreviewDashboard({
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [active, code])
 
-	// Builds the runner a TableWidget calls for its own preview runs: the
-	// widget's index plus the current code/params/values (read fresh each
-	// call via the closure, not baked in at render time).
-	function runTable(index: number) {
-		return (opts: { sort?: SortSpec; limit: number; offset: number }) =>
-			previewDashboard({
-				code,
-				params,
-				widget: index,
-				values: paramsBody(params, values),
-				sort: opts.sort,
-				limit: opts.limit,
-				offset: opts.offset,
-			})
-	}
-
 	if (code.trim() === "") {
 		return (
 			<div class="container py-4">
@@ -155,89 +119,59 @@ export function PreviewDashboard({
 	}
 
 	return (
-		<div class="h-100 vstack">
-			<div class="hstack flex-wrap gap-2 px-3 pt-3">
-				<span class="small text-body-secondary">
-					Preview of the unsaved dashboard
-					{layoutLoading && (
-						<>
-							{" "}
-							<span
-								class="spinner-border spinner-border-sm"
-								role="status"
-								aria-hidden
-							/>{" "}
-							Loading…
-						</>
-					)}
-				</span>
-				<span class="flex-grow-1" />
-				<button
-					type="button"
-					class="btn btn-outline-secondary small"
-					disabled={running}
-					onClick={() => setEpoch((e) => ({ n: e.n + 1, reset: false }))}
-				>
-					<i class="bi bi-arrow-clockwise" />
-					{running ? "Running…" : "Refresh"}
-				</button>
-			</div>
-
-			{params.length > 0 && (
-				<form
-					class="px-3"
-					onSubmit={(e) => {
-						e.preventDefault()
-						setEpoch((prev) => ({ n: prev.n + 1, reset: true }))
-					}}
-					style={{ maxWidth: "360px" }}
-				>
-					<table class="table table-borderless align-middle mb-0">
-						<tbody>
-							{params.map((p) => (
-								<tr key={p.name}>
-									<td class="ps-0 w-auto">
-										<ParamLabel param={p} />
-									</td>
-									<td class="w-100">
-										<ParamInput
-											param={p}
-											values={values}
-											setValues={setValues}
-										/>
-									</td>
-								</tr>
-							))}
-							<tr>
-								<td colspan="2">
-									<button
-										type="submit"
-										class="btn btn-primary small"
-										disabled={running}
-									>
-										<i class="bi bi-play-fill" />
-										{running ? "Running…" : "Apply"}
-									</button>
-								</td>
-							</tr>
-						</tbody>
-					</table>
-				</form>
-			)}
-
-			<div class="flex-fill overflow-auto min-h-0 pt-3">
-				{layoutError ? (
+		<DashboardView
+			run={run}
+			params={params}
+			widgets={widgets}
+			runWidget={(index, opts, body) =>
+				previewDashboard({
+					code,
+					params,
+					widget: index,
+					values: body,
+					sort: opts.sort,
+					limit: opts.limit,
+					offset: opts.offset,
+				})
+			}
+			paneClass=" pt-3"
+			header={
+				<div class="hstack flex-wrap gap-2 px-3 pt-3">
+					<span class="small text-body-secondary">
+						Preview of the unsaved dashboard
+						{layoutLoading && (
+							<>
+								{" "}
+								<span
+									class="spinner-border spinner-border-sm"
+									role="status"
+									aria-hidden
+								/>{" "}
+								Loading…
+							</>
+						)}
+					</span>
+					<span class="flex-grow-1" />
+					<button
+						type="button"
+						class="btn btn-outline-secondary small"
+						disabled={run.running}
+						onClick={run.refresh}
+					>
+						<i class="bi bi-arrow-clockwise" />
+						{run.running ? "Running…" : "Refresh"}
+					</button>
+				</div>
+			}
+			notice={
+				layoutError ? (
 					<div class="alert alert-danger py-2 mx-3 mb-0">{layoutError}</div>
 				) : widgets.length === 0 ? (
 					<p class="text-body-secondary px-3 mb-0">
 						{layoutLoading ? "Loading…" : "No widgets yet."}
 					</p>
-				) : (
-					widgets.map((w, i) =>
-						renderWidget(w, i, epoch, runTable, setTableRunning),
-					)
-				)}
-			</div>
-		</div>
+				) : null
+			}
+		/>
 	)
 }
