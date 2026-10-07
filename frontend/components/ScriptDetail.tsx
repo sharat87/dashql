@@ -46,6 +46,8 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 	const [regenerating, setRegenerating] = useState(false)
 	const [setFormDirty, confirmClose] = useConfirmDiscard()
 	usePageTitle(id === undefined ? "New script" : (script?.title ?? null))
+	// A message a run's "Send to agent" hands to the sidebar's agent.
+	const [agentPrompt, setAgentPrompt] = useState("")
 
 	// Everything the page shows, fetched together so runs, their receipts and
 	// storage never disagree.
@@ -212,9 +214,17 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 					onRunNow={() => void handleRunNow()}
 					onRegenerate={() => void handleRegenerate()}
 					onClose={confirmClose}
+					onSendRun={(run) => setAgentPrompt(runPrompt(run))}
 				/>
 			}
-			sidebar={<ScriptSidebar script={script} onDirty={setFormDirty} />}
+			sidebar={
+				<ScriptSidebar
+					script={script}
+					onDirty={setFormDirty}
+					prompt={agentPrompt}
+					onPromptSent={() => setAgentPrompt("")}
+				/>
+			}
 		/>
 	)
 }
@@ -233,6 +243,7 @@ function ScriptPage({
 	onRunNow,
 	onRegenerate,
 	onClose,
+	onSendRun,
 }: {
 	script: Script
 	runs: ScriptRun[]
@@ -246,6 +257,7 @@ function ScriptPage({
 	onRunNow: () => void
 	onRegenerate: () => void
 	onClose: (e: Event) => void
+	onSendRun: (run: ScriptRun) => void
 }) {
 	return (
 		<div class="container py-4 vstack gap-4" style={{ maxWidth: "56rem" }}>
@@ -311,7 +323,13 @@ function ScriptPage({
 				) : (
 					<div class="vstack gap-1">
 						{runs.map((r, i) => (
-							<RunRow key={r.id} run={r} open={i === 0} />
+							<RunRow
+								key={r.id}
+								run={r}
+								open={i === 0}
+								editHref={`/scripts/${script.id}/edit`}
+								onSend={() => onSendRun(r)}
+							/>
 						))}
 					</div>
 				)}
@@ -719,7 +737,19 @@ function StorageSetForm({
 // A run's one-line summary; expands to the log. The latest run starts open.
 // `open` is only the initial state — the user's toggling is theirs to keep,
 // even as polling swaps in fresh run objects (the row is keyed by id).
-function RunRow({ run, open }: { run: ScriptRun; open: boolean }) {
+// A finished run's body ends with "Send to agent", which opens the sidebar
+// (a link to `editHref`) and hands the agent this run to look into.
+function RunRow({
+	run,
+	open,
+	editHref,
+	onSend,
+}: {
+	run: ScriptRun
+	open: boolean
+	editHref: string
+	onSend: () => void
+}) {
 	const initialOpen = useRef(open)
 	const hasBody = run.log !== "" || run.error !== "" || run.result !== undefined
 	return (
@@ -759,17 +789,57 @@ function RunRow({ run, open }: { run: ScriptRun; open: boolean }) {
 					</span>
 				)}
 			</summary>
-			{hasBody && (
+			{(hasBody || run.status !== "running") && (
 				<div class="border-top px-2 py-1">
 					{run.result !== undefined && (
 						<pre class="run-log mb-0">{formatResult(run.result)}</pre>
 					)}
 					{run.log && <pre class="run-log mb-0">{run.log}</pre>}
 					{run.error && <pre class="run-log text-danger mb-0">{run.error}</pre>}
+					{run.status !== "running" && (
+						<div class="d-flex justify-content-end py-1">
+							<a
+								role="button"
+								class="btn-outline-secondary small"
+								href={editHref}
+								onClick={(e) => {
+									// A modified click opens a new tab (App.tsx leaves it to
+									// the browser), which this page can't hand a prompt to.
+									if (!isModifiedClick(e)) onSend()
+								}}
+							>
+								<i class="bi bi-chat-dots" />
+								Send to agent
+							</a>
+						</div>
+					)}
 				</div>
 			)}
 		</details>
 	)
+}
+
+function isModifiedClick(e: MouseEvent): boolean {
+	return e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey
+}
+
+// runPrompt is the message "Send to agent" sends: which run, in words the
+// user would recognise in the chat, and what to do about it. The agent reads
+// the run itself (get_script_run) — the log isn't pasted into the thread.
+function runPrompt(run: ScriptRun): string {
+	const when = formatDateTime(run.startedAt)
+	const how = run.email
+		? `on an email from ${run.email.from}, "${run.email.subject}"`
+		: run.trigger === "email"
+			? "on an email"
+			: run.trigger === "manual"
+				? "run by hand"
+				: "on its schedule"
+	const ended =
+		run.status === "error"
+			? "It failed."
+			: "It finished, but its output shows something isn't right."
+	return `Look at run ${run.id} of this script, from ${when} ${how}. ${ended} Read the run, work out what went wrong, and fix the script so a run like it does the right thing.`
 }
 
 // formatResult renders main(event)'s return value the way a console would:
