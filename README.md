@@ -190,7 +190,8 @@ back" is a question it can answer.
 A turn runs detached from the request, so closing the tab doesn't lose it; the
 transcript is checkpointed after every round, and a restart mid-turn is closed
 out cleanly at boot. You can leave a page while the agent works: the sidebar's
-Agent link spins while any turn runs, a turn that ends while you're elsewhere
+Agent link spins while any turn runs, as does each dashboard, script or API
+the agent is working on, a turn that ends while you're elsewhere
 leaves a notice in the corner linking back to it, and coming back shows the
 turn so far, or its answer.
 

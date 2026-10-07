@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact"
 import { useEffect, useState } from "preact/hooks"
-import type { User } from "../types"
+import type { AgentThread, ThreadFocus, User } from "../types"
 import {
 	CHANGED_EVENT,
 	listApis,
@@ -14,8 +14,8 @@ interface SidebarProps {
 	path: string
 	user: User
 	onLoggedOut: () => void
-	// How many of the agent's threads have a turn running (useAgentWatch).
-	agentRunning: number
+	// The agent's threads with a turn running (useAgentWatch).
+	agentRunning: AgentThread[]
 }
 
 // The persistent navigation column (Linear-style sidebar). Rendered both as a
@@ -27,7 +27,9 @@ interface SidebarProps {
 //                   with a spinner while any turn is running
 //   - Databases   → Databases page (CRUD)
 //   - Dashboards  → each dashboard listed inline (SidebarSection), clickable
-//                   to view, plus a "New dashboard" action.
+//                   to view, plus a "New dashboard" action. An item the
+//                   agent is working on (a running turn's focus) spins,
+//                   here and under Scripts and APIs.
 //   - Scripts     → each script listed inline (SidebarSection, with a marker
 //                   when its last run failed), plus a "New script" action.
 //   - APIs        → each API listed inline (SidebarSection, with a marker
@@ -51,6 +53,9 @@ export function Sidebar({
 	const scripts = useList(listScripts)
 	const apis = useList(listApis)
 	const [loggingOut, setLoggingOut] = useState(false)
+	// Whether a running turn's thread was opened from this entity's page.
+	const working = (kind: ThreadFocus["kind"], id: number) =>
+		agentRunning.some((t) => t.focusKind === kind && t.focusId === id)
 
 	async function handleLogout() {
 		setLoggingOut(true)
@@ -85,11 +90,11 @@ export function Sidebar({
 					active={path === "/agent" || path.startsWith("/agent/")}
 				>
 					Agent
-					{agentRunning > 0 && (
+					{agentRunning.length > 0 && (
 						<span
 							class="spinner-border spinner-border-sm text-primary ms-2"
 							role="status"
-							title={`${agentRunning} running`}
+							title={`${agentRunning.length} running`}
 						/>
 					)}
 				</SidebarLink>
@@ -120,6 +125,7 @@ export function Sidebar({
 						icon: "bi-table",
 						label: q.title,
 						active: path === `/d/${q.id}` || path.startsWith(`/d/${q.id}/`),
+						working: working("dashboard", q.id),
 					}))}
 				/>
 
@@ -140,6 +146,7 @@ export function Sidebar({
 							path === `/scripts/${sc.id}` ||
 							path.startsWith(`/scripts/${sc.id}/`),
 						muted: !sc.enabled,
+						working: working("script", sc.id),
 						trailing: sc.lastRun?.status === "error" && (
 							<i
 								class="bi bi-x-circle-fill text-danger ms-auto ps-2"
@@ -164,6 +171,7 @@ export function Sidebar({
 						label: a.title,
 						active:
 							path === `/apis/${a.id}` || path.startsWith(`/apis/${a.id}/`),
+						working: working("api", a.id),
 						trailing: !a.hasApiKey && (
 							<i
 								class="bi bi-exclamation-triangle-fill text-warning ms-auto ps-2"
@@ -280,6 +288,9 @@ interface SidebarItem {
 	active: boolean
 	// Dims the row (e.g. a disabled script).
 	muted?: boolean
+	// The agent is at work on it: a spinner takes the trailing marker's
+	// place until the turn ends.
+	working?: boolean
 	// Rendered after the label, pushed to the row's end (e.g. a failed-run or
 	// missing-key marker). Falsy values (from an inline `cond && <i .../>`)
 	// render nothing.
@@ -341,7 +352,15 @@ function SidebarSection({
 					>
 						<i class={`bi ${item.icon} me-2`} />
 						<span class="text-truncate">{item.label}</span>
-						{item.trailing}
+						{item.working ? (
+							<span
+								class="spinner-border spinner-border-sm text-primary ms-auto flex-shrink-0"
+								role="status"
+								title="The agent is working on this"
+							/>
+						) : (
+							item.trailing
+						)}
 					</a>
 				))
 			)}

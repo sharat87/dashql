@@ -1,6 +1,6 @@
 import type { RefObject } from "preact"
 import { useCallback, useEffect, useRef, useState } from "preact/hooks"
-import type { User } from "../types"
+import type { AgentThread, User } from "../types"
 import { AccountPage } from "./AccountPage"
 import { AgentNotices } from "./AgentNotices"
 import { AgentPage } from "./AgentPage"
@@ -315,7 +315,7 @@ function Shell({
 	onResizeStart: () => void
 }) {
 	const agent = useAgentWatch()
-	const agentRunning = agent.running.length
+	const agentRunning = agent.running
 	return (
 		<div class="h-100 vstack bg-body">
 			<div class="flex-fill d-flex overflow-hidden" style={{ minHeight: 0 }}>
@@ -385,7 +385,7 @@ function MobileDrawer({
 	path: string
 	user: User
 	onLoggedOut: () => void
-	agentRunning: number
+	agentRunning: AgentThread[]
 }) {
 	if (!open) return null
 	return (

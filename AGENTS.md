@@ -209,7 +209,8 @@ work.
     event, which the sidebar refetches on. The app shell watches every
     thread (`useAgentWatch`, `lib/agentWatch.ts`): it reads the list on load,
     when a turn starts or ends here, and every 3s while any runs. The
-    sidebar's Agent link spins while one does, and a turn that ends on a
+    sidebar's Agent link spins while one does, as does each dashboard,
+    script or API a running thread is focused on, and a turn that ends on a
     thread no mounted pane has open (`markViewing`, held by `useThread`)
     leaves a notice (`AgentNotices.tsx`) linking to the focused entity's
     edit page, or `/agent/{id}`.
