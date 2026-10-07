@@ -1,5 +1,12 @@
 import { useEffect, useState } from "preact/hooks"
 import type { Api, ApiCall, Param } from "../types"
+import { ApiSidebar } from "./ApiSidebar"
+import {
+	EditToggle,
+	NewEntityNotice,
+	SidebarPage,
+	useConfirmDiscard,
+} from "./EditSidebar"
 import {
 	CHANGED_EVENT,
 	deleteApi,
@@ -8,13 +15,7 @@ import {
 	regenerateApiKey,
 } from "./lib/api"
 import { formatDateTime } from "./lib/time"
-import { ApiSidebar } from "./ApiSidebar"
-import {
-	EditToggle,
-	NewEntityNotice,
-	SidebarPage,
-	useConfirmDiscard,
-} from "./EditSidebar"
+import { usePageTitle } from "./lib/title"
 
 interface ApiDetailProps {
 	// Absent on /apis/new, where there is nothing to show yet.
@@ -33,6 +34,7 @@ export function ApiDetail({ id, editing }: ApiDetailProps) {
 	const [loading, setLoading] = useState(id !== undefined)
 	const [error, setError] = useState("")
 	const [setFormDirty, confirmClose] = useConfirmDiscard()
+	usePageTitle(id === undefined ? "New API" : (api?.title ?? null))
 
 	// Both fetched together so the page never shows one without the other.
 	const load = () =>

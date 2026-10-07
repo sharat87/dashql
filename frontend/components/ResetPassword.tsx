@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks"
 import type { User } from "../types"
 import { AuthShell } from "./AuthShell"
 import { resetPassword } from "./lib/api"
+import { usePageTitle } from "./lib/title"
 
 interface ResetPasswordProps {
 	onAuthenticated: (user: User) => void
@@ -11,6 +12,7 @@ interface ResetPasswordProps {
 // also signs the user in (the server sets the session cookie), so on success
 // this hands the user up to App exactly like Login does.
 export function ResetPassword({ onAuthenticated }: ResetPasswordProps) {
+	usePageTitle("Reset password")
 	// The token is read once, on mount: the page is only ever reached by a
 	// link, and route matching in App ignores the query string. It is then
 	// dropped from the address bar and history — it is a live secret until

@@ -3,6 +3,7 @@ import type { Dashboard } from "../types"
 import { listDashboards } from "./lib/api"
 import { titleSlug } from "./lib/slug"
 import { formatDateTime, relativeTime } from "./lib/time"
+import { usePageTitle } from "./lib/title"
 
 // The Dashboards page: every saved dashboard in one table, same shape as the
 // Scripts and APIs pages. Rows link to the dashboard itself; creation and
@@ -12,6 +13,7 @@ import { formatDateTime, relativeTime } from "./lib/time"
 // endpoint already resolves those to titles, so no separate databases fetch
 // is needed here.
 export function DashboardsPage() {
+	usePageTitle("Dashboards")
 	const [dashboards, setDashboards] = useState<Dashboard[]>([])
 	const [loaded, setLoaded] = useState(false)
 	const [error, setError] = useState("")

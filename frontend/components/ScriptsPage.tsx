@@ -2,12 +2,14 @@ import { useEffect, useState } from "preact/hooks"
 import type { Script } from "../types"
 import { listScripts } from "./lib/api"
 import { formatDateTime, formatDuration, relativeTime } from "./lib/time"
+import { usePageTitle } from "./lib/title"
 import { RunStatus } from "./ScriptDetail"
 
 // The Scripts page: every scheduled script with its schedule, next fire time
 // and last outcome in one dense table. Rows link to the script's detail page
 // (runs + logs); creation and editing happen on the form pages.
 export function ScriptsPage() {
+	usePageTitle("Scripts")
 	const [scripts, setScripts] = useState<Script[]>([])
 	const [loaded, setLoaded] = useState(false)
 	const [error, setError] = useState("")

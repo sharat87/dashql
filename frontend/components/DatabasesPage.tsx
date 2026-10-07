@@ -1,12 +1,14 @@
 import { useEffect, useState } from "preact/hooks"
 import type { Database } from "../types"
 import { listDatabases } from "./lib/api"
+import { usePageTitle } from "./lib/title"
 
 // The Databases page: a table of configured Postgres connections.
 // Each row links to an edit form; rows also show how many dashboards and APIs
 // reference the database. Deletion happens from the edit page, not here, so a
 // row can only be removed after its references are resolved.
 export function DatabasesPage() {
+	usePageTitle("Databases")
 	const [databases, setDatabases] = useState<Database[]>([])
 	const [loaded, setLoaded] = useState(false)
 	const [error, setError] = useState("")

@@ -10,6 +10,7 @@ import {
 	listThreads,
 } from "./lib/api"
 import { relativeTime } from "./lib/time"
+import { usePageTitle } from "./lib/title"
 import { useThread } from "./lib/useThread"
 
 // The icon marking a thread opened from an entity's page.
@@ -91,6 +92,15 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 			]),
 	})
 	const threadId = chat.thread?.id ?? 0
+	// Only the thread the URL names: the previous one stays loaded until the
+	// next arrives, and a failed load never replaces it.
+	usePageTitle(
+		chat.thread && chat.thread.id === routeId
+			? `${chat.thread.title || "Untitled"} · Agent`
+			: routeId === undefined
+				? "Agent"
+				: null,
+	)
 
 	// Resolve the open thread's focus (if any) to the entity's current title,
 	// for the composer banner.

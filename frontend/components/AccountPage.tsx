@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { User } from "../types"
 import { changePassword } from "./lib/api"
+import { usePageTitle } from "./lib/title"
 
 interface AccountPageProps {
 	user: User
@@ -10,6 +11,7 @@ interface AccountPageProps {
 // A document-style page (section header, content beneath; no card), titled by
 // the user's email so it reads as "this is you".
 export function AccountPage({ user }: AccountPageProps) {
+	usePageTitle("Account")
 	const [current, setCurrent] = useState("")
 	const [next, setNext] = useState("")
 	const [confirm, setConfirm] = useState("")

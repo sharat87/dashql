@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import { AuthShell } from "./AuthShell"
 import { forgotPassword } from "./lib/api"
+import { usePageTitle } from "./lib/title"
 
 // The /forgot page: one email field that asks the server for a reset link.
 // The confirmation is deliberately the same whether or not the address has an
 // account (the server answers ok either way), so nothing here leaks which
 // emails are registered.
 export function ForgotPassword() {
+	usePageTitle("Forgot password")
 	const emailRef = useRef<HTMLInputElement>(null)
 	useEffect(() => {
 		emailRef.current?.focus()

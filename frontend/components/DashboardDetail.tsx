@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { Dashboard } from "../types"
 import { DashboardSidebar } from "./DashboardSidebar"
+import { DashboardView, useDashboardRun } from "./DashboardView"
 import {
 	EditToggle,
 	NewEntityNotice,
@@ -14,7 +15,7 @@ import {
 	runDashboard,
 } from "./lib/api"
 import { titleSlug } from "./lib/slug"
-import { DashboardView, useDashboardRun } from "./DashboardView"
+import { usePageTitle } from "./lib/title"
 
 // A dashboard's routes: /d/{id}/{title-slug} is the view, and /edit on the end
 // is the same view with the sidebar (agent, schema, form) open beside it. The
@@ -46,6 +47,7 @@ export function DashboardDetail({ id, editing }: DashboardDetailProps) {
 	const [error, setError] = useState("")
 	const [version, setVersion] = useState(0)
 	const [setFormDirty, confirmClose] = useConfirmDiscard()
+	usePageTitle(id === undefined ? "New dashboard" : (dashboard?.title ?? null))
 
 	useEffect(() => {
 		const bump = () => setVersion((v) => v + 1)

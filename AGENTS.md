@@ -486,6 +486,10 @@ work.
 - No Bootstrap cards (`.card`, `card-body`). Use document-style section
   headers with content beneath.
 - The primary interaction surface must never scroll where the controls are.
+- Every page names itself in the browser tab with `usePageTitle`
+  (`frontend/components/lib/title.ts`) → "{title} · DashQL": a static name
+  for list and auth pages, the entity's saved title on its own page (null
+  while it loads). A new page calls it before any early return.
 
 ## General
 
