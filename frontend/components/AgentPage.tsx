@@ -92,8 +92,10 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 			]),
 	})
 	const threadId = chat.thread?.id ?? 0
+	// Only the thread the URL names: the previous one stays loaded until the
+	// next arrives, and a failed load never replaces it.
 	usePageTitle(
-		chat.thread
+		chat.thread && chat.thread.id === routeId
 			? `${chat.thread.title || "Untitled"} · Agent`
 			: routeId === undefined
 				? "Agent"
