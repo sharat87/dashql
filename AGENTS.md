@@ -411,6 +411,16 @@ work.
   on a resume request. `runAgentTurn` runs one turn and reports progress
   (an LLM call in flight, a tool about to run — labelled by the target's
   `describeCall`) to a callback, which the chat endpoint streams.
+- Each LLM round is one call to DeepInfra (`callDeepInfra`, `agent.go`),
+  always streamed (`stream: true`) — not for the UI, which still sees the
+  round as one step, but so a long answer is told apart from a stalled
+  connection. An attempt fails after 90s with no bytes at all
+  (`agentChatIdleTimeout`, headers included) or 5 minutes in total
+  (`agentChatTimeout`); a stream that ends before `[DONE]` or a finish
+  reason is a failure, never a truncated message. A failed attempt is
+  retried twice, after 3s and then 10s (`agentChatRetryDelays`), except a
+  4xx other than 429, which no retry can fix. Only then does the turn end
+  with the error.
 
 ## Environment
 
