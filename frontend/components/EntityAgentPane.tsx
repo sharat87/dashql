@@ -71,12 +71,15 @@ export function EntityAgentPane({
 		}
 	}, [focus.kind, focus.id])
 
-	// A prompt handed in by the page goes out as soon as the pane can take it.
+	// A prompt handed in by the page goes out as soon as the pane can take it
+	// — not while the thread waits on approvals, which the server would
+	// refuse; it stays queued until they are answered.
 	useEffect(() => {
 		if (!prompt || !loaded || chat.loading || chat.sending) return
+		if (chat.pendingApproval && chat.pendingApproval.length > 0) return
 		chat.send(prompt)
 		onPromptSent?.()
-	}, [prompt, loaded, chat.loading, chat.sending])
+	}, [prompt, loaded, chat.loading, chat.sending, chat.pendingApproval])
 
 	if (!loaded) {
 		return (

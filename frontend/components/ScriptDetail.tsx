@@ -789,7 +789,7 @@ function RunRow({
 					</span>
 				)}
 			</summary>
-			{hasBody && (
+			{(hasBody || run.status !== "running") && (
 				<div class="border-top px-2 py-1">
 					{run.result !== undefined && (
 						<pre class="run-log mb-0">{formatResult(run.result)}</pre>
@@ -802,7 +802,11 @@ function RunRow({
 								role="button"
 								class="btn-outline-secondary small"
 								href={editHref}
-								onClick={onSend}
+								onClick={(e) => {
+									// A modified click opens a new tab (App.tsx leaves it to
+									// the browser), which this page can't hand a prompt to.
+									if (!isModifiedClick(e)) onSend()
+								}}
 							>
 								<i class="bi bi-chat-dots" />
 								Send to agent
@@ -815,6 +819,10 @@ function RunRow({
 	)
 }
 
+function isModifiedClick(e: MouseEvent): boolean {
+	return e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey
+}
+
 // runPrompt is the message "Send to agent" sends: which run, in words the
 // user would recognise in the chat, and what to do about it. The agent reads
 // the run itself (get_script_run) — the log isn't pasted into the thread.
@@ -822,9 +830,11 @@ function runPrompt(run: ScriptRun): string {
 	const when = formatDateTime(run.startedAt)
 	const how = run.email
 		? `on an email from ${run.email.from}, "${run.email.subject}"`
-		: run.trigger === "manual"
-			? "run by hand"
-			: "on its schedule"
+		: run.trigger === "email"
+			? "on an email"
+			: run.trigger === "manual"
+				? "run by hand"
+				: "on its schedule"
 	const ended =
 		run.status === "error"
 			? "It failed."
