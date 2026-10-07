@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,10 +22,12 @@ func fakeUpstream(t *testing.T, handler http.HandlerFunc) *atomic.Int32 {
 		handler(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	url, delays, idle := deepInfraURL, agentChatRetryDelays, agentChatIdleTimeout
+	url, delays, idle, max := deepInfraURL, agentChatRetryDelays, agentChatIdleTimeout, agentChatMaxStream
 	deepInfraURL = srv.URL
 	agentChatRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
-	t.Cleanup(func() { deepInfraURL, agentChatRetryDelays, agentChatIdleTimeout = url, delays, idle })
+	t.Cleanup(func() {
+		deepInfraURL, agentChatRetryDelays, agentChatIdleTimeout, agentChatMaxStream = url, delays, idle, max
+	})
 	return &calls
 }
 
@@ -84,6 +87,8 @@ func TestReadChatStreamFailures(t *testing.T) {
 		"truncated":   "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
 		"error event": "data: {\"error\":{\"message\":\"overloaded\"}}\n\n",
 		"bad json":    "data: {nope\n\n",
+		"no choices":  "data: {\"choices\":[],\"usage\":{}}\n\ndata: [DONE]\n\n",
+		"only done":   "data: [DONE]\n\n",
 		"nameless call": "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{}\"}}]}}]}\n\n" +
 			"data: [DONE]\n\n",
 	}
@@ -155,5 +160,22 @@ func TestCallDeepInfraIdleTimeout(t *testing.T) {
 	_, err := (&Server{}).callDeepInfra(context.Background(), "key", "prompt", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "sent nothing for") {
 		t.Fatalf("got %v, want the idle timeout named", err)
+	}
+}
+
+func TestCallDeepInfraCapsStreamSize(t *testing.T) {
+	calls := fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		for i := 0; i < 100; i++ {
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"xxxxxxxxxx\"}}]}\n\n")
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	})
+	agentChatMaxStream = 1000
+	_, err := (&Server{}).callDeepInfra(context.Background(), "key", "prompt", nil, nil)
+	if !errors.Is(err, errUpstreamTooLarge) {
+		t.Fatalf("got %v, want errUpstreamTooLarge", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("got %d calls, want 1 (an oversized stream is not retried)", calls.Load())
 	}
 }

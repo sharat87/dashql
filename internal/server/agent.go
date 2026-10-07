@@ -40,6 +40,11 @@ var (
 	// attempt (a timeout, a dropped stream, a 429 or 5xx); its length is the
 	// number of retries.
 	agentChatRetryDelays = []time.Duration{3 * time.Second, 10 * time.Second}
+	// agentChatMaxStream caps the bytes one attempt reads from the event
+	// stream. Each token travels in its own JSON event, so this is far more
+	// than any real answer needs; it only stops a runaway upstream from
+	// growing memory for the whole of agentChatTimeout.
+	agentChatMaxStream int64 = 16 << 20
 )
 
 const (
@@ -365,7 +370,13 @@ func postDeepInfra(ctx context.Context, apiKey string, payload []byte) (ChatMess
 		return ChatMessage{}, err
 	}
 
-	msg, err := readChatStream(&idleResetReader{r: resp.Body, idle: idle})
+	body := &cappedReader{r: &idleResetReader{r: resp.Body, idle: idle}, left: agentChatMaxStream}
+	msg, err := readChatStream(body)
+	// The scanner hands over the cut-off last line before it reports the
+	// read error, so the cap shows up as a parse failure; ask the reader.
+	if err != nil && body.exceeded {
+		return ChatMessage{}, permanentUpstreamError{errUpstreamTooLarge}
+	}
 	if err != nil {
 		return ChatMessage{}, upstreamFailure(ctx, err)
 	}
@@ -395,15 +406,41 @@ func (r *idleResetReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// errUpstreamTooLarge is a stream past agentChatMaxStream. Not retried: the
+// same request would most likely run away the same way.
+var errUpstreamTooLarge = errors.New("upstream stream exceeded its size cap (agentChatMaxStream)")
+
+// cappedReader fails with errUpstreamTooLarge once more than left bytes
+// have been read, instead of silently stopping like io.LimitReader.
+type cappedReader struct {
+	r        io.Reader
+	left     int64
+	exceeded bool
+}
+
+func (c *cappedReader) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		c.exceeded = true
+		return 0, errUpstreamTooLarge
+	}
+	if int64(len(p)) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.r.Read(p)
+	c.left -= int64(n)
+	return n, err
+}
+
 // readChatStream assembles the assistant message from a chat-completions
 // event stream: `data: {chunk}` lines, ended by `data: [DONE]`. Text deltas
 // concatenate; tool calls build up by index (id and name arrive once, the
 // arguments in pieces). A stream that stops before [DONE] or a finish
-// reason is an error, never a silently truncated message.
+// reason is an error, never a silently truncated message, and so is one
+// that carried no choice at all.
 func readChatStream(r io.Reader) (ChatMessage, error) {
 	var content strings.Builder
 	calls := []ChatToolCall{}
-	finished := false
+	finished, sawChoice := false, false
 
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 4<<20)
@@ -427,6 +464,7 @@ func readChatStream(r io.Reader) (ChatMessage, error) {
 		if len(chunk.Choices) == 0 {
 			continue // e.g. a trailing usage-only chunk
 		}
+		sawChoice = true
 		choice := chunk.Choices[0]
 		if choice.Delta.Content != nil {
 			content.WriteString(*choice.Delta.Content)
@@ -456,6 +494,9 @@ func readChatStream(r io.Reader) (ChatMessage, error) {
 	}
 	if !finished {
 		return ChatMessage{}, errors.New("upstream stream ended before the answer finished")
+	}
+	if !sawChoice {
+		return ChatMessage{}, errors.New("upstream stream carried no answer")
 	}
 	for _, call := range calls {
 		if call.ID == "" || call.Function.Name == "" {
