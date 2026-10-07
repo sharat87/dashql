@@ -1,12 +1,14 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -20,13 +22,27 @@ import (
 // consent types, and transcript storage. The agent itself is in
 // global_agent.go; the loop that drives it in agent_loop.go.
 
-const (
+// The upstream call's bounds. Vars, not consts, only so tests can point
+// them at a fake server and shrink them.
+var (
 	deepInfraURL = "https://api.deepinfra.com/v1/openai/chat/completions"
 
-	// agentChatTimeout bounds a single upstream LLM call. Chat can take a
-	// while, but it must not hang the request forever.
-	agentChatTimeout = 120 * time.Second
+	// agentChatTimeout bounds one attempt at an upstream LLM call, start to
+	// finish. A long answer streams for a while, but it must not hang the
+	// turn forever.
+	agentChatTimeout = 5 * time.Minute
+	// agentChatIdleTimeout is how long an attempt may receive nothing at
+	// all — response headers included — before it is abandoned. The answer
+	// streams, so silence this long means a stalled connection, not a slow
+	// model.
+	agentChatIdleTimeout = 90 * time.Second
+	// agentChatRetryDelays are the waits before each retry of a failed
+	// attempt (a timeout, a dropped stream, a 429 or 5xx); its length is the
+	// number of retries.
+	agentChatRetryDelays = []time.Duration{3 * time.Second, 10 * time.Second}
+)
 
+const (
 	// executeSQLMaxRows caps how many rows an approved query reads back into
 	// the transcript; the agent needs shape signal, not the whole table.
 	executeSQLMaxRows = 20
@@ -224,30 +240,55 @@ func countReplacements(old, src string) (count int, idx int) {
 // --- upstream -----------------------------------------------------------------
 
 // deepInfraRequest is the OpenAI-compatible chat-completions body we send. We
-// deliberately set no temperature or other extras.
+// deliberately set no temperature or other extras. The response is always
+// streamed: a non-streamed call sends nothing until the whole answer is
+// generated, so a long answer can't be told apart from a hung connection.
 type deepInfraRequest struct {
 	Model      string        `json:"model"`
 	Messages   []ChatMessage `json:"messages"`
 	Tools      []chatTool    `json:"tools"`
 	ToolChoice string        `json:"tool_choice"`
+	Stream     bool          `json:"stream"`
 }
 
-// deepInfraResponse is the slice of the upstream response we need; anything the
-// model returns verbatim (role, content, tool_calls) is echoed as the
-// assistant message.
-type deepInfraResponse struct {
+// deepInfraChunk is the slice of one streamed event we need: the deltas of
+// the first choice (text, and tool calls keyed by index), whether it
+// finished, or an error the upstream reports mid-stream.
+type deepInfraChunk struct {
 	Choices []struct {
-		Message ChatMessage `json:"message"`
+		Delta struct {
+			Content   *string `json:"content"`
+			ToolCalls []struct {
+				Index    int    `json:"index"`
+				ID       string `json:"id"`
+				Type     string `json:"type"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"delta"`
+		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
 }
 
+// permanentUpstreamError marks an upstream failure that retrying can't fix
+// (a 4xx other than 429: a bad key, a bad request, an unknown model).
+type permanentUpstreamError struct{ err error }
+
+func (e permanentUpstreamError) Error() string { return e.err.Error() }
+func (e permanentUpstreamError) Unwrap() error { return e.err }
+
 // callDeepInfra runs one upstream LLM call: it prepends the static system
 // message, sends the given transcript (already carrying the ephemeral
 // context snapshot on its last message) with the tool definitions, and returns
-// the assistant message verbatim. The caller owns orchestration across calls.
+// the assistant message assembled from the stream. A failed attempt that
+// isn't permanent is retried after each of agentChatRetryDelays — an LLM call
+// has no side effects, so a retry is always safe. The caller owns
+// orchestration across calls.
 func (s *Server) callDeepInfra(ctx context.Context, apiKey, prompt string, tools []chatTool, messages []ChatMessage) (ChatMessage, error) {
 	system := ChatMessage{Role: "system", Content: &prompt}
 	msgs := make([]ChatMessage, 0, len(messages)+1)
@@ -261,11 +302,45 @@ func (s *Server) callDeepInfra(ctx context.Context, apiKey, prompt string, tools
 		Messages:   msgs,
 		Tools:      tools,
 		ToolChoice: "auto",
+		Stream:     true,
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return ChatMessage{}, err
 	}
+
+	for attempt := 0; ; attempt++ {
+		msg, err := postDeepInfra(ctx, apiKey, payload)
+		if err == nil {
+			return msg, nil
+		}
+		var permanent permanentUpstreamError
+		if ctx.Err() != nil || errors.As(err, &permanent) || attempt == len(agentChatRetryDelays) {
+			return ChatMessage{}, err
+		}
+		delay := agentChatRetryDelays[attempt]
+		log.Printf("agent: upstream attempt %d failed, retrying in %s: %v", attempt+1, delay, err)
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return ChatMessage{}, err
+		}
+	}
+}
+
+// postDeepInfra is one attempt: the request, and the stream read to its end.
+// It fails when nothing arrives for agentChatIdleTimeout (headers included)
+// or the whole attempt outlasts agentChatTimeout.
+func postDeepInfra(ctx context.Context, apiKey string, payload []byte) (ChatMessage, error) {
+	ctx, cancelTotal := context.WithTimeoutCause(ctx, agentChatTimeout,
+		fmt.Errorf("upstream call took longer than %s", agentChatTimeout))
+	defer cancelTotal()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	idle := time.AfterFunc(agentChatIdleTimeout, func() {
+		cancel(fmt.Errorf("upstream sent nothing for %s", agentChatIdleTimeout))
+	})
+	defer idle.Stop()
 
 	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, deepInfraURL, bytes.NewReader(payload))
 	if err != nil {
@@ -274,33 +349,128 @@ func (s *Server) callDeepInfra(ctx context.Context, apiKey, prompt string, tools
 	upReq.Header.Set("Content-Type", "application/json")
 	upReq.Header.Set("Authorization", "Bearer "+apiKey)
 
-	client := &http.Client{Timeout: agentChatTimeout}
-	resp, err := client.Do(upReq)
+	resp, err := http.DefaultClient.Do(upReq)
 	if err != nil {
-		return ChatMessage{}, fmt.Errorf("upstream request failed: %w", err)
+		return ChatMessage{}, upstreamFailure(ctx, err)
 	}
 	defer resp.Body.Close()
+	idle.Reset(agentChatIdleTimeout)
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return ChatMessage{}, fmt.Errorf("reading upstream response: %w", err)
-	}
 	if resp.StatusCode != http.StatusOK {
-		snippet := string(respBody)
-		if len(snippet) > 300 {
-			snippet = snippet[:300]
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+		err := fmt.Errorf("upstream returned %d: %s", resp.StatusCode, snippet)
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
+			return ChatMessage{}, permanentUpstreamError{err}
 		}
-		return ChatMessage{}, fmt.Errorf("upstream returned %d: %s", resp.StatusCode, snippet)
+		return ChatMessage{}, err
 	}
 
-	var dr deepInfraResponse
-	if err := json.Unmarshal(respBody, &dr); err != nil {
-		return ChatMessage{}, fmt.Errorf("parsing upstream response: %w", err)
+	msg, err := readChatStream(&idleResetReader{r: resp.Body, idle: idle})
+	if err != nil {
+		return ChatMessage{}, upstreamFailure(ctx, err)
 	}
-	if len(dr.Choices) == 0 {
-		return ChatMessage{}, errors.New("upstream returned no choices")
+	return msg, nil
+}
+
+// upstreamFailure names why an attempt's context ended, when it did — the
+// idle watchdog or the total cap — rather than a bare "context canceled".
+func upstreamFailure(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); cause != nil {
+		return fmt.Errorf("upstream request failed: %w", cause)
 	}
-	return dr.Choices[0].Message, nil
+	return fmt.Errorf("upstream request failed: %w", err)
+}
+
+// idleResetReader pushes the idle watchdog back every time bytes arrive.
+type idleResetReader struct {
+	r    io.Reader
+	idle *time.Timer
+}
+
+func (r *idleResetReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if n > 0 {
+		r.idle.Reset(agentChatIdleTimeout)
+	}
+	return n, err
+}
+
+// readChatStream assembles the assistant message from a chat-completions
+// event stream: `data: {chunk}` lines, ended by `data: [DONE]`. Text deltas
+// concatenate; tool calls build up by index (id and name arrive once, the
+// arguments in pieces). A stream that stops before [DONE] or a finish
+// reason is an error, never a silently truncated message.
+func readChatStream(r io.Reader) (ChatMessage, error) {
+	var content strings.Builder
+	calls := []ChatToolCall{}
+	finished := false
+
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 4<<20)
+	for sc.Scan() {
+		data, ok := strings.CutPrefix(sc.Text(), "data:")
+		if !ok {
+			continue // blank separators, ": keep-alive" comments, event names
+		}
+		data = strings.TrimSpace(data)
+		if data == "[DONE]" {
+			finished = true
+			break
+		}
+		var chunk deepInfraChunk
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			return ChatMessage{}, fmt.Errorf("parsing upstream stream: %w", err)
+		}
+		if chunk.Error != nil {
+			return ChatMessage{}, fmt.Errorf("upstream error: %s", chunk.Error.Message)
+		}
+		if len(chunk.Choices) == 0 {
+			continue // e.g. a trailing usage-only chunk
+		}
+		choice := chunk.Choices[0]
+		if choice.Delta.Content != nil {
+			content.WriteString(*choice.Delta.Content)
+		}
+		for _, tc := range choice.Delta.ToolCalls {
+			if tc.Index < 0 || tc.Index > 255 {
+				return ChatMessage{}, fmt.Errorf("upstream tool call index %d out of range", tc.Index)
+			}
+			for len(calls) <= tc.Index {
+				calls = append(calls, ChatToolCall{Type: "function"})
+			}
+			call := &calls[tc.Index]
+			if call.ID == "" {
+				call.ID = tc.ID
+			}
+			if call.Function.Name == "" {
+				call.Function.Name = tc.Function.Name
+			}
+			call.Function.Arguments += tc.Function.Arguments
+		}
+		if choice.FinishReason != nil && *choice.FinishReason != "" {
+			finished = true
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return ChatMessage{}, err
+	}
+	if !finished {
+		return ChatMessage{}, errors.New("upstream stream ended before the answer finished")
+	}
+	for _, call := range calls {
+		if call.ID == "" || call.Function.Name == "" {
+			return ChatMessage{}, errors.New("upstream sent a tool call without an id or name")
+		}
+	}
+
+	msg := ChatMessage{Role: "assistant"}
+	if text := content.String(); text != "" || len(calls) == 0 {
+		msg.Content = &text
+	}
+	if len(calls) > 0 {
+		msg.ToolCalls = calls
+	}
+	return msg, nil
 }
 
 // --- transcript storage --------------------------------------------------------

@@ -1,0 +1,159 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// fakeUpstream points the upstream call at srv with tiny retry delays and
+// restores the real settings when the test ends.
+func fakeUpstream(t *testing.T, handler http.HandlerFunc) *atomic.Int32 {
+	t.Helper()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		handler(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	url, delays, idle := deepInfraURL, agentChatRetryDelays, agentChatIdleTimeout
+	deepInfraURL = srv.URL
+	agentChatRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { deepInfraURL, agentChatRetryDelays, agentChatIdleTimeout = url, delays, idle })
+	return &calls
+}
+
+const toolCallStream = `data: {"choices":[{"delta":{"role":"assistant","content":""}}]}
+
+: keep-alive
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_dashboard","arguments":""}}]}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"id\":"}}]}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"7}"}}]}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_2","type":"function","function":{"name":"get_script","arguments":"{\"id\":3}"}}]}}]}
+
+data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":10}}
+
+data: [DONE]
+`
+
+func TestReadChatStreamToolCalls(t *testing.T) {
+	msg, err := readChatStream(strings.NewReader(toolCallStream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Role != "assistant" || msg.Content != nil {
+		t.Fatalf("role %q content %v, want assistant and nil content", msg.Role, msg.Content)
+	}
+	if len(msg.ToolCalls) != 2 {
+		t.Fatalf("got %d tool calls, want 2", len(msg.ToolCalls))
+	}
+	first := msg.ToolCalls[0]
+	if first.ID != "call_1" || first.Type != "function" || first.Function.Name != "get_dashboard" || first.Function.Arguments != `{"id":7}` {
+		t.Errorf("first call = %+v", first)
+	}
+	if second := msg.ToolCalls[1]; second.ID != "call_2" || second.Function.Arguments != `{"id":3}` {
+		t.Errorf("second call = %+v", second)
+	}
+}
+
+func TestReadChatStreamText(t *testing.T) {
+	stream := "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"content\":\"lo.\"},\"finish_reason\":\"stop\"}]}\n\n"
+	msg, err := readChatStream(strings.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Content == nil || *msg.Content != "Hello." || msg.ToolCalls != nil {
+		t.Fatalf("got %+v", msg)
+	}
+}
+
+func TestReadChatStreamFailures(t *testing.T) {
+	cases := map[string]string{
+		"truncated":   "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+		"error event": "data: {\"error\":{\"message\":\"overloaded\"}}\n\n",
+		"bad json":    "data: {nope\n\n",
+		"nameless call": "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{}\"}}]}}]}\n\n" +
+			"data: [DONE]\n\n",
+	}
+	for name, stream := range cases {
+		if _, err := readChatStream(strings.NewReader(stream)); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+func TestCallDeepInfraRetriesTransientFailures(t *testing.T) {
+	var n atomic.Int32
+	calls := fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		switch n.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 2:
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"cut\"}}]}\n\n") // drops mid-answer
+		default:
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		}
+	})
+	msg, err := (&Server{}).callDeepInfra(context.Background(), "key", "prompt", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *msg.Content != "ok" || calls.Load() != 3 {
+		t.Fatalf("content %q after %d calls, want ok after 3", *msg.Content, calls.Load())
+	}
+}
+
+func TestCallDeepInfraGivesUpAfterRetries(t *testing.T) {
+	calls := fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	if _, err := (&Server{}).callDeepInfra(context.Background(), "key", "prompt", nil, nil); err == nil {
+		t.Fatal("want an error")
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("got %d calls, want 3 (one try, two retries)", calls.Load())
+	}
+}
+
+func TestCallDeepInfraDoesNotRetryClientErrors(t *testing.T) {
+	calls := fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	if _, err := (&Server{}).callDeepInfra(context.Background(), "key", "prompt", nil, nil); err == nil {
+		t.Fatal("want an error")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("got %d calls, want 1", calls.Load())
+	}
+}
+
+func TestCallDeepInfraIdleTimeout(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		select { // then goes silent
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	agentChatIdleTimeout = 50 * time.Millisecond
+	_, err := (&Server{}).callDeepInfra(context.Background(), "key", "prompt", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "sent nothing for") {
+		t.Fatalf("got %v, want the idle timeout named", err)
+	}
+}
