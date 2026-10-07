@@ -1,6 +1,8 @@
+import type { RefObject } from "preact"
 import { useCallback, useEffect, useRef, useState } from "preact/hooks"
 import type { User } from "../types"
 import { AccountPage } from "./AccountPage"
+import { AgentNotices } from "./AgentNotices"
 import { AgentPage } from "./AgentPage"
 import { ApiDetail } from "./ApiDetail"
 import { ApisPage } from "./ApisPage"
@@ -10,6 +12,7 @@ import { DatabaseForm } from "./DatabaseForm"
 import { DatabasesPage } from "./DatabasesPage"
 import { ForgotPassword } from "./ForgotPassword"
 import { Login } from "./Login"
+import { useAgentWatch } from "./lib/agentWatch"
 import { fetchMe } from "./lib/api"
 import { usePageTitle } from "./lib/title"
 import { ResetPassword } from "./ResetPassword"
@@ -276,6 +279,44 @@ export function App() {
 	}
 
 	return (
+		<Shell
+			path={path}
+			user={user}
+			onLoggedOut={() => setUser(null)}
+			navOpen={navOpen}
+			setNavOpen={setNavOpen}
+			sidebarRef={sidebarRef}
+			sidebarWidth={sidebarWidth}
+			onResizeStart={() => setResizing(true)}
+		/>
+	)
+}
+
+// The signed-in shell: sidebar (a column, or a drawer on phones), the
+// content pane, and the agent's notices over both. It watches the agent's
+// turns for the whole session, whichever page is open.
+function Shell({
+	path,
+	user,
+	onLoggedOut,
+	navOpen,
+	setNavOpen,
+	sidebarRef,
+	sidebarWidth,
+	onResizeStart,
+}: {
+	path: string
+	user: User
+	onLoggedOut: () => void
+	navOpen: boolean
+	setNavOpen: (open: boolean) => void
+	sidebarRef: RefObject<HTMLDivElement>
+	sidebarWidth: number
+	onResizeStart: () => void
+}) {
+	const agent = useAgentWatch()
+	const agentRunning = agent.running.length
+	return (
 		<div class="h-100 vstack bg-body">
 			<div class="flex-fill d-flex overflow-hidden" style={{ minHeight: 0 }}>
 				{/* Desktop: resizable sidebar column */}
@@ -284,8 +325,13 @@ export function App() {
 					class="d-none d-lg-block position-relative border-end bg-body-tertiary overflow-hidden"
 					style={{ width: `${sidebarWidth}px`, flexShrink: 0 }}
 				>
-					<Sidebar path={path} user={user} onLoggedOut={() => setUser(null)} />
-					<ResizeHandle onStart={() => setResizing(true)} />
+					<Sidebar
+						path={path}
+						user={user}
+						onLoggedOut={onLoggedOut}
+						agentRunning={agentRunning}
+					/>
+					<ResizeHandle onStart={onResizeStart} />
 				</div>
 				{/* Mobile: sliding drawer with backdrop */}
 				<MobileDrawer
@@ -293,7 +339,8 @@ export function App() {
 					onClose={() => setNavOpen(false)}
 					path={path}
 					user={user}
-					onLoggedOut={() => setUser(null)}
+					onLoggedOut={onLoggedOut}
+					agentRunning={agentRunning}
 				/>
 				<div class="flex-fill vstack" style={{ minWidth: 0 }}>
 					{/* Phone-only top strip with the drawer toggle. It is in the
@@ -317,6 +364,7 @@ export function App() {
 					</div>
 				</div>
 			</div>
+			<AgentNotices notices={agent.notices} onDismiss={agent.dismiss} />
 		</div>
 	)
 }
@@ -330,12 +378,14 @@ function MobileDrawer({
 	path,
 	user,
 	onLoggedOut,
+	agentRunning,
 }: {
 	open: boolean
 	onClose: () => void
 	path: string
 	user: User
 	onLoggedOut: () => void
+	agentRunning: number
 }) {
 	if (!open) return null
 	return (
@@ -353,7 +403,12 @@ function MobileDrawer({
 				class="position-absolute top-0 start-0 h-100 bg-body shadow-lg overflow-auto"
 				style={{ width: "min(80vw, 18rem)", zIndex: 1 }}
 			>
-				<Sidebar path={path} user={user} onLoggedOut={onLoggedOut} />
+				<Sidebar
+					path={path}
+					user={user}
+					onLoggedOut={onLoggedOut}
+					agentRunning={agentRunning}
+				/>
 			</aside>
 		</div>
 	)

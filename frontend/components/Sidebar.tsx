@@ -14,6 +14,8 @@ interface SidebarProps {
 	path: string
 	user: User
 	onLoggedOut: () => void
+	// How many of the agent's threads have a turn running (useAgentWatch).
+	agentRunning: number
 }
 
 // The persistent navigation column (Linear-style sidebar). Rendered both as a
@@ -21,7 +23,8 @@ interface SidebarProps {
 //
 // Structure (top to bottom):
 //   - Brand (logo + wordmark), linking home
-//   - Agent       → the agent's threads (one assistant for everything)
+//   - Agent       → the agent's threads (one assistant for everything),
+//                   with a spinner while any turn is running
 //   - Databases   → Databases page (CRUD)
 //   - Dashboards  → each dashboard listed inline (SidebarSection), clickable
 //                   to view, plus a "New dashboard" action.
@@ -38,7 +41,12 @@ interface SidebarProps {
 //
 // `path` is the current route pathname; the nav row whose href matches the
 // current section gets an active highlight.
-export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
+export function Sidebar({
+	path,
+	user,
+	onLoggedOut,
+	agentRunning,
+}: SidebarProps) {
 	const dashboards = useList(listDashboards)
 	const scripts = useList(listScripts)
 	const apis = useList(listApis)
@@ -77,6 +85,13 @@ export function Sidebar({ path, user, onLoggedOut }: SidebarProps) {
 					active={path === "/agent" || path.startsWith("/agent/")}
 				>
 					Agent
+					{agentRunning > 0 && (
+						<span
+							class="spinner-border spinner-border-sm text-primary ms-2"
+							role="status"
+							title={`${agentRunning} running`}
+						/>
+					)}
 				</SidebarLink>
 
 				<SidebarLink

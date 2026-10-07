@@ -1,4 +1,4 @@
-import { useRef, useState } from "preact/hooks"
+import { useEffect, useRef, useState } from "preact/hooks"
 import type {
 	AgentApproval,
 	AgentPendingQuery,
@@ -7,6 +7,7 @@ import type {
 	ThreadFocus,
 } from "../../types"
 import type { ProgressStep } from "../AgentChat"
+import { announceTurnStarted, markViewing } from "./agentWatch"
 import { announceChanged, getThread, stopThread, threadChat } from "./api"
 
 // How often a thread that is running elsewhere (another tab, before a
@@ -48,6 +49,12 @@ export function useThread(opts: UseThreadOptions) {
 	// the user has moved to another thread — the turn still finishes on the
 	// server.
 	const active = useRef<object | null>(null)
+
+	// The open thread is on screen: a turn that ends on it raises no notice
+	// (see useAgentWatch). Leaving the page releases it, and the turn's end
+	// is then announced wherever the user is.
+	const threadId = thread?.id
+	useEffect(() => (threadId ? markViewing(threadId) : undefined), [threadId])
 
 	// open loads thread id, or resets to a fresh (unsaved) thread for 0.
 	function open(id: number) {
@@ -148,6 +155,7 @@ export function useThread(opts: UseThreadOptions) {
 					if (active.current !== turn) return
 					switch (ev.type) {
 						case "thread":
+							announceTurnStarted()
 							if (!current) {
 								current = ev.thread
 								setThread(ev.thread)

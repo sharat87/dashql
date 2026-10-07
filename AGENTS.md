@@ -206,7 +206,13 @@ work.
     transcript is closed out: unanswered non-consent calls get a "stopped"
     result), and `RepairThreads` at boot closes out whatever a restart
     interrupted. Every turn's end raises the client-side `dashql:changed`
-    event, which the sidebar refetches on.
+    event, which the sidebar refetches on. The app shell watches every
+    thread (`useAgentWatch`, `lib/agentWatch.ts`): it reads the list on load,
+    when a turn starts or ends here, and every 3s while any runs. The
+    sidebar's Agent link spins while one does, and a turn that ends on a
+    thread no mounted pane has open (`markViewing`, held by `useThread`)
+    leaves a notice (`AgentNotices.tsx`) linking to the focused entity's
+    edit page, or `/agent/{id}`.
 
 ## Dashboards (JavaScript that describes widgets)
 
