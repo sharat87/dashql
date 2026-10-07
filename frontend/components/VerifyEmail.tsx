@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks"
 import type { User } from "../types"
 import { AuthShell } from "./AuthShell"
 import { logout, resendVerification, verifyEmail } from "./lib/api"
+import { usePageTitle } from "./lib/title"
 
 interface VerifyEmailProps {
 	// Whether a session exists. The success state differs: signed in, App
@@ -14,6 +15,7 @@ interface VerifyEmailProps {
 // The /verify?token=... page reached from a verification email. It fires the
 // verify call as soon as it mounts — there's nothing for the user to fill in.
 export function VerifyEmail({ signedIn, onVerified }: VerifyEmailProps) {
+	usePageTitle("Verify email")
 	const [status, setStatus] = useState<
 		"verifying" | "missing" | "verified" | "error"
 	>("verifying")
@@ -99,6 +101,7 @@ interface VerifyPendingProps {
 // replaces the whole app shell — no sidebar, no pages — because every other
 // /api call is refused server-side until the link in the email is opened.
 export function VerifyPending({ user, onLoggedOut }: VerifyPendingProps) {
+	usePageTitle("Check your inbox")
 	const [sending, setSending] = useState(false)
 	const [sent, setSent] = useState(false)
 	const [error, setError] = useState("")

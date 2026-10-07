@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks"
 import type { User } from "../types"
 import { AuthShell } from "./AuthShell"
 import { login, signup } from "./lib/api"
+import { usePageTitle } from "./lib/title"
 
 interface LoginProps {
 	mode: "login" | "signup"
@@ -9,6 +10,7 @@ interface LoginProps {
 }
 
 export function Login({ mode, onAuthenticated }: LoginProps) {
+	usePageTitle(mode === "signup" ? "Sign up" : "Log in")
 	// Login/signup remount on every switch (keyed by mode in App), so focusing
 	// on mount is enough — no need to watch mode.
 	const emailRef = useRef<HTMLInputElement>(null)

@@ -2,6 +2,12 @@ import type { ComponentChildren } from "preact"
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { InboundEmail, Script, ScriptRun } from "../types"
 import {
+	EditToggle,
+	NewEntityNotice,
+	SidebarPage,
+	useConfirmDiscard,
+} from "./EditSidebar"
+import {
 	CHANGED_EVENT,
 	deleteScript,
 	getScript,
@@ -13,12 +19,7 @@ import {
 	runScript,
 } from "./lib/api"
 import { formatDateTime, formatDuration, relativeTime } from "./lib/time"
-import {
-	EditToggle,
-	NewEntityNotice,
-	SidebarPage,
-	useConfirmDiscard,
-} from "./EditSidebar"
+import { usePageTitle } from "./lib/title"
 import { ScriptSidebar } from "./ScriptSidebar"
 
 interface ScriptDetailProps {
@@ -44,6 +45,7 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 	const [starting, setStarting] = useState(false)
 	const [regenerating, setRegenerating] = useState(false)
 	const [setFormDirty, confirmClose] = useConfirmDiscard()
+	usePageTitle(id === undefined ? "New script" : (script?.title ?? null))
 
 	// Everything the page shows, fetched together so runs, their receipts and
 	// storage never disagree.
