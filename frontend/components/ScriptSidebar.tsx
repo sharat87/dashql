@@ -19,15 +19,24 @@ type SidebarTab = "agent" | "docs" | "form"
 
 // ScriptSidebar is the right half of a script's page while editing
 // (EditSidebar.tsx has the shape): the agent focused on this script, the
-// sandbox Docs, and the form. `script` is null on /scripts/new.
+// sandbox Docs, and the form. `script` is null on /scripts/new. `prompt` is
+// a message the page hands the agent (a run's "Send to agent"); it switches
+// to the Agent tab and is sent once, then onPromptSent clears it.
 export function ScriptSidebar({
 	script,
 	onDirty,
+	prompt,
+	onPromptSent,
 }: {
 	script: Script | null
 	onDirty: (dirty: boolean) => void
+	prompt?: string
+	onPromptSent?: () => void
 }) {
 	const [tab, setTab] = useState<SidebarTab>("agent")
+	useEffect(() => {
+		if (prompt) setTab("agent")
+	}, [prompt])
 	return (
 		<Tabs
 			label="Sidebar tabs"
@@ -41,6 +50,8 @@ export function ScriptSidebar({
 					children: (
 						<EntityAgentPane
 							focus={{ kind: "script", id: script?.id ?? 0 }}
+							prompt={prompt}
+							onPromptSent={onPromptSent}
 							onCreated={(id) => window.location.assign(`/scripts/${id}/edit`)}
 							intro={
 								script
