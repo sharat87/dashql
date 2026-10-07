@@ -1,11 +1,13 @@
 import { useEffect, useState } from "preact/hooks"
 import type { Api } from "../types"
 import { listApis } from "./lib/api"
+import { usePageTitle } from "./lib/title"
 
 // The APIs page: every write endpoint in one table, same shape as the
 // Databases page. Rows link to the API detail page (endpoint, key, params),
 // which is also where deletion lives.
 export function ApisPage() {
+	usePageTitle("APIs")
 	const [apis, setApis] = useState<Api[]>([])
 	const [loaded, setLoaded] = useState(false)
 	const [error, setError] = useState("")

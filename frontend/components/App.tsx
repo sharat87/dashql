@@ -11,6 +11,7 @@ import { DatabasesPage } from "./DatabasesPage"
 import { ForgotPassword } from "./ForgotPassword"
 import { Login } from "./Login"
 import { fetchMe } from "./lib/api"
+import { usePageTitle } from "./lib/title"
 import { ResetPassword } from "./ResetPassword"
 import { ScriptDetail } from "./ScriptDetail"
 import { ScriptsPage } from "./ScriptsPage"
@@ -457,6 +458,11 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 	}
 
 	// Unknown path — a plain not-found within the app shell.
+	return <NotFound />
+}
+
+function NotFound() {
+	usePageTitle("Not found")
 	return (
 		<div class="h-100 d-flex flex-column align-items-center justify-content-center gap-3">
 			<p class="text-body-secondary mb-0">That page doesn't exist.</p>

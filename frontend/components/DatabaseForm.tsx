@@ -13,6 +13,7 @@ import {
 	getSchema,
 	updateDatabase,
 } from "./lib/api"
+import { usePageTitle } from "./lib/title"
 import { Modal } from "./Modal"
 import { SchemaPane } from "./SchemaPane"
 
@@ -83,6 +84,9 @@ function parseUrlSpec(raw: string): Omit<DatabaseSpec, "title"> {
 // since the agent may have changed it.
 export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 	const [title, setTitle] = useState("")
+	// The saved title, for the tab — not the field, which changes as you type.
+	const [savedTitle, setSavedTitle] = useState<string | null>(null)
+	usePageTitle(mode === "create" ? "New database" : savedTitle)
 	const [host, setHost] = useState("localhost")
 	const [port, setPort] = useState("5432")
 	const [database, setDatabase] = useState("")
@@ -125,6 +129,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 			.then((d) => {
 				if (cancelled) return
 				setTitle(d.title)
+				setSavedTitle(d.title)
 				setHost(d.host)
 				setPort(String(d.port))
 				setDatabase(d.database)
