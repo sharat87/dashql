@@ -328,7 +328,7 @@ work.
   here" is answerable from the database. The body is never stored; it lives
   at Resend and is fetched by `email_id` (`fetchReceivedEmail`, base URL in
   `resendReceivingURL`) both before the run and later by the agent's
-  `get_email`. The script page lists receipts under the email trigger and
+  `get_email`. The script page lists, under the email trigger, only the receipts whose run is not already in its Runs list, and
   shows the envelope on each email run. `main(event)` receives
   `{type:"email", from, to, subject, text, html, attachments}` — attachments
   carry `filename`, `contentType`, `size` and two async methods, `text()`

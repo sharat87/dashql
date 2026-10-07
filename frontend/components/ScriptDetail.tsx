@@ -303,17 +303,6 @@ function ScriptPage({
 				)}
 			</header>
 
-			<ScheduleTriggerSection script={script} />
-
-			<EmailTriggerSection
-				address={script.emailAddress}
-				emails={emails}
-				regenerating={regenerating}
-				onRegenerate={onRegenerate}
-			/>
-
-			<StorageSection id={script.id} storage={storage} onChange={setStorage} />
-
 			<section class="vstack gap-2">
 				<h2 class="h5 mb-0">Runs</h2>
 				{runs.length === 0 ? (
@@ -334,6 +323,18 @@ function ScriptPage({
 					</div>
 				)}
 			</section>
+
+			<ScheduleTriggerSection script={script} />
+
+			<EmailTriggerSection
+				address={script.emailAddress}
+				emails={emails}
+				runs={runs}
+				regenerating={regenerating}
+				onRegenerate={onRegenerate}
+			/>
+
+			<StorageSection id={script.id} storage={storage} onChange={setStorage} />
 		</div>
 	)
 }
@@ -420,14 +421,20 @@ function ScheduleTriggerSection({ script }: { script: Script }) {
 function EmailTriggerSection({
 	address,
 	emails,
+	runs,
 	regenerating,
 	onRegenerate,
 }: {
 	address?: string
 	emails: InboundEmail[] | null
+	runs: ScriptRun[]
 	regenerating: boolean
 	onRegenerate: () => void
 }) {
+	// A message whose run is in the Runs list is already shown there, with the
+	// same sender, subject and outcome; only the rest needs its own row.
+	const shown = new Set(runs.map((r) => r.id))
+	const unrun = (emails ?? []).filter((e) => !e.run || !shown.has(e.run.id))
 	return (
 		<TriggerSection
 			title="Email trigger"
@@ -444,44 +451,32 @@ function EmailTriggerSection({
 			}
 		>
 			{address ? (
-				<div class="d-flex align-items-center gap-2">
+				<div class="d-flex flex-wrap align-items-center gap-2">
 					<code class="text-break flex-grow-1">{address}</code>
 					<EmailCopyButton text={address} />
+					<RegenerateButton
+						label="Regenerate"
+						regenerating={regenerating}
+						onClick={onRegenerate}
+					/>
 				</div>
 			) : (
-				<p class="text-body-tertiary small mb-0">
-					No inbound address for this script yet.
-				</p>
+				<div>
+					<RegenerateButton
+						label="Create address"
+						regenerating={regenerating}
+						onClick={onRegenerate}
+					/>
+				</div>
 			)}
-			<div>
-				<button
-					type="button"
-					class="btn btn-outline-secondary"
-					disabled={regenerating}
-					onClick={onRegenerate}
-				>
-					<i class="bi bi-arrow-repeat" />
-					{regenerating
-						? "Regenerating…"
-						: address
-							? "Regenerate address"
-							: "Create address"}
-				</button>
-			</div>
-			{address && (
+			{unrun.length > 0 && (
 				<div class="vstack gap-1">
-					<h3 class="small fw-semibold mb-0">Mail received</h3>
-					{emails === null ? (
-						<p class="text-body-tertiary small mb-0">Loading…</p>
-					) : emails.length === 0 ? (
-						<p class="text-body-tertiary small mb-0">No mail yet.</p>
-					) : (
-						<div class="vstack gap-1">
-							{emails.map((e) => (
-								<EmailRow key={e.id} email={e} />
-							))}
-						</div>
-					)}
+					<h3 class="small fw-semibold mb-0">Mail that didn't run</h3>
+					<div class="vstack gap-1">
+						{unrun.map((e) => (
+							<EmailRow key={e.id} email={e} />
+						))}
+					</div>
 				</div>
 			)}
 		</TriggerSection>
@@ -531,6 +526,28 @@ function EmailOutcome({ email }: { email: InboundEmail }) {
 	return <span class="text-body-tertiary text-nowrap">ran</span>
 }
 
+function RegenerateButton({
+	label,
+	regenerating,
+	onClick,
+}: {
+	label: string
+	regenerating: boolean
+	onClick: () => void
+}) {
+	return (
+		<button
+			type="button"
+			class="btn-outline-secondary text-nowrap"
+			disabled={regenerating}
+			onClick={onClick}
+		>
+			<i class="bi bi-arrow-repeat" />
+			{regenerating ? "Working…" : label}
+		</button>
+	)
+}
+
 function EmailCopyButton({ text }: { text: string }) {
 	const [copied, setCopied] = useState(false)
 	async function copy() {
@@ -571,6 +588,7 @@ function StorageSection({
 	storage: Record<string, unknown> | null
 	onChange: (storage: Record<string, unknown>) => void
 }) {
+	const [adding, setAdding] = useState(false)
 	return (
 		<TriggerSection
 			title="Storage"
@@ -607,7 +625,20 @@ function StorageSection({
 					))}
 				</div>
 			)}
-			<StorageSetForm id={id} onChange={onChange} />
+			{adding ? (
+				<StorageSetForm id={id} onChange={onChange} />
+			) : (
+				<div>
+					<button
+						type="button"
+						class="btn-outline-secondary small"
+						onClick={() => setAdding(true)}
+					>
+						<i class="bi bi-plus-lg" />
+						Set a key
+					</button>
+				</div>
+			)}
 		</TriggerSection>
 	)
 }
