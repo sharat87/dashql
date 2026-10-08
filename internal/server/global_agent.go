@@ -123,7 +123,7 @@ func threadSystemPrompt() string {
 
 	b.WriteString("You are the dashql assistant. dashql is a personal data workbench: the user connects Postgres ")
 	b.WriteString("DATABASES, then builds DASHBOARDS (JavaScript that describes tables and notes), SCRIPTS (scheduled ")
-	b.WriteString("JavaScript that runs on the server) and APIs (a public write endpoint wrapping one SQL statement). ")
+	b.WriteString("JavaScript that runs on the server) and APIs (a public endpoint wrapping one SQL statement that reads or writes). ")
 	b.WriteString("You manage all of them through tool calls: answer questions about them, create and edit them, run ")
 	b.WriteString("SQL and scripts, and delete what the user asks to delete. Be concise.\n\n")
 
@@ -238,18 +238,27 @@ func threadSystemPrompt() string {
 	b.WriteString("its whole log, its result, and its email — when the cause is above the tail.\n\n")
 
 	b.WriteString("APIS (create_api, update_api, replace_in_code with kind \"api\")\n")
-	b.WriteString("- An API is ONE write statement — INSERT, UPDATE or DELETE — exposed at POST /api/q/{name}, ")
-	b.WriteString("authenticated by a Bearer key, against one database. A SELECT is not an API; that is a dashboard.\n")
+	b.WriteString("- An API is ONE SQL statement exposed at POST /api/q/{name}, authenticated by a Bearer key, against ")
+	b.WriteString("one database. It is a READ API when the statement is a SELECT (or WITH … SELECT, VALUES, TABLE) — the ")
+	b.WriteString("endpoint answers {columns, rows, truncated}, rows as objects keyed by column, at most 1000 (truncated: ")
+	b.WriteString("true past that) — or a WRITE API when it is an INSERT, UPDATE or DELETE, answering {ok, rowsAffected}. ")
+	b.WriteString("A read runs in a read-only transaction, so it can never write: a WITH … INSERT is refused on save, and ")
+	b.WriteString("a write must start with INSERT, UPDATE or DELETE. Use a read API when another app needs to fetch data; ")
+	b.WriteString("a dashboard is for the user to look at it.\n")
 	b.WriteString("- Bind parameters use $name placeholders (not $1). Each $placeholder becomes a field of the request's ")
 	b.WriteString("JSON body, so name them the way the caller should send them. Params are derived from the SQL; you ")
-	b.WriteString("never declare them. RETURNING is pointless: the endpoint answers with the rows affected.\n")
+	b.WriteString("never declare them. On a write, RETURNING is pointless: the endpoint answers with the rows affected. ")
+	b.WriteString("On a read, give every column a distinct name (alias computed ones) — duplicates fail the call — and ")
+	b.WriteString("take $limit/$offset params if callers may need more than 1000 rows.\n")
 	b.WriteString("- Every call leaves a receipt: get_api_calls shows when the endpoint was hit, the status it ")
-	b.WriteString("answered, the error, the body the caller sent and the rows affected. \"My app posted and ")
-	b.WriteString("nothing appeared\" starts there — a wrong field name in the body is the usual cause.\n")
+	b.WriteString("answered, the error, the body the caller sent and the rows affected (for a read, the rows ")
+	b.WriteString("returned). \"My app posted and nothing appeared\" starts there — a wrong field name in the body is ")
+	b.WriteString("the usual cause.\n")
 	b.WriteString("- `name` is the URL path: a lowercase hyphenated slug (^[a-z0-9][a-z0-9-]*$, no underscores) named ")
 	b.WriteString("for what it records, e.g. report-error. Renaming moves a live URL, so never rename one unless asked.\n")
 	b.WriteString("- Every SQL change is verified by preparing it against the database — never executed, so verifying ")
-	b.WriteString("writes nothing — and there is no way to test the write by running it. Keep the title and ")
+	b.WriteString("writes nothing — and there is no way to test the API by calling it. To check a read API's results, ")
+	b.WriteString("run its SELECT with execute_sql. Keep the title and ")
 	b.WriteString("description accurate for what the SQL does.\n\n")
 
 	b.WriteString("SQL AND DATABASES (execute_sql, get_table_schema, delete_database)\n")
@@ -312,9 +321,9 @@ func threadTools() []chatTool {
 			`{"type":"object","properties":{"script":{"type":"integer","description":"A script id (see # WORKSPACE); omit for mail no script owns."},"limit":{"type":"integer","description":"How many (default 5, at most 20)."}},"required":[]}`),
 		threadTool("get_email", "Fetch an inbound email in full from Resend: from, to, subject, when it arrived, its text and html bodies (each cut at 20000 characters) and attachment names. Only emails that ran one of the user's scripts can be read; the id comes from get_script_runs or get_script.",
 			`{"type":"object","properties":{"id":{"type":"string","description":"The email's id, as shown on an email-triggered run."}},"required":["id"]}`),
-		threadTool("get_api", "Read an API in full: name (URL path), title, description, database, SQL and params. The key is not included (the user sees it on the API's page).",
+		threadTool("get_api", "Read an API in full: name (URL path), title, description, kind (read or write), database, SQL and params. The key is not included (the user sees it on the API's page).",
 			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
-		threadTool("get_api_calls", "Read an API's recent calls, newest first: when, the status answered, the error if any, the JSON body the caller sent and the rows affected.",
+		threadTool("get_api_calls", "Read an API's recent calls, newest first: when, the status answered, the error if any, the JSON body the caller sent and the rows affected (for a read API, the rows returned).",
 			`{"type":"object","properties":{`+threadIDParam+`,"limit":{"type":"integer","description":"How many calls (default 5, at most 20)."}},"required":["id"]}`),
 		threadTool("run_dashboard", "Run one widget of a dashboard as the view page would: a table's SQL on its database (read-only, first 20 rows, with the param values given), or a data/markdown widget's content. The result also lists every widget so another index can be chosen.",
 			`{"type":"object","properties":{`+threadIDParam+`,"widget":{"type":"integer","description":"Index into the dashboard's widgets (default 0)."},"params":{"type":"object","description":"Values for the dashboard's $name params, by name.","additionalProperties":true}},"required":["id"]}`),
@@ -332,10 +341,10 @@ func threadTools() []chatTool {
 			`{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string","description":"One or two sentences on what the script does and why."},"code":{"type":"string","description":"The complete JavaScript source defining main(event)."},"schedule":{"type":"string","description":"UTC cron (5 fields or @hourly/@daily/@weekly); empty or omitted = run by hand only."}},"required":["title","code"]}`),
 		threadTool("update_script", "Change a script's title, description, code, schedule and/or enabled flag (any subset). New code replaces the whole source and is syntax-checked; a schedule is validated and the next runs reported.",
 			`{"type":"object","properties":{`+threadIDParam+`,"title":{"type":"string"},"description":{"type":"string"},"code":{"type":"string","description":"The complete new JavaScript source."},"schedule":{"type":"string","description":"UTC cron; empty = run by hand only."},"enabled":{"type":"boolean","description":"false pauses the schedule (the script stays runnable by hand)."}},"required":["id"]}`),
-		threadTool("create_api", "Create an API: a public write endpoint at POST /api/q/{name} running one INSERT/UPDATE/DELETE against a database. The SQL is prepared against the database (never executed) before the API is saved.",
-			`{"type":"object","properties":{"name":{"type":"string","description":"URL path slug matching ^[a-z0-9][a-z0-9-]*$, e.g. report-error."},"title":{"type":"string"},"description":{"type":"string","description":"What the endpoint records and what its fields mean."},"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},"sql":{"type":"string","description":"One Postgres write statement using $name bind parameters."}},"required":["name","title","database","sql"]}`),
+		threadTool("create_api", "Create an API: a public endpoint at POST /api/q/{name} running one statement against a database — a SELECT (read API: answers the rows, at most 1000) or an INSERT/UPDATE/DELETE (write API: answers the rows affected). The SQL is prepared against the database (never executed) before the API is saved.",
+			`{"type":"object","properties":{"name":{"type":"string","description":"URL path slug matching ^[a-z0-9][a-z0-9-]*$, e.g. report-error."},"title":{"type":"string"},"description":{"type":"string","description":"What the endpoint returns or records and what its fields mean."},"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},"sql":{"type":"string","description":"One Postgres SELECT, INSERT, UPDATE or DELETE using $name bind parameters."}},"required":["name","title","database","sql"]}`),
 		threadTool("update_api", "Change an API's name, title, description, database and/or SQL (any subset). New SQL replaces the statement and is prepared against the database before it is applied.",
-			`{"type":"object","properties":{`+threadIDParam+`,"name":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"database":{"type":"string","description":"The database's title."},"sql":{"type":"string","description":"The complete new write statement."}},"required":["id"]}`),
+			`{"type":"object","properties":{`+threadIDParam+`,"name":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"database":{"type":"string","description":"The database's title."},"sql":{"type":"string","description":"The complete new statement (SELECT, INSERT, UPDATE or DELETE)."}},"required":["id"]}`),
 		threadTool(toolReplaceInCode, "Replace the single exact occurrence of `old` in an entity's current code (a dashboard's or script's JavaScript, an API's SQL) with `new`. `old` must occur exactly once; it fails otherwise. Consecutive calls on the same entity in one message are applied and verified together.",
 			`{"type":"object","properties":{"kind":{"type":"string","enum":["dashboard","script","api"]},`+threadIDParam+`,"old":{"type":"string","description":"Exact substring of the current code to replace (must occur exactly once)."},"new":{"type":"string","description":"The replacement text."}},"required":["kind","id","old","new"]}`),
 
@@ -575,7 +584,7 @@ func (t *threadTarget) catalogScripts(ctx context.Context) ([]catalogEntry, erro
 
 func (t *threadTarget) catalogApis(ctx context.Context) ([]catalogEntry, error) {
 	rows, err := t.s.db.Query(ctx, `
-		SELECT a.id, a.name, a.title, a.description, coalesce(db.title, ''), lc.status, lc.called_at
+		SELECT a.id, a.name, a.title, a.description, a.sql, coalesce(db.title, ''), lc.status, lc.called_at
 		FROM apis a LEFT JOIN databases db ON db.id = a.database_id
 		LEFT JOIN LATERAL (SELECT status, called_at FROM api_calls c WHERE c.api_id = a.id ORDER BY c.id DESC LIMIT 1) lc ON true
 		WHERE a.user_id = $1
@@ -587,14 +596,14 @@ func (t *threadTarget) catalogApis(ctx context.Context) ([]catalogEntry, error) 
 	var out []catalogEntry
 	for rows.Next() {
 		var e catalogEntry
-		var name, desc, dbTitle string
+		var name, desc, sql, dbTitle string
 		var lastStatus *int
 		var lastAt *time.Time
-		if err := rows.Scan(&e.ID, &name, &e.Title, &desc, &dbTitle, &lastStatus, &lastAt); err != nil {
+		if err := rows.Scan(&e.ID, &name, &e.Title, &desc, &sql, &dbTitle, &lastStatus, &lastAt); err != nil {
 			return nil, err
 		}
 		t.remember("api", e.ID, e.Title)
-		e.Line = fmt.Sprintf("- %d %q name %s on db`%s`", e.ID, e.Title, name, dbTitle)
+		e.Line = fmt.Sprintf("- %d %q name %s, %s, on db`%s`", e.ID, e.Title, name, apiSQLKind(sql), dbTitle)
 		if lastStatus != nil && lastAt != nil {
 			e.Line += fmt.Sprintf("; last call %d at %s", *lastStatus, lastAt.UTC().Format(time.RFC3339))
 		}
@@ -1346,7 +1355,7 @@ func (t *threadTarget) getApi(ctx context.Context, args threadArgs) string {
 	}
 	out := map[string]any{
 		"id": a.ID, "name": a.Name, "endpoint": "POST /api/q/" + a.Name,
-		"title": a.Title, "description": a.Description, "sql": a.SQL, "params": a.Params,
+		"title": a.Title, "description": a.Description, "kind": a.Kind, "sql": a.SQL, "params": a.Params,
 		"path": fmt.Sprintf("/apis/%d", a.ID),
 	}
 	if a.DatabaseID != nil {
@@ -1527,16 +1536,14 @@ func (t *threadTarget) updateScript(ctx context.Context, args threadArgs) string
 
 // --- apis --
 
-// verifyApiSQL checks a would-be statement is a single write that prepares
-// cleanly against database dbID, and returns the inferred params.
+// verifyApiSQL checks a would-be statement is a single read or write that
+// prepares cleanly against database dbID (inferApiParams, as the form's save
+// does), and returns the inferred params.
 func (t *threadTarget) verifyApiSQL(ctx context.Context, dbID int64, sql string) ([]BindParam, string) {
 	if strings.TrimSpace(sql) == "" {
 		return nil, "sql must not be empty"
 	}
-	if !isWriteStatement(sql) {
-		return nil, "an API's SQL must be an INSERT, UPDATE, or DELETE"
-	}
-	params, err := t.s.inferParamsForDB(ctx, t.userID, dbID, sql)
+	params, err := t.s.inferApiParams(ctx, t.userID, dbID, sql)
 	if err != nil {
 		return nil, userQueryError(err)
 	}

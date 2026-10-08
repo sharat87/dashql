@@ -285,8 +285,8 @@ func TestThreadTargetApis(t *testing.T) {
 	if r := tg.execute(ctx, threadCall("1", "create_api", map[string]any{"name": "bad_name", "title": "T", "database": testDBTitle, "sql": "DELETE FROM users WHERE id = $id"})); !strings.HasPrefix(r, "error: name must match") {
 		t.Fatalf("bad name: %q", r)
 	}
-	if r := tg.execute(ctx, threadCall("2", "create_api", map[string]any{"name": "sel", "title": "T", "database": testDBTitle, "sql": "SELECT 1"})); !strings.Contains(r, "must be an INSERT, UPDATE, or DELETE") {
-		t.Fatalf("select: %q", r)
+	if r := tg.execute(ctx, threadCall("2", "create_api", map[string]any{"name": "ddl", "title": "T", "database": testDBTitle, "sql": "CREATE TABLE nope (id int)"})); !strings.Contains(r, "must be one SELECT") {
+		t.Fatalf("ddl: %q", r)
 	}
 	if r := tg.execute(ctx, threadCall("3", "create_api", map[string]any{"name": "bad-sql", "title": "T", "database": testDBTitle, "sql": "DELETE FROM nowhere WHERE id = $id"})); !strings.HasPrefix(r, "error: verification failed") {
 		t.Fatalf("bad sql: %q", r)

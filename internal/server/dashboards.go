@@ -15,7 +15,7 @@ import (
 // Dashboard is a browsable SELECT against one of the owner's databases, named
 // in its code (sqlToTable(db`Title`, sql)) — there is no database column. It
 // has no `name` (routing uses the numeric id) and no API key — it is never
-// exposed through the public write endpoint. Databases lists the titles the
+// exposed through the public API endpoint. Databases lists the titles the
 // code references, from dashboard_databases.
 type Dashboard struct {
 	ID          int64       `json:"id"`

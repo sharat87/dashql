@@ -95,6 +95,10 @@ export interface Api {
 	apiKey?: string
 	sql?: string
 	params?: Param[]
+	// Derived from the SQL on every read: a SELECT (or WITH/VALUES/TABLE) is
+	// a read answering {columns, rows, truncated}; INSERT/UPDATE/DELETE a
+	// write answering {ok, rowsAffected}.
+	kind: "read" | "write" | ""
 }
 
 // A script is a piece of JavaScript run in the server's sandbox (goja) on a
@@ -137,6 +141,7 @@ export interface ApiCall {
 	status: number
 	error: string
 	body?: unknown
+	// Rows affected by a write, or rows returned by a read.
 	rowsAffected?: number
 }
 

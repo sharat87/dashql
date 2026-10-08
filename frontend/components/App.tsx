@@ -455,7 +455,7 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 		return <DatabaseForm key={path} mode="edit" editId={m[1]} />
 	}
 
-	// APIs (write endpoints)
+	// APIs (read and write endpoints)
 	if (path === "/apis") {
 		return <ApisPage />
 	}

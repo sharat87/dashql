@@ -120,13 +120,13 @@ export function ApiDetail({ id, editing }: ApiDetailProps) {
 						style={{ maxWidth: "48rem" }}
 					>
 						<Header api={api} editing={editing} onClose={confirmClose} />
-						<WriteDetail api={api} />
+						<EndpointDetail api={api} />
 						<CallsSection calls={calls} />
 					</div>
 				) : (
 					<NewEntityNotice title="New API">
-						Tell the agent what this endpoint should record, or fill in the Form
-						tab. It appears here once it's saved.
+						Tell the agent what this endpoint should return or record, or fill
+						in the Form tab. It appears here once it's saved.
 					</NewEntityNotice>
 				)
 			}
@@ -164,7 +164,8 @@ function Header({
 				<i class="bi bi-database" />
 				{api.databaseTitle ? (
 					<span>
-						Writes to <span class="fw-semibold">{api.databaseTitle}</span>
+						{api.kind === "read" ? "Reads from" : "Writes to"}{" "}
+						<span class="fw-semibold">{api.databaseTitle}</span>
 					</span>
 				) : (
 					<span>No database</span>
@@ -207,7 +208,7 @@ function DeleteButton({ id }: { id: number }) {
 	)
 }
 
-function WriteDetail({ api }: { api: Api }) {
+function EndpointDetail({ api }: { api: Api }) {
 	// The key as stored — a regenerate swaps it for a new one in place.
 	const [apiKey, setApiKey] = useState(api.apiKey ?? "")
 	const [regenerating, setRegenerating] = useState(false)
@@ -236,6 +237,7 @@ function WriteDetail({ api }: { api: Api }) {
 	const curlExample = `curl "${origin}/api/q/${api.name}" \\
   --oauth2-bearer ${apiKey || "<API_KEY>"} \\
   --json '${curlBody}'`
+	const reads = api.kind === "read"
 
 	return (
 		<div class="vstack gap-4">
@@ -258,7 +260,8 @@ function WriteDetail({ api }: { api: Api }) {
 				{apiKey ? (
 					<>
 						<p class="text-body-secondary small mb-0">
-							Anyone holding this key can write through this endpoint.
+							Anyone holding this key can {reads ? "read" : "write"} through
+							this endpoint.
 						</p>
 						<div class="d-flex align-items-center gap-2">
 							<code class="text-break flex-grow-1">{apiKey}</code>
@@ -296,6 +299,14 @@ function WriteDetail({ api }: { api: Api }) {
 					</pre>
 					<CopyButton text={curlExample} />
 				</div>
+				<p class="text-body-secondary small mb-0">
+					{reads
+						? `It answers the rows, at most ${API_READ_MAX_ROWS} (truncated is true when there were more):`
+						: "It answers the rows the statement affected:"}
+				</p>
+				<pre class="bg-body-secondary rounded p-3 font-monospace small overflow-auto mb-0">
+					{reads ? READ_RESPONSE : WRITE_RESPONSE}
+				</pre>
 			</section>
 
 			<section class="vstack gap-2">
@@ -330,6 +341,16 @@ function WriteDetail({ api }: { api: Api }) {
 		</div>
 	)
 }
+
+// The cap and the two response shapes, as servePublicApi answers them
+// (apiReadMaxRows in internal/server/apis.go).
+const API_READ_MAX_ROWS = 1000
+const READ_RESPONSE = `{
+  "columns": ["column", …],
+  "rows": [{ "column": value, … }, …],
+  "truncated": false
+}`
+const WRITE_RESPONSE = `{ "ok": true, "rowsAffected": 1 }`
 
 // Build the sample JSON body from the endpoint's params (just names — there's
 // no type or default anymore). Each field is an empty-string placeholder.

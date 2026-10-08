@@ -136,7 +136,7 @@ work.
   and `TestUnknownAPIPathIsJSON404` (session_test.go) pin this.
 - Auth'd endpoints return `401` when signed out; the client bounces to
   `/login`.
-- `POST /api/q/{name}` (public write API) authenticates by Bearer key
+- `POST /api/q/{name}` (the public API, read or write) authenticates by Bearer key
   first — the api row is looked up by the key, then the name is
   compared — so a missing/wrong key is `401` for every name (no
   enumeration) and only a valid key can get a `404` for a wrong name.
@@ -168,10 +168,24 @@ work.
     is saved.
   - APIs: `GET|POST /api/apis`, `GET|PUT|DELETE /api/apis/{id}`,
     `POST /api/apis/{id}/regenerate-key`, `GET /api/apis/{id}/calls` (the
-    endpoint's receipts, newest first, last 20). Every `POST /api/q/{name}`
-    leaves one (`api_calls`, migration 036) from the moment the key
+    endpoint's receipts, newest first, last 20). An API is one statement,
+    and its `kind` (derived from the SQL's first keyword, `apiSQLKind` in
+    `apis.go`, never stored) decides what `POST /api/q/{name}` answers —
+    same Bearer key, same JSON body binding the `$names` either way:
+    INSERT/UPDATE/DELETE is a **write**, `{ok, rowsAffected}`;
+    SELECT/WITH/VALUES/TABLE is a **read**, `{columns, rows, truncated}`
+    with rows as objects keyed by column (values JSON-natural, as a
+    script's `db` query sees them), at most 1000 (`apiReadMaxRows`) —
+    `truncated: true` past that — and two columns sharing a name is a
+    400. Anything else fails the save. A read runs wrapped as a derived
+    table in a READ ONLY transaction (`runApiRead`), so it can never
+    write: a data-modifying `WITH … INSERT` fails the save (Prepared in
+    that wrapped form, `inferApiParams`) and would fail the call too, and
+    a side effect like `nextval` fails the call. Every `POST /api/q/{name}`
+    leaves a receipt (`api_calls`, migration 036) from the moment the key
     resolved to an api — status, error, the JSON body as sent (kept up to
-    64 KB), rows affected; a wrong key has no api to attach to and leaves
+    64 KB), and in `rows_affected` the rows a write affected or the rows a
+    read returned; a wrong key has no api to attach to and leaves
     nothing. A valid key with the wrong name is a JSON 404 naming the
     right path.
   - Dashboards: `GET|POST /api/dashboards`, `GET|PUT|DELETE /api/dashboards/{id}`
@@ -415,7 +429,7 @@ work.
   `update_*` / `replace_in_code(kind, id)`
   edits that go through the same verify-then-persist functions the forms
   use (`verifyDashboardCode`; `jsrun.Check` plus schedule validation;
-  prepared API SQL, never executed), `get_table_schema` by database title,
+  prepared API SQL via `inferApiParams`, never executed), `get_table_schema` by database title,
   and the consent-gated `execute_sql` (any SQL, DDL included, one
   transaction per call, 60s), `run_script`, `set_script_storage` and
   `delete_*`. The debugging reads: `run_dashboard(id, widget, params)`

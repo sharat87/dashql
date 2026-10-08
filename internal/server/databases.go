@@ -131,7 +131,7 @@ func scanDatabase(sc pgx.Row) (*databaseRow, error) {
 // A row that exists but belongs to another user is indistinguishable from a
 // missing one (errNotFound) — both 404 — so no account can probe another's
 // database configs by id. userID is the session user for admin handlers, or
-// the api's owner for the public write API path (see apis.go).
+// the api's owner for the public API path (see apis.go).
 func (s *Server) fetchDatabase(ctx context.Context, userID, id int64) (*databaseRow, error) {
 	return scanDatabase(s.db.QueryRow(ctx, `
 		SELECT id, title, host, port, database, "user", password
@@ -446,7 +446,7 @@ func (s *Server) databaseTitles(ctx context.Context, userID int64) ([]databaseTi
 // caller is responsible for closing it. It fails loudly if the database row is
 // missing/not owned or the connection cannot be made. The userID scopes the
 // fetch: the session user for admin paths, or the api's owner for the public
-// write API path (which has no session).
+// API path (which has no session).
 func (s *Server) connectDatabase(ctx context.Context, userID, id int64) (*pgx.Conn, error) {
 	row, err := s.fetchDatabase(ctx, userID, id)
 	if err != nil {

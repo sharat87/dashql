@@ -41,8 +41,8 @@ export function ApiSidebar({
 							onCreated={(id) => window.location.assign(`/apis/${id}/edit`)}
 							intro={
 								api
-									? "Tell me what this endpoint should record. I write the INSERT/UPDATE/DELETE and its $parameters directly — the page beside me follows — keep the title and description right, and can read the data (with your approval) to check what I'm writing against."
-									: "Tell me what this endpoint should record and which database it writes to. I write the INSERT/UPDATE/DELETE and its $parameters, pick a URL path, create the API, and this page follows it."
+									? "Tell me what this endpoint should return or record. I write the SELECT (or INSERT/UPDATE/DELETE) and its $parameters directly — the page beside me follows — keep the title and description right, and can read the data (with your approval) to check what I'm writing against."
+									: "Tell me what this endpoint should return or record, and which database it runs against. I write the SELECT (or INSERT/UPDATE/DELETE) and its $parameters, pick a URL path, create the API, and this page follows it."
 							}
 							placeholder="What should this endpoint do?"
 						/>
@@ -57,7 +57,7 @@ export function ApiSidebar({
 							databases={databases}
 							databasesLoaded={loaded}
 							follow={api?.databaseId}
-							help="the database this endpoint writes to"
+							help="the database this endpoint runs against"
 						/>
 					),
 				},
@@ -82,7 +82,8 @@ export function ApiSidebar({
 }
 
 // ApiForm edits the API by hand, as a draft of the saved row (useDraft).
-// An API is a write endpoint exposed publicly at POST /api/q/{name}.
+// An API is one SQL statement exposed publicly at POST /api/q/{name}: a
+// SELECT reads, an INSERT/UPDATE/DELETE writes.
 function ApiForm({
 	api,
 	active,
@@ -272,7 +273,7 @@ function ApiForm({
 					))}
 				</select>
 				<div class="form-text">
-					The Postgres connection this endpoint writes to.
+					The Postgres connection this endpoint runs against.
 				</div>
 			</div>
 
@@ -288,11 +289,12 @@ function ApiForm({
 					required
 					spellcheck={false}
 					rekey={String(active)}
-					placeholder="INSERT INTO logs (level, message) VALUES ($level, $message)"
+					placeholder="SELECT id, message FROM logs WHERE level = $level"
 					onInput={(sql) => draft.set({ sql })}
 				/>
 				<div class="form-text">
-					INSERT/UPDATE/DELETE — each $param becomes an API field.
+					A SELECT to read (answers its rows, at most 1000) or an
+					INSERT/UPDATE/DELETE to write — each $param becomes an API field.
 				</div>
 			</div>
 

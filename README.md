@@ -1,8 +1,8 @@
 # DashQL
 
 A superlightweight webapp that turns the Postgres databases you already run
-into things you can use every day — dashboards to read, endpoints to write
-through, and scheduled jobs to keep them moving. No new service per app, no
+into things you can use every day — dashboards to read, endpoints your apps
+read and write through, and scheduled jobs to keep them moving. No new service per app, no
 SDK, no queue.
 
 You configure your databases once. After that everything is authored inside
@@ -155,23 +155,41 @@ async function main(event) {
   first failure of a streak mails — a schedule broken every minute sends one
   email, not hundreds — and a run you started by hand never does.
 
-### APIs — write endpoints
+### APIs — endpoints that read or write
 
-An API is a single `INSERT`/`UPDATE`/`DELETE` exposed at `POST /api/q/{name}`,
-guarded by a Bearer key, callable by any of your apps without a browser
-session:
+An API is a single SQL statement exposed at `POST /api/q/{name}`, guarded by a
+Bearer key, callable by any of your apps without a browser session. The JSON
+body supplies the `$name` params either way; what comes back depends on the
+statement.
+
+A **write** is an `INSERT`/`UPDATE`/`DELETE`, and answers the rows it affected:
 
 ```sh
 curl -X POST https://your-host/api/q/errors \
   -H "Authorization: Bearer <api_key>" \
   -H "Content-Type: application/json" \
   -d '{"level":"error","message":"boom"}'
+# {"ok":true,"rowsAffected":1}
 ```
 
-The JSON body supplies the `$name` params. Each API has its own key, so you
+A **read** is a `SELECT` (or `WITH … SELECT`, `VALUES`, `TABLE`), and answers
+its rows as objects keyed by column — at most 1000, with `truncated: true`
+when there were more (take `$limit`/`$offset` params to page):
+
+```sh
+curl -X POST https://your-host/api/q/recent-errors \
+  -H "Authorization: Bearer <api_key>" \
+  -H "Content-Type: application/json" \
+  -d '{"level":"error"}'
+# {"columns":["id","message"],"rows":[{"id":7,"message":"boom"}],"truncated":false}
+```
+
+A read runs in a read-only transaction, so it can never change anything: a
+`WITH` that hides an `INSERT` is refused when you save it. Each API has its own key, so you
 can revoke one app's access without touching the others. Every call leaves a
 receipt on the endpoint's page — when, the status, the error, the body your
-app actually sent — so a field name typo is found there, not guessed at.
+app actually sent, the rows written or returned — so a field name typo is
+found there, not guessed at.
 
 The key is **checked before the name**: without a valid key every name answers
 401, so your endpoints can't be enumerated; a valid key naming a different API

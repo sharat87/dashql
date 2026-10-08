@@ -124,7 +124,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.routeAuth(w, r)
 
 	case strings.HasPrefix(r.URL.Path, "/api/q/"):
-		// Public write API (API-key auth). Always reaches the handler so a
+		// Public API (API-key auth). Always reaches the handler so a
 		// bad key gets a 401, not a session redirect.
 		s.servePublicApi(w, r)
 

@@ -3,7 +3,7 @@ import type { Api } from "../types"
 import { listApis } from "./lib/api"
 import { usePageTitle } from "./lib/title"
 
-// The APIs page: every write endpoint in one table, same shape as the
+// The APIs page: every endpoint (read or write) in one table, same shape as the
 // Databases page. Rows link to the API detail page (endpoint, key, params),
 // which is also where deletion lives.
 export function ApisPage() {
@@ -36,7 +36,7 @@ export function ApisPage() {
 				<div class="vstack gap-1 flex-grow-1">
 					<h1 class="h3 mb-0">APIs</h1>
 					<p class="text-body-secondary mb-0 small">
-						Write endpoints your other apps can call.
+						Endpoints your other apps can call to read or write data.
 					</p>
 				</div>
 				<a role="button" class="btn-primary small" href="/apis/new">
@@ -51,7 +51,7 @@ export function ApisPage() {
 				<p class="text-body-tertiary small mb-0">Loading…</p>
 			) : apis.length === 0 ? (
 				<p class="text-body-secondary mb-0">
-					No APIs yet. <a href="/apis/new">Create your first write endpoint</a>.
+					No APIs yet. <a href="/apis/new">Create your first endpoint</a>.
 				</p>
 			) : (
 				<div class="table-responsive">
@@ -80,6 +80,9 @@ export function ApisPage() {
 									</td>
 									<td class="font-monospace small text-nowrap">
 										/api/q/{q.name}
+										{q.kind && (
+											<span class="text-body-secondary ms-2">{q.kind}</span>
+										)}
 										{!q.hasApiKey && (
 											<span
 												class="text-warning-emphasis ms-2"

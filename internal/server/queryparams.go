@@ -61,7 +61,7 @@ func bearerKey(authHeader string) string {
 // validateApiSpec validates the request shape for create/update of an API
 // before touching the DB. It returns a cleaned spec or a validation error.
 // Unlike dashboards, an API also requires a valid public `name` slug and its
-// SQL must be a write statement (INSERT/UPDATE/DELETE).
+// SQL must be a read or a write statement (apiSQLKind).
 func validateApiSpec(a *Api) error {
 	a.Name = strings.TrimSpace(a.Name)
 	if !regexp.MustCompile(queryNamePattern).MatchString(a.Name) {
@@ -70,8 +70,8 @@ func validateApiSpec(a *Api) error {
 	if err := validateBoundSQL(a.Title, a.SQL, a.DatabaseID); err != nil {
 		return err
 	}
-	if !isWriteStatement(a.SQL) {
-		return fmt.Errorf("api SQL must be an INSERT, UPDATE, or DELETE")
+	if apiSQLKind(a.SQL) == "" {
+		return fmt.Errorf("%s", apiSQLKindError)
 	}
 	return nil
 }

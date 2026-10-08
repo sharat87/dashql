@@ -4,16 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Api is a write endpoint (INSERT/UPDATE/DELETE) exposed publicly at
-// /api/q/{name} and guarded by a Bearer API key. The key is stored as issued
+// Api is one SQL statement exposed publicly at POST /api/q/{name} and guarded
+// by a Bearer API key: a write (INSERT/UPDATE/DELETE) answering the rows it
+// affected, or a read (SELECT/WITH/VALUES/TABLE, see apiSQLKind) answering
+// its rows. The key is stored as issued
 // (migration 024) so the API's own page can show it at any time — it is the
 // one secret in the schema that is not hashed.
 type Api struct {
@@ -28,9 +33,12 @@ type Api struct {
 	ApiKey        string      `json:"apiKey,omitempty"` // only in single-api responses
 	SQL           string      `json:"sql,omitempty"`    // only in single-api responses
 	Params        []BindParam `json:"params,omitempty"`
+	// Kind is "read" or "write", derived from the SQL (apiSQLKind) whenever
+	// the row is read — never stored.
+	Kind string `json:"kind"`
 
 	// UserID is the owning user. Never serialized — it is internal plumbing so
-	// the public write API (which has no session user) can connect to the api's
+	// the public API (which has no session user) can connect to the api's
 	// database as the api's owner rather than as nobody.
 	UserID int64 `json:"-"`
 }
@@ -43,6 +51,7 @@ type apiListRow struct {
 	Description string `json:"description"`
 	DatabaseID  *int64 `json:"databaseId,omitempty"`
 	HasApiKey   bool   `json:"hasApiKey,omitempty"`
+	Kind        string `json:"kind"`
 }
 
 // --- persistence -----------------------------------------------------------
@@ -69,6 +78,7 @@ func (s *Server) fetchApi(ctx context.Context, userID, id int64) (*Api, error) {
 	}
 	// Names are pure f(SQL); types are the cached inference joined by name.
 	a.Params = joinParamTypes(a.SQL, []BindParam(stored))
+	a.Kind = apiSQLKind(a.SQL)
 	return &a, nil
 }
 
@@ -100,6 +110,7 @@ func (s *Server) fetchApiByKey(ctx context.Context, key string) (*Api, error) {
 	}
 	// Names are pure f(SQL); types are the cached inference joined by name.
 	a.Params = joinParamTypes(a.SQL, []BindParam(stored))
+	a.Kind = apiSQLKind(a.SQL)
 	return &a, nil
 }
 
@@ -143,7 +154,7 @@ func (s *Server) routeApiDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listApis(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
 		SELECT id, name, title, description, database_id,
-		       (api_key IS NOT NULL AND api_key <> '') AS has_api_key
+		       (api_key IS NOT NULL AND api_key <> '') AS has_api_key, sql
 		FROM apis WHERE user_id = $1 ORDER BY title
 	`, currentUser(r).ID)
 	if err != nil {
@@ -155,10 +166,12 @@ func (s *Server) listApis(w http.ResponseWriter, r *http.Request) {
 	list := []apiListRow{}
 	for rows.Next() {
 		var a apiListRow
-		if err := rows.Scan(&a.ID, &a.Name, &a.Title, &a.Description, &a.DatabaseID, &a.HasApiKey); err != nil {
+		var sql string
+		if err := rows.Scan(&a.ID, &a.Name, &a.Title, &a.Description, &a.DatabaseID, &a.HasApiKey, &sql); err != nil {
 			writeErr(w, err)
 			return
 		}
+		a.Kind = apiSQLKind(sql)
 		list = append(list, a)
 	}
 	if err := rows.Err(); err != nil {
@@ -193,12 +206,13 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 	// schema. The inference (Parse) IS the verification — a syntax/column/
 	// table error fails the save here with the Postgres message. It also
 	// verifies the selected database belongs to the user.
-	params, err := s.inferParamsForDB(r.Context(), uid, *a.DatabaseID, a.SQL)
+	params, err := s.inferApiParams(r.Context(), uid, *a.DatabaseID, a.SQL)
 	if err != nil {
 		writeInferErr(w, err)
 		return
 	}
 	a.Params = params
+	a.Kind = apiSQLKind(a.SQL)
 
 	if err := s.insertApiRow(r.Context(), uid, &a); err != nil {
 		if isUniqueViolation(err) {
@@ -264,7 +278,7 @@ func (s *Server) getApi(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	// Name the database this endpoint writes to, for the view page.
+	// Name the database this endpoint runs against, for the view page.
 	if a.DatabaseID != nil {
 		if row, err := s.fetchDatabase(r.Context(), currentUser(r).ID, *a.DatabaseID); err == nil {
 			a.DatabaseTitle = row.Title
@@ -307,12 +321,13 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 	// DB's schema. The inference (Parse) IS the verification — a syntax/
 	// column/table error fails the save here with the Postgres message. It
 	// also re-verifies the selected database belongs to the user.
-	params, err := s.inferParamsForDB(r.Context(), uid, *a.DatabaseID, a.SQL)
+	params, err := s.inferApiParams(r.Context(), uid, *a.DatabaseID, a.SQL)
 	if err != nil {
 		writeInferErr(w, err)
 		return
 	}
 	a.Params = params
+	a.Kind = apiSQLKind(a.SQL)
 
 	if err := s.updateApiRow(r.Context(), uid, a); err != nil {
 		if isUniqueViolation(err) {
@@ -372,10 +387,11 @@ func (s *Server) regenerateApiKey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"apiKey": key})
 }
 
-// --- public write API ------------------------------------------------------
+// --- public API ------------------------------------------------------------
 
-// servePublicApi handles POST /api/q/{name} — the API-key-protected write
-// endpoint consumed by external apps. Auth is the Bearer API key in the
+// servePublicApi handles POST /api/q/{name} — the API-key-protected endpoint
+// consumed by external apps: a write answers {ok, rowsAffected}, a read
+// {columns, rows, truncated} (runApiRead). Auth is the Bearer API key in the
 // Authorization header, and it comes first: the api is looked up by the
 // key, and only then is the name checked against it. So without a
 // valid key every name answers the same 401 — nobody can enumerate which
@@ -446,6 +462,28 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(r.Context())
 	sql, args := buildBoundSQL(a.SQL, binds, orderOf(a.Params))
+	if a.Kind == apiKindRead {
+		resp, n, err := runApiRead(r.Context(), conn, sql, args)
+		if err != nil {
+			var re apiReadError
+			if errors.As(err, &re) {
+				fail(http.StatusBadRequest, re.Error())
+				return
+			}
+			status, msg := runErrStatus(err)
+			fail(status, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+		s.recordApiCall(a.ID, http.StatusOK, "", raw, &n)
+		return
+	}
+	if a.Kind != apiKindWrite {
+		// Unreachable for a row saved through validateApiSpec; a row whose
+		// SQL is neither is refused rather than guessed at.
+		fail(http.StatusBadRequest, apiSQLKindError)
+		return
+	}
 	tag, err := conn.Exec(r.Context(), sql, args...)
 	if err != nil {
 		status, msg := runErrStatus(err)
@@ -458,4 +496,141 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 		"rowsAffected": n,
 	})
 	s.recordApiCall(a.ID, http.StatusOK, "", raw, &n)
+}
+
+// --- read APIs -------------------------------------------------------------
+
+// apiReadMaxRows caps the rows a read API answers with. A result past it is
+// clipped and the response says `truncated: true`; a caller that needs more
+// pages with its own $limit/$offset params.
+const apiReadMaxRows = 1000
+
+const (
+	apiKindRead  = "read"
+	apiKindWrite = "write"
+)
+
+const apiSQLKindError = "api SQL must be one SELECT (or WITH … SELECT, VALUES, TABLE) to read, or one INSERT, UPDATE or DELETE to write"
+
+// apiSQLKind classifies an API's SQL by its first keyword: INSERT/UPDATE/
+// DELETE (isWriteStatement) is a write; SELECT, WITH, VALUES or TABLE is a
+// read; anything else ("") is not an API. Like isWriteStatement it is a
+// guardrail, not the boundary: a read runs wrapped as a derived table in a
+// READ ONLY transaction (runApiRead), so a WITH … INSERT — which classifies
+// as a read — can never write, and inferApiParams refuses it at save time.
+func apiSQLKind(sql string) string {
+	s := strings.TrimLeft(sql, "( \t\r\n")
+	if s == "" {
+		return ""
+	}
+	if isWriteStatement(s) {
+		return apiKindWrite
+	}
+	end := 0
+	for end < len(s) && ((s[end] >= 'a' && s[end] <= 'z') || (s[end] >= 'A' && s[end] <= 'Z')) {
+		end++
+	}
+	switch strings.ToUpper(s[:end]) {
+	case "SELECT", "WITH", "VALUES", "TABLE":
+		return apiKindRead
+	}
+	return ""
+}
+
+// apiReadSQL wraps a read API's SQL as a derived table, which is how it
+// runs. Postgres takes any single query there but refuses a data-modifying
+// WITH (it must be top-level), so the wrap is also what makes the save-time
+// Prepare reject a WITH … INSERT. At most one trailing `;` is dropped first.
+func apiReadSQL(sql string) string {
+	sql = strings.TrimRight(sql, " \t\r\n")
+	sql = strings.TrimSuffix(sql, ";")
+	return "SELECT * FROM (\n" + sql + "\n) AS q"
+}
+
+// inferApiParams verifies an API's SQL against database dbID — the Prepare
+// that infers the param types IS the verification; nothing is executed —
+// and returns the params. A read is Prepared in the wrapped form it runs in,
+// so a data-modifying CTE fails the save with a message saying why.
+func (s *Server) inferApiParams(ctx context.Context, userID, dbID int64, sql string) ([]BindParam, error) {
+	switch apiSQLKind(sql) {
+	case apiKindWrite:
+		return s.inferParamsForDB(ctx, userID, dbID, sql)
+	case apiKindRead:
+		params, err := s.inferParamsForDB(ctx, userID, dbID, apiReadSQL(sql))
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && strings.Contains(pgErr.Message, "data-modifying") {
+			return nil, &databaseTitleError{"a read API cannot modify data (this WITH holds an INSERT, UPDATE or DELETE); a write API must start with INSERT, UPDATE or DELETE"}
+		}
+		return params, err
+	}
+	return nil, &databaseTitleError{apiSQLKindError}
+}
+
+// apiReadError is a result the read can't be answered as (rows are objects,
+// so two columns may not share a name) — surfaced as a 400.
+type apiReadError string
+
+func (e apiReadError) Error() string { return string(e) }
+
+// runApiRead runs a read API's bound SQL in a READ ONLY transaction, so
+// nothing it does can write or lock: a data-modifying CTE, a side-effecting
+// function or a FOR UPDATE fails with Postgres's own error. It answers
+// {columns, rows, truncated}: rows are objects keyed by column, values made
+// JSON-natural the way a script's db`…`.query sees them (scriptDBValue), at
+// most apiReadMaxRows of them. n is the number of rows returned, for the
+// receipt.
+func runApiRead(ctx context.Context, conn *pgx.Conn, sql string, args []any) (map[string]any, int64, error) {
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback(ctx) // read-only: there is nothing to commit
+
+	// One row past the cap says whether the result was clipped. The limit
+	// is a constant integer, so splicing it in is safe.
+	rows, err := tx.Query(ctx, apiReadSQL(sql)+" LIMIT "+strconv.Itoa(apiReadMaxRows+1), args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	fds := rows.FieldDescriptions()
+	cols := make([]string, len(fds))
+	seen := make(map[string]bool, len(fds))
+	for i, f := range fds {
+		if seen[f.Name] {
+			return nil, 0, apiReadError(fmt.Sprintf("two columns are named %q; alias each one distinctly, since rows are objects keyed by column", f.Name))
+		}
+		seen[f.Name] = true
+		cols[i] = f.Name
+	}
+	out := []map[string]any{}
+	truncated := false
+	for rows.Next() {
+		if len(out) == apiReadMaxRows {
+			truncated = true
+			break
+		}
+		vals, err := rows.Values()
+		if err != nil {
+			return nil, 0, err
+		}
+		row := make(map[string]any, len(vals))
+		for i, v := range vals {
+			jv, err := scriptDBValue(v, fds[i].DataTypeOID)
+			if err != nil {
+				return nil, 0, apiReadError(fmt.Sprintf("column %q: %v", cols[i], err))
+			}
+			row[cols[i]] = jv
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return map[string]any{
+		"columns":   cols,
+		"rows":      out,
+		"truncated": truncated,
+	}, int64(len(out)), nil
 }

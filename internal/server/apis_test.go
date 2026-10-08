@@ -42,13 +42,17 @@ func TestValidateApiSpecName(t *testing.T) {
 	}
 }
 
-// TestValidateApiSpecWriteSQL ensures an API's SQL must be a write statement.
-func TestValidateApiSpecWriteSQL(t *testing.T) {
+// TestValidateApiSpecSQLKind ensures an API's SQL must be a read or a write
+// statement — anything else (DDL, a bare word) is refused.
+func TestValidateApiSpecSQLKind(t *testing.T) {
 	dbID := int64(1)
 	valid := []string{
 		"INSERT INTO t (x) VALUES (1)",
 		"update t set x = 1 where id = 2",
 		"DELETE FROM t WHERE id = 1",
+		"SELECT * FROM t",
+		"with x as (select 1) select * from x",
+		"VALUES (1), (2)",
 	}
 	for _, sql := range valid {
 		a := &Api{Name: "u", Title: "T", SQL: sql, DatabaseID: &dbID}
@@ -56,9 +60,35 @@ func TestValidateApiSpecWriteSQL(t *testing.T) {
 			t.Errorf("sql %q rejected: %v", sql, err)
 		}
 	}
-	a := &Api{Name: "u", Title: "T", SQL: "SELECT * FROM t", DatabaseID: &dbID}
-	if err := validateApiSpec(a); err == nil {
-		t.Error("SELECT should be rejected for an api")
+	for _, sql := range []string{"CREATE TABLE t (id int)", "DROP TABLE t", "TRUNCATE t", "selectx"} {
+		a := &Api{Name: "u", Title: "T", SQL: sql, DatabaseID: &dbID}
+		if err := validateApiSpec(a); err == nil {
+			t.Errorf("sql %q should be rejected for an api", sql)
+		}
+	}
+}
+
+// TestApiSQLKind pins the first-keyword classification of an API's SQL.
+func TestApiSQLKind(t *testing.T) {
+	cases := map[string]string{
+		"INSERT INTO t (x) VALUES (1)":             apiKindWrite,
+		"  delete from t":                          apiKindWrite,
+		"SELECT 1":                                 apiKindRead,
+		"select*from t":                            apiKindRead,
+		"(SELECT 1) UNION (SELECT 2)":              apiKindRead,
+		"\n\tWITH x AS (SELECT 1) SELECT * FROM x": apiKindRead,
+		// Classified as a read — and so run read-only, where it fails.
+		"WITH x AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM x": apiKindRead,
+		"VALUES (1)":   apiKindRead,
+		"TABLE t":      apiKindRead,
+		"CREATE TABLE": "",
+		"":             "",
+		"   ":          "",
+	}
+	for sql, want := range cases {
+		if got := apiSQLKind(sql); got != want {
+			t.Errorf("apiSQLKind(%q) = %q, want %q", sql, got, want)
+		}
 	}
 }
 

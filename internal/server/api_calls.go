@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Receipts for the public write endpoints (migration 036). servePublicApi
+// Receipts for the public API endpoints (migration 036). servePublicApi
 // records one per call once the key has resolved to an api; the api's page
 // and the agent's get_api_calls read them back.
 
