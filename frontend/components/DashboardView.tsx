@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { ComponentChildren } from "preact"
 import type { Param, RunResult, SortSpec, Widget } from "../types"
+import { saveFile } from "./lib/api"
+import { titleSlug } from "./lib/slug"
 import { localTimeZoneAbbr } from "./lib/time"
 import { Markdown } from "./Markdown"
 import { Modal } from "./Modal"
@@ -67,6 +69,8 @@ function renderWidget(
 	}) => Promise<RunResult>,
 	onRunningChange: (running: boolean) => void,
 	actOnWidget: ActWidget,
+	exportTable: (index: number) => (sort: SortSpec | null) => Promise<void>,
+	fileStem: string,
 ) {
 	if (w.type === "markdown") {
 		return (
@@ -76,7 +80,7 @@ function renderWidget(
 		)
 	}
 	if (w.type === "data") {
-		return <DataWidget key={i} widget={w} />
+		return <DataWidget key={i} widget={w} fileName={`${fileStem}-${i}.csv`} />
 	}
 	return (
 		<TableWidget
@@ -86,6 +90,7 @@ function renderWidget(
 			run={runTable(i)}
 			onRunningChange={onRunningChange}
 			act={(action, rows) => actOnWidget(i, action, rows)}
+			exportCsv={exportTable(i)}
 		/>
 	)
 }
@@ -143,6 +148,14 @@ export type ActWidget = (
 	rows: Record<string, unknown>[],
 ) => Promise<unknown>
 
+// Downloads one table widget, every row, as CSV with the page's param values
+// and the table's own sort.
+export type ExportWidget = (
+	index: number,
+	sort: SortSpec | undefined,
+	params: Record<string, unknown>,
+) => Promise<void>
+
 // DashboardView lays out `header`, the shared param form, and the widgets
 // pane. `notice` replaces the widgets when there is something to say instead
 // (no widgets, a load error).
@@ -152,6 +165,8 @@ export function DashboardView({
 	widgets,
 	runWidget,
 	actOnWidget,
+	exportWidget,
+	title,
 	header,
 	notice,
 }: {
@@ -160,6 +175,9 @@ export function DashboardView({
 	widgets: Widget[]
 	runWidget: RunWidget
 	actOnWidget: ActWidget
+	exportWidget: ExportWidget
+	// The dashboard's title, which names its downloads.
+	title: string
 	header: ComponentChildren
 	notice: ComponentChildren
 }) {
@@ -171,6 +189,12 @@ export function DashboardView({
 	function runTable(index: number) {
 		return (opts: { sort?: SortSpec; limit: number; offset: number }) =>
 			runWidget(index, opts, paramsBody(params, values))
+	}
+
+	// The same for a table's CSV download.
+	function exportTable(index: number) {
+		return (sort: SortSpec | null) =>
+			exportWidget(index, sort ?? undefined, paramsBody(params, values))
 	}
 
 	return (
@@ -203,7 +227,7 @@ export function DashboardView({
 									</td>
 								</tr>
 							))}
-							<tr>
+							<tr class="d-print-none">
 								<td colspan="2">
 									<button
 										type="submit"
@@ -223,7 +247,16 @@ export function DashboardView({
 			<div class={"flex-fill overflow-auto min-h-0"}>
 				{notice ??
 					widgets.map((w, i) =>
-						renderWidget(w, i, epoch, runTable, setTableRunning, actOnWidget),
+						renderWidget(
+							w,
+							i,
+							epoch,
+							runTable,
+							setTableRunning,
+							actOnWidget,
+							exportTable,
+							titleSlug(title),
+						),
 					)}
 			</div>
 		</div>
@@ -315,6 +348,8 @@ interface TableWidgetProps {
 		action: "delete" | "update",
 		rows: Record<string, unknown>[],
 	) => Promise<unknown>
+	// Downloads this table, every row, as CSV in the given sort.
+	exportCsv: (sort: SortSpec | null) => Promise<void>
 }
 
 // TableWidget owns one table widget's run/sort/page state and renders it
@@ -327,6 +362,7 @@ function TableWidget({
 	run,
 	onRunningChange,
 	act,
+	exportCsv,
 }: TableWidgetProps) {
 	const [result, setResult] = useState<RunResult | null>(null)
 	const [running, setRunning] = useState(false)
@@ -458,6 +494,7 @@ function TableWidget({
 					onToggleSort={toggleSort}
 					onPage={onPage}
 					actions={actions}
+					onExport={() => exportCsv(sort)}
 				/>
 			)}
 			{actions && result && selected.size > 0 && (
@@ -527,7 +564,7 @@ function SelectionBar({
 	const rows = [...actions.selected].sort((a, b) => a - b)
 	return (
 		<div
-			class="position-sticky bottom-0 bg-body border-top hstack flex-wrap gap-2 px-3 py-2"
+			class="position-sticky bottom-0 bg-body border-top hstack flex-wrap gap-2 px-3 py-2 d-print-none"
 			style={{ zIndex: 2 }}
 		>
 			<span class="small">{rows.length} selected</span>
@@ -746,6 +783,7 @@ function TableWidgetBody({
 	onToggleSort,
 	onPage,
 	actions,
+	onExport,
 }: {
 	result: RunResult | null
 	sort: SortSpec | null
@@ -753,6 +791,7 @@ function TableWidgetBody({
 	onToggleSort: (col: number) => void
 	onPage: (offset: number) => void
 	actions: TableActions | null
+	onExport: () => Promise<void>
 }) {
 	if (!result) {
 		return (
@@ -798,7 +837,7 @@ function TableWidgetBody({
 						{actions && (
 							<th
 								scope="col"
-								class="position-sticky top-0 bg-body"
+								class="position-sticky top-0 bg-body d-print-none"
 								style={{ zIndex: 2, width: "1px" }}
 							>
 								<input
@@ -845,7 +884,7 @@ function TableWidgetBody({
 						{actions && (
 							<th
 								scope="col"
-								class="position-sticky top-0 bg-body d-none d-lg-table-cell"
+								class="position-sticky top-0 bg-body d-none d-lg-table-cell d-print-none"
 								style={{ zIndex: 2, width: "1px" }}
 								aria-label="Actions"
 							/>
@@ -856,7 +895,7 @@ function TableWidgetBody({
 					{result.rows.map((row, i) => (
 						<tr key={i}>
 							{actions && (
-								<td>
+								<td class="d-print-none">
 									<input
 										class="form-check-input"
 										type="checkbox"
@@ -878,7 +917,7 @@ function TableWidgetBody({
 								</td>
 							))}
 							{actions && (
-								<td class="d-none d-lg-table-cell text-nowrap">
+								<td class="d-none d-lg-table-cell text-nowrap d-print-none">
 									{actions.canEdit && (
 										<button
 											type="button"
@@ -914,7 +953,10 @@ function TableWidgetBody({
 							colspan={result.columns.length + (actions ? 2 : 0)}
 							class="text-body-secondary"
 						>
-							{rowCountText(result)}
+							<div class="hstack flex-wrap gap-2">
+								<span>{rowCountText(result)}</span>
+								<CsvButton onExport={onExport} />
+							</div>
 						</td>
 					</tr>
 				</tfoot>
@@ -935,16 +977,68 @@ function rowCountText(result: RunResult): string {
 	return `Showing ${first}–${last} of ${total}`
 }
 
+// CsvButton sits in a table's footer and downloads the table as CSV — for a
+// SQL table every row, not just the page. A failed download says why beside
+// it until the next try.
+function CsvButton({ onExport }: { onExport: () => Promise<void> | void }) {
+	const [busy, setBusy] = useState(false)
+	const [error, setError] = useState("")
+
+	async function click() {
+		setBusy(true)
+		setError("")
+		try {
+			await onExport()
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Download failed")
+		} finally {
+			setBusy(false)
+		}
+	}
+
+	return (
+		<span class="hstack flex-wrap gap-2 d-print-none">
+			<button
+				type="button"
+				class="btn btn-link p-0 small text-decoration-none"
+				title="Download as CSV"
+				disabled={busy}
+				onClick={click}
+			>
+				<i class="bi bi-download" />
+				{busy ? "Downloading…" : "CSV"}
+			</button>
+			{error && <span class="small text-danger">{error}</span>}
+		</span>
+	)
+}
+
+// toCsv renders rows as CSV text (RFC 4180): a header of column names, then
+// one line per row. A cell is quoted when it holds a comma, a quote or a line
+// break; null is the empty cell; objects are written as JSON.
+function toCsv(columns: string[], rows: unknown[][]): string {
+	const cell = (v: unknown): string => {
+		if (v === null || v === undefined) return ""
+		const s = typeof v === "object" ? JSON.stringify(v) : String(v)
+		return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+	}
+	return [columns, ...rows].map((r) => r.map(cell).join(",") + "\r\n").join("")
+}
+
 // DataWidget renders a {type:"data"} widget — rows the dashboard code
 // computed itself (`rowsToTable(rows)`, capped at 1000 server-side) straight
 // from the evaluated layout: no server call, no pager. Sorting is entirely
 // client-side (header click cycles asc → desc → none, same as TableWidget),
 // and reuses the same cell formatting/alignment (`cellDisplay`,
 // `isNumericType`) so a data widget looks identical to a SQL table widget.
+//
+// Its CSV download is built here from the rows in hand, in the order shown.
 export function DataWidget({
 	widget,
+	fileName,
 }: {
 	widget: Extract<Widget, { type: "data" }>
+	fileName: string
 }) {
 	const [sort, setSort] = useState<SortSpec | null>(null)
 
@@ -1050,6 +1144,27 @@ export function DataWidget({
 						</tr>
 					))}
 				</tbody>
+				<tfoot>
+					<tr>
+						<td colspan={widget.columns.length} class="text-body-secondary">
+							<div class="hstack flex-wrap gap-2">
+								<span>
+									{rows.length} {rows.length === 1 ? "row" : "rows"}
+								</span>
+								<CsvButton
+									onExport={() =>
+										saveFile(
+											new Blob([toCsv(widget.columns, rows)], {
+												type: "text/csv;charset=utf-8",
+											}),
+											fileName,
+										)
+									}
+								/>
+							</div>
+						</td>
+					</tr>
+				</tfoot>
 			</table>
 		</div>
 	)
@@ -1073,7 +1188,7 @@ function Pager({
 	const last = result.offset + result.rows.length
 
 	return (
-		<div class="hstack gap-2 flex-wrap p-3 pt-2">
+		<div class="hstack gap-2 flex-wrap p-3 pt-2 d-print-none">
 			<button
 				type="button"
 				class="btn btn-outline-secondary small"

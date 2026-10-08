@@ -88,6 +88,15 @@ must change exactly one database row, or nothing is changed. That catches a
 Everything else about a dashboard stays read-only: actions run only through
 their own endpoint, and only as the saved code declares them.
 
+**Take it with you.** Every table has a CSV link in its footer. For a SQL
+table it downloads every row, not just the page on screen: the same params
+and sort, run read-only on the server, up to 100,000 rows. A table with more
+rows than that is refused, not cut short — narrow it with a param. A
+`rowsToTable` table downloads the rows already on the page, in the order
+shown. The Print button (or the browser's own print) prints the dashboard
+alone: the navigation, the sidebar and every control drop away, and the
+widgets print in full rather than clipped to one screen.
+
 Saving verifies the dashboard: the code must evaluate, every ``db`Title` ``
 must resolve to one of your databases, every table's SQL must parse against
 its database, and so must its actions, whose `$names` must be columns of the

@@ -1193,3 +1193,30 @@ details > summary
 // Load boostrap-icons.scss directly so the `.bi` classes get their @font-face
 // and glyph map back (fonts are copied to dist/fonts by build.mjs).
 @import "bootstrap-icons/font/bootstrap-icons"
+
+// Printing. A dashboard prints as its title, params and widgets: the app's
+// navigation, the edit sidebar and every control carry `d-print-none`, and
+// the one-viewport shell lets go so the widget pane prints in full rather
+// than clipped to a screen of its own scroll. Paper is light whatever the
+// screen's theme (every token is a light-dark() pair). Last in the file, so
+// it beats the display utilities (d-lg-*) at equal specificity.
+@media print
+	:root
+		color-scheme: light
+	.d-print-none
+		display: none !important
+	html, body, #app, .h-100, .min-h-0, .overflow-auto, .overflow-hidden, .overflow-y-auto, .query-form-split, .query-form-pane
+		height: auto !important
+		max-height: none !important
+		overflow: visible !important
+	// A sticky header would print once over the first rows of every page;
+	// the browser repeats a <thead> per page by itself.
+	.position-sticky
+		position: static !important
+	// The row count prints once, at the end, not at the foot of every page.
+	tfoot
+		display: table-row-group
+	// Chrome leaves a form control out of the header it repeats on each
+	// page, so a column's sort button prints as its bare label.
+	thead button
+		display: contents !important

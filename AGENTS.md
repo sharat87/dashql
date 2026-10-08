@@ -126,7 +126,8 @@ work.
 
 ## API contract
 
-- `/api/*` returns JSON — **including every error**. Write responses with
+- `/api/*` returns JSON — **including every error** (the one success body
+  that isn't is a dashboard's CSV export, below). Write responses with
   `writeJSON` / `writeJSONError` (helpers.go), never `http.Error` or
   `http.NotFound`: those force `Content-Type: text/plain` and silently
   overwrite one set beforehand, so the body looks like JSON while the header
@@ -177,7 +178,12 @@ work.
     (the single response carries `widgets`, the evaluated layout),
     `POST /api/dashboards/{id}/run` `{widget?, params?, sort?, limit?, offset?}`
     (one table per call, by index into `widgets`; paged, read-only),
-    `POST /api/dashboards/{id}/action` `{widget, action, rows}` (runs a
+    `POST /api/dashboards/{id}/export` `{widget, params?, sort?}` (that
+    table, every row, as a `text/csv` attachment named
+    `{title-slug}-{widget}.csv` — the one `/api/*` success body that is not
+    JSON; every refusal before the first byte is still a JSON error, and a
+    failure mid-stream aborts the connection rather than ending the file
+    early), `POST /api/dashboards/{id}/action` `{widget, action, rows}` (runs a
     table's `delete` or `update` statement from the SAVED code on rows sent
     as column → value: one transaction, each row must affect exactly one
     database row or nothing changes and it is a `409`; update takes one row,
@@ -275,6 +281,19 @@ work.
 - The view page is a fixed header + shared param form with one scrolling
   pane of widgets beneath; each SQL table runs, sorts and pages on its own,
   and data/markdown widgets render straight from the evaluated layout.
+- Export (`dashboard_export.go`): each table's footer has a CSV button. A
+  SQL table downloads through `/export` — `/run`'s read-only transaction,
+  params and sort, no paging, rows streamed through `encoding/csv` as they
+  are read, capped at 100000 (`maxExportRows`). The cap refuses, never
+  truncates: a bounded count in the same transaction 400s a bigger table
+  before any CSV is written. A data widget's CSV is built client-side from
+  the rows in hand, in the order shown (`toCsv` in `DashboardView.tsx`).
+  Print is the browser's own: the header's Print button calls
+  `window.print()`, and the `@media print` block at the end of
+  `styles.sass` hides everything marked `d-print-none` (the app sidebar,
+  the edit sidebar, buttons, pagers, selection controls) and lets the
+  one-viewport shell grow so the widgets print in full. A new control on
+  the view page needs `d-print-none`.
 - There is no separate edit page: `/d/{id}/{slug}/edit` is the same live
   view with the edit sidebar beside it (`DashboardSidebar.tsx`: Agent,
   Schema, Form) — see *The agent* for how that sidebar works.

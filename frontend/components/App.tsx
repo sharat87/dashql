@@ -322,7 +322,7 @@ function Shell({
 				{/* Desktop: resizable sidebar column */}
 				<div
 					ref={sidebarRef}
-					class="d-none d-lg-block position-relative border-end bg-body-tertiary overflow-hidden"
+					class="d-none d-lg-block position-relative border-end bg-body-tertiary overflow-hidden d-print-none"
 					style={{ width: `${sidebarWidth}px`, flexShrink: 0 }}
 				>
 					<Sidebar
@@ -345,7 +345,7 @@ function Shell({
 				<div class="flex-fill vstack" style={{ minWidth: 0 }}>
 					{/* Phone-only top strip with the drawer toggle. It is in the
 					    flow (not floating) so page headers never sit under it. */}
-					<div class="d-lg-none d-flex align-items-center gap-2 border-bottom bg-body-tertiary px-2 py-1 flex-shrink-0">
+					<div class="d-lg-none d-flex align-items-center gap-2 border-bottom bg-body-tertiary px-2 py-1 flex-shrink-0 d-print-none">
 						<button
 							type="button"
 							class="btn-outline-secondary small"

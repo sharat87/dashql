@@ -189,7 +189,7 @@ function AgentPaneOpener({ onOpen }: { onOpen: () => void }) {
 	return (
 		<button
 			type="button"
-			class="btn btn-primary agent-pane-open"
+			class="btn btn-primary agent-pane-open d-print-none"
 			aria-label="Show the agent"
 			title="Show the agent"
 			onClick={onOpen}

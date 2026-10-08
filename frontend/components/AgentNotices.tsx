@@ -15,7 +15,7 @@ export function AgentNotices({
 	if (notices.length === 0) return null
 	return (
 		<div
-			class="position-fixed bottom-0 end-0 vstack gap-2 p-3"
+			class="position-fixed bottom-0 end-0 vstack gap-2 p-3 d-print-none"
 			style={{ zIndex: 1045, width: "min(100%, 24rem)" }}
 			aria-live="polite"
 		>

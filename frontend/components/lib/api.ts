@@ -222,6 +222,50 @@ export function runDashboard(
 	})
 }
 
+// exportDashboard downloads one SQL table of the saved dashboard as CSV —
+// every row (up to the server's export cap), with the params and sort the
+// table is shown with. The endpoint answers with a file, not JSON, so the
+// body is saved through a blob URL; a refusal (too many rows, a bad query)
+// is still a JSON error, thrown with its message.
+export async function exportDashboard(
+	id: number | string,
+	body: {
+		widget: number
+		params: Record<string, unknown>
+		sort?: SortSpec
+	},
+): Promise<void> {
+	const res = await fetch(`/api/dashboards/${id}/export`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify(body),
+	})
+	if (res.status === 401) {
+		window.location.assign("/login")
+		throw new Error("Session expired")
+	}
+	if (!res.ok) {
+		const data = await res.json().catch(() => null)
+		throw new Error(data?.error || `export failed (${res.status})`)
+	}
+	const disposition = res.headers.get("Content-Disposition") ?? ""
+	const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "export.csv"
+	saveFile(await res.blob(), name)
+}
+
+// saveFile hands the browser a file to save, through a detached
+// <a download> on a blob URL (detached, so the app's link interceptor never
+// sees the click).
+export function saveFile(blob: Blob, name: string) {
+	const url = URL.createObjectURL(blob)
+	const a = document.createElement("a")
+	a.href = url
+	a.download = name
+	a.click()
+	// Revoked later, not at once: some browsers start the save asynchronously.
+	setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+
 // dashboardAction runs one of a saved dashboard table's actions on rows as the
 // table showed them (column → value; for update, one row with the edited
 // fields replaced). The server takes the statement from the saved code, runs

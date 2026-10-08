@@ -158,11 +158,13 @@ func (s *Server) routeDashboards(w http.ResponseWriter, r *http.Request) {
 }
 
 // routeDashboardDetail handles /api/dashboards/{id} plus its sub-resources
-// (run, action). Sub-paths are matched by suffix.
+// (run, export, action). Sub-paths are matched by suffix.
 func (s *Server) routeDashboardDetail(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/run") && r.Method == http.MethodPost:
 		s.runDashboard(w, r)
+	case strings.HasSuffix(r.URL.Path, "/export") && r.Method == http.MethodPost:
+		s.exportDashboard(w, r)
 	case strings.HasSuffix(r.URL.Path, "/action") && r.Method == http.MethodPost:
 		s.dashboardAction(w, r)
 	default:

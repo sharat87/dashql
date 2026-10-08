@@ -11,6 +11,7 @@ import {
 import {
 	CHANGED_EVENT,
 	dashboardAction,
+	exportDashboard,
 	getDashboard,
 	runDashboard,
 } from "./lib/api"
@@ -190,26 +191,40 @@ function LiveDashboard({
 			actOnWidget={(index, action, rows) =>
 				dashboardAction(dashboard.id, { widget: index, action, rows })
 			}
+			exportWidget={(index, sort, body) =>
+				exportDashboard(dashboard.id, { widget: index, params: body, sort })
+			}
+			title={dashboard.title}
 			header={
 				<header class="vstack flex-grow-0 gap-1 m-3">
 					<div class="hstack flex-wrap gap-2">
 						<h1 class="h3 mb-0">{dashboard.title}</h1>
 						<span class="flex-grow-1" />
-						<button
-							type="button"
-							class="btn btn-outline-primary small"
-							disabled={run.running}
-							onClick={run.refresh}
-						>
-							<i class="bi bi-arrow-clockwise" />
-							{run.running ? "Refreshing…" : "Refresh"}
-						</button>
-						<EditToggle
-							editing={editing}
-							viewHref={detailRoute(dashboard.id, dashboard.title)}
-							editHref={editRoute(dashboard.id, dashboard.title)}
-							onClose={onClose}
-						/>
+						<div class="hstack gap-2 d-print-none">
+							<button
+								type="button"
+								class="btn btn-outline-primary small"
+								disabled={run.running}
+								onClick={run.refresh}
+							>
+								<i class="bi bi-arrow-clockwise" />
+								{run.running ? "Refreshing…" : "Refresh"}
+							</button>
+							<button
+								type="button"
+								class="btn btn-outline-secondary small"
+								onClick={() => window.print()}
+							>
+								<i class="bi bi-printer" />
+								Print
+							</button>
+							<EditToggle
+								editing={editing}
+								viewHref={detailRoute(dashboard.id, dashboard.title)}
+								editHref={editRoute(dashboard.id, dashboard.title)}
+								onClose={onClose}
+							/>
+						</div>
 					</div>
 					{dashboard.description && (
 						<p class="text-body-secondary mb-0 text-break">

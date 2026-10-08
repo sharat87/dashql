@@ -31,8 +31,8 @@ export function SidebarPage({
 				<div class="query-form-pane d-flex flex-column">{main}</div>
 				{editing && (
 					<>
-						<div class="query-form-divider" aria-hidden="true" />
-						<div class="query-form-pane d-flex flex-column position-relative">
+						<div class="query-form-divider d-print-none" aria-hidden="true" />
+						<div class="query-form-pane d-flex flex-column position-relative d-print-none">
 							<a
 								class="btn-close agent-pane-close d-block"
 								href={closeHref}

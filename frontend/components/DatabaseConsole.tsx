@@ -102,6 +102,7 @@ export function DatabaseConsole({
 								columns: result.columns,
 								rows: result.rows,
 							}}
+							fileName="query.csv"
 						/>
 					)}
 				</div>
