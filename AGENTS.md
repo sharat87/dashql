@@ -503,7 +503,7 @@ work.
 
 - Minimal env vars. `.env` holds `DB_URL`, `DEEPINFRA_API_KEY` + `AGENT_MODEL`
   (agent chat: the key and the model id every agent uses), `RESEND_API_KEY`
-  + `RESEND_FROM` (verification and reset mail), `RESEND_WEBHOOK_SECRET`
+  + `RESEND_FROM` (verification, reset and script-failure mail), `RESEND_WEBHOOK_SECRET`
   (the Svix secret for the inbound-email webhook — a different secret from
   the sending key, and that endpoint's only authorization), and `BASE_URL`
   (the public origin, used for emailed links). All seven are
