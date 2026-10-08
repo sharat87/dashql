@@ -492,6 +492,17 @@ function ApprovalList({
 	)
 }
 
+// The SQL text of an execute_sql call, or "" for any other tool.
+function callSQL(name: string, argsJson: string): string {
+	if (name !== "execute_sql") return ""
+	try {
+		const args = JSON.parse(argsJson) as { sql?: unknown }
+		return typeof args.sql === "string" ? args.sql.trim() : ""
+	} catch {
+		return ""
+	}
+}
+
 function MessageBubble({
 	msg,
 	labels,
@@ -539,9 +550,13 @@ function MessageBubble({
 					const failed =
 						result !== undefined &&
 						(result.startsWith("error") || result.startsWith("status: error"))
+					const denied = result?.startsWith("denied") ?? false
+					// SQL the agent ran (or asked to) opens to show the statement
+					// itself, so the history says exactly what was approved or denied.
+					const sql = callSQL(tc.function.name, tc.function.arguments)
 					// A call with a result opens to show it; one still pending
 					// (awaiting approval, or cut short) has nothing to show yet.
-					if (result === undefined) {
+					if (result === undefined && !sql) {
 						return (
 							<div
 								key={i}
@@ -552,23 +567,37 @@ function MessageBubble({
 							</div>
 						)
 					}
+					const icon = failed
+						? "bi-exclamation-circle"
+						: denied
+							? "bi-x-circle"
+							: "bi-wrench-adjustable"
 					return (
 						<details key={i} class="small text-body-secondary">
 							<summary
 								class={`d-flex align-items-center gap-1 ${failed ? "text-danger" : ""}`}
 								style={{ cursor: "pointer" }}
 							>
-								<i
-									class={`bi ${failed ? "bi-exclamation-circle" : "bi-wrench-adjustable"}`}
-								/>
+								<i class={`bi ${icon}`} />
 								{label}
+								{denied && " (denied)"}
 							</summary>
-							<pre
-								class="bg-body-secondary p-2 rounded mt-1 mb-0 overflow-auto"
-								style={{ whiteSpace: "pre-wrap", maxHeight: "16rem" }}
-							>
-								{result}
-							</pre>
+							{sql && (
+								<pre
+									class="bg-body-secondary p-2 rounded mt-1 mb-0 overflow-auto"
+									style={{ whiteSpace: "pre-wrap", maxHeight: "16rem" }}
+								>
+									{sql}
+								</pre>
+							)}
+							{result !== undefined && (
+								<pre
+									class="bg-body-secondary p-2 rounded mt-1 mb-0 overflow-auto"
+									style={{ whiteSpace: "pre-wrap", maxHeight: "16rem" }}
+								>
+									{result}
+								</pre>
+							)}
 						</details>
 					)
 				})}
