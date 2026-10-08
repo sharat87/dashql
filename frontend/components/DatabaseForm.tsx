@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { SchemaTable } from "../types"
+import { DatabaseConsole } from "./DatabaseConsole"
 import {
 	AgentSplitPane,
 	EntityAgentPane,
@@ -16,6 +17,7 @@ import {
 import { usePageTitle } from "./lib/title"
 import { Modal } from "./Modal"
 import { SchemaPane } from "./SchemaPane"
+import { Tabs } from "./Tabs"
 
 interface DatabaseFormProps {
 	mode: "create" | "edit"
@@ -77,11 +79,14 @@ function parseUrlSpec(raw: string): Omit<DatabaseSpec, "title"> {
 // edit means "keep the stored one" (the server never returns it).
 //
 // Create stays the narrow form it always was — there is nothing yet for an
-// agent to look at or a schema to show. Edit mode adds the same right-hand
-// Agent/Schema split every other edit page has: the agent, focused on this
-// database, can inspect and change the live schema (DDL, run only after
-// approval); the Schema tab shows it and refetches after every agent turn
-// since the agent may have changed it.
+// agent to look at or a schema to show. An existing database's page is a DB
+// client: its left pane has two tabs, Console (the default — a SQL console,
+// DatabaseConsole) and Connection (this form), and beside it the same
+// right-hand Agent/Schema split every other edit page has: the agent, focused
+// on this database, writes SQL for the console and can inspect and change the
+// live schema itself (run only after approval); the Schema tab shows it and
+// refetches after every agent turn and console run, since either may have
+// changed it.
 export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 	const [title, setTitle] = useState("")
 	// The saved title, for the tab — not the field, which changes as you type.
@@ -107,6 +112,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 	// it. schemaVersion is bumped after every agent turn (it may have changed
 	// the schema) so the Schema tab's effect refetches.
 	const [rightTab, setRightTab] = useState<"agent" | "schema">("agent")
+	const [leftTab, setLeftTab] = useState<"console" | "connection">("console")
 	const [agentShown, toggleAgent] = useAgentPane()
 	const [schema, setSchema] = useState<SchemaTable[] | null>(null)
 	const [schemaLoading, setSchemaLoading] = useState(false)
@@ -116,10 +122,13 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 	// Focus targets.
 	const titleRef = useRef<HTMLInputElement | null>(null)
 
-	// Focus the name field once the form is ready (not while loading).
+	// Focus the name field once the form is ready (not while loading) — on an
+	// existing database, when its Connection tab is opened (the console
+	// focuses its own editor).
 	useEffect(() => {
-		if (!loading) titleRef.current?.focus()
-	}, [loading])
+		if (!loading && (mode === "create" || leftTab === "connection"))
+			titleRef.current?.focus()
+	}, [loading, mode, leftTab])
 
 	// Load the existing database when editing.
 	useEffect(() => {
@@ -298,9 +307,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 
 	const formSection = (
 		<>
-			<h1 class="h3 mb-4">
-				{mode === "create" ? "New database" : "Edit database"}
-			</h1>
+			{mode === "create" && <h1 class="h3 mb-4">New database</h1>}
 
 			<form onSubmit={handleSubmit} class="vstack gap-4">
 				{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
@@ -460,9 +467,34 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 	return (
 		<div class="h-100 overflow-auto">
 			<div class="query-form-split">
-				{/* Left: the database form. */}
-				<div class="query-form-pane">
-					<div class="container py-4">{formSection}</div>
+				{/* Left: the console and the connection form. */}
+				<div class="query-form-pane d-flex flex-column">
+					<h1 class="h5 px-3 pt-3 mb-0 text-truncate">{savedTitle}</h1>
+					<Tabs
+						label="Database"
+						activeKey={leftTab}
+						onTabChange={(k) => setLeftTab(k as "console" | "connection")}
+						tabs={[
+							{
+								key: "console",
+								label: "Console",
+								bodyClass: "d-flex flex-column",
+								children: (
+									<DatabaseConsole
+										databaseId={editId ?? ""}
+										active={leftTab === "console"}
+										onRan={() => setSchemaVersion((v) => v + 1)}
+									/>
+								),
+							},
+							{
+								key: "connection",
+								label: "Connection",
+								bodyClass: "container py-4 overflow-auto",
+								children: formSection,
+							},
+						]}
+					/>
 				</div>
 
 				<AgentSplitPane
@@ -488,7 +520,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 					<EntityAgentPane
 						focus={{ kind: "database", id: Number(editId) }}
 						onChanged={() => setSchemaVersion((v) => v + 1)}
-						intro="Ask about this database's schema, or tell me what to change — add a column, create or drop an index, write or edit a trigger. I show you every statement and run it only after you approve."
+						intro="Ask me to write a query for the console, explain this database's schema, or change it — add a column, create or drop an index, write or edit a trigger. Anything I run myself I show you first and run only after you approve."
 						placeholder="What should we look at or change?"
 					/>
 				</AgentSplitPane>

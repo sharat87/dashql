@@ -22,6 +22,12 @@ database by **title**, with a template tag — ``db`Analytics` `` — and never
 touch credentials. Renaming a database rewrites the tag everywhere it is
 used, and a database still referenced by something can't be deleted.
 
+A database's page is a small DB client. Its **Console** tab runs whatever SQL
+you type (Run, or Cmd/Ctrl+Enter) — any statements, read-write, in one
+transaction, 60s, up to 1000 rows of the last statement's result — with the
+agent and the schema beside it, so you can ask for a query and paste it in.
+The **Connection** tab is the connection form.
+
 ### Dashboards — JavaScript that describes widgets
 
 A dashboard is a `function main()` (async allowed) returning one widget or an

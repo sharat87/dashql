@@ -490,7 +490,10 @@ func (t *threadTarget) focusContext(ctx context.Context) string {
 		if err != nil {
 			body = notFoundOr(err, "database")
 		} else {
-			body = fmt.Sprintf("db`%s` (id %d) — %s@%s:%d/%s; its schema index is under # WORKSPACE", row.Title, row.ID, row.User, row.Host, row.Port, row.Database.Database)
+			body = fmt.Sprintf("db`%s` (id %d) — %s@%s:%d/%s; its schema index is under # WORKSPACE.\n"+
+				"This page has a SQL console where the user runs SQL themselves. When they want a query to run "+
+				"or keep there, give it in a sql code block for them to paste; execute_sql only what they ask you to run.",
+				row.Title, row.ID, row.User, row.Host, row.Port, row.Database.Database)
 		}
 	}
 	if strings.HasPrefix(body, "error: no ") {

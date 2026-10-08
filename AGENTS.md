@@ -186,7 +186,16 @@ work.
     database id — `databases` lists the titles its code names.
   - Databases: `GET|POST /api/databases`, `GET|PUT|DELETE /api/databases/{id}`,
     `POST /api/databases/schema` `{databaseId}` (DDL dump: tables with constraints, indexes
-    and triggers, then trigger functions — `kind` is `table` or `function`).
+    and triggers, then trigger functions — `kind` is `table` or `function`),
+    `POST /api/databases/{id}/query` `{sql}` (the page's SQL console: the
+    owner's own SQL, any statements, read-write, one transaction, 60s —
+    `runDatabaseSQL` in `agent_sql.go`, the executor `execute_sql` uses too;
+    `database_console.go`). It answers the LAST statement's result:
+    `{columns, rows, truncated, command, rowsAffected, statements}`, rows as
+    arrays of Postgres text (null for NULL), at most 1000 (`truncated` past
+    that), each cell cut at 10000 chars; `columns` is empty for a statement
+    without rows. Any failure is a `400` with the message and rolls the whole
+    call back; another user's database is a `404`.
   - The agent's threads: `GET /api/agent/threads` (`?focusKind=&focusId=`
     filters to the threads opened from one entity's page),
     `GET|DELETE /api/agent/threads/{id}` (the GET carries `messages`,
@@ -428,9 +437,16 @@ work.
   like any save), the page never previews them, and a newer version of the
   row replaces the form's fields unless they hold edits, in which case it is
   offered. Closing the sidebar with a dirty form asks first. `…/new` is the
-  same page with nothing to show yet. Databases keep a plain form page with
-  a collapsible agent pane (`AgentSplitPane`, `useAgentPane`): the agent
-  never edits a connection, so that form really is the only editor.
+  same page with nothing to show yet. A database's page
+  (`DatabaseForm.tsx`) is a DB client instead: its left pane has two tabs,
+  Console (the default — `DatabaseConsole.tsx`, the SQL console above, its
+  results in the dashboards' `DataWidget`) and Connection (the form), beside
+  a collapsible agent pane (`AgentSplitPane`, `useAgentPane`) whose Schema
+  tab refetches after every agent turn and console run. The agent's focus on
+  a database tells it about the console, so a query the user wants to run
+  themselves comes back as a sql block to paste — it never writes into the
+  console. `/databases/new` stays the plain form. The agent never edits a
+  connection, so that form really is the only editor.
 - The loop (`internal/server/agent_loop.go`) drives the one target,
   `threadTarget` (prompt, tools, ephemeral context, `needsApproval(tool)`,
   how a call applies); consecutive `replace_in_code` calls apply as a

@@ -358,6 +358,31 @@ export async function getSchema(databaseId: number): Promise<SchemaTable[]> {
 	return d.schema
 }
 
+// ConsoleResult is POST /api/databases/:id/query — the last statement's
+// result. `columns` is empty for a statement that returns no rows; cells are
+// Postgres's text form, null for NULL; `truncated` means more rows existed
+// than the 1000 returned.
+export interface ConsoleResult {
+	columns: string[]
+	rows: (string | null)[][]
+	truncated: boolean
+	command: string
+	rowsAffected: number
+	statements: number
+}
+
+// queryDatabase runs SQL the owner typed against their own database (the
+// database page's console): any statements, one transaction.
+export async function queryDatabase(
+	databaseId: number | string,
+	sql: string,
+): Promise<ConsoleResult> {
+	return request<ConsoleResult>(`/api/databases/${databaseId}/query`, {
+		method: "POST",
+		body: { sql },
+	})
+}
+
 // The spec payload shared by create and update.
 export interface ScriptSpec {
 	title: string

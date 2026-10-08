@@ -153,8 +153,17 @@ func (s *Server) routeDatabases(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// routeDatabaseDetail handles /api/databases/{id}.
+// routeDatabaseDetail handles /api/databases/{id} and its console,
+// /api/databases/{id}/query.
 func (s *Server) routeDatabaseDetail(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/query") {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		s.queryDatabase(w, r)
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		s.getDatabase(w, r)

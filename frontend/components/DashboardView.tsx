@@ -941,7 +941,11 @@ function rowCountText(result: RunResult): string {
 // client-side (header click cycles asc → desc → none, same as TableWidget),
 // and reuses the same cell formatting/alignment (`cellDisplay`,
 // `isNumericType`) so a data widget looks identical to a SQL table widget.
-function DataWidget({ widget }: { widget: Extract<Widget, { type: "data" }> }) {
+export function DataWidget({
+	widget,
+}: {
+	widget: Extract<Widget, { type: "data" }>
+}) {
 	const [sort, setSort] = useState<SortSpec | null>(null)
 
 	if (widget.rows.length === 0) {
