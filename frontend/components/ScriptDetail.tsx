@@ -48,6 +48,8 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 	usePageTitle(id === undefined ? "New script" : (script?.title ?? null))
 	// A message a run's "Send to agent" hands to the sidebar's agent.
 	const [agentPrompt, setAgentPrompt] = useState("")
+	// Why a ?fix={runId} link (the failure email's) couldn't be honoured.
+	const [fixError, setFixError] = useState("")
 
 	// Everything the page shows, fetched together so runs, their receipts and
 	// storage never disagree.
@@ -120,6 +122,32 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 		window.addEventListener(CHANGED_EVENT, onChanged)
 		return () => window.removeEventListener(CHANGED_EVENT, onChanged)
 	}, [id])
+
+	// ?fix={runId} — the failure email's "send this run to the agent" link —
+	// does what the run's own "Send to agent" does, once the runs are in. The
+	// param is dropped from the URL straight away so a reload doesn't resend.
+	useEffect(() => {
+		if (!runs) return
+		const params = new URLSearchParams(window.location.search)
+		const fix = params.get("fix")
+		if (fix === null) return
+		params.delete("fix")
+		const qs = params.toString()
+		window.history.replaceState(
+			window.history.state,
+			"",
+			window.location.pathname + (qs ? `?${qs}` : "") + window.location.hash,
+		)
+		const run = runs.find((r) => String(r.id) === fix)
+		if (run) {
+			setFixError("")
+			setAgentPrompt(runPrompt(run))
+		} else {
+			setFixError(
+				`Run ${fix} isn't among this script's last 20 runs, so it can't be sent to the agent.`,
+			)
+		}
+	}, [runs])
 
 	async function handleRunNow() {
 		if (!script) return
@@ -215,6 +243,7 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 					onRegenerate={() => void handleRegenerate()}
 					onClose={confirmClose}
 					onSendRun={(run) => setAgentPrompt(runPrompt(run))}
+					fixError={fixError}
 				/>
 			}
 			sidebar={
@@ -244,6 +273,7 @@ function ScriptPage({
 	onRegenerate,
 	onClose,
 	onSendRun,
+	fixError,
 }: {
 	script: Script
 	runs: ScriptRun[]
@@ -258,6 +288,7 @@ function ScriptPage({
 	onRegenerate: () => void
 	onClose: (e: Event) => void
 	onSendRun: (run: ScriptRun) => void
+	fixError: string
 }) {
 	return (
 		<div class="container py-4 vstack gap-4" style={{ maxWidth: "56rem" }}>
@@ -302,6 +333,7 @@ function ScriptPage({
 					</div>
 				)}
 			</header>
+			{fixError && <div class="alert alert-danger py-2 mb-0">{fixError}</div>}
 
 			<section class="vstack gap-2">
 				<h2 class="h5 mb-0">Runs</h2>

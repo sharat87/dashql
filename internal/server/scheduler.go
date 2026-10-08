@@ -128,7 +128,9 @@ func (s *Server) startScriptRun(ctx context.Context, scriptID int64, trigger str
 		RETURNING `+scriptRunColumns, scriptID, trigger))
 }
 
-// recordScriptRun finalizes the run row with the outcome and prunes old runs.
+// recordScriptRun finalizes the run row with the outcome, mails the owner
+// about a failure nobody watched (notifyRunFailure), and prunes old runs.
+// Every trigger finishes here.
 func (s *Server) recordScriptRun(run *ScriptRun, res jsrun.Result) {
 	status, errText := "ok", ""
 	if res.Err != nil {
@@ -152,6 +154,10 @@ func (s *Server) recordScriptRun(run *ScriptRun, res jsrun.Result) {
 	`, status, res.Log, errText, result, run.ID); err != nil {
 		log.Printf("script run %d: record outcome: %v", run.ID, err)
 		return
+	}
+	if status == "error" {
+		// Before the prune, which could drop the run the streak rule reads.
+		s.notifyRunFailure(dbCtx, run, errText, res.Log)
 	}
 	if _, err := s.db.Exec(dbCtx, `
 		DELETE FROM script_runs

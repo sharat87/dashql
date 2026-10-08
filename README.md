@@ -134,6 +134,11 @@ async function main(event) {
   answer. Regenerating the address orphans the old one.
 - The last 20 runs per script are kept, with their logs and result, and the
   last 20 versions of the code, so a change can be undone.
+- **Failure mail**: when a scheduled or email-triggered run fails, you get an
+  email with the error, the end of the log, a link to the script, and a link
+  that opens it with that run already handed to the agent to fix. Only the
+  first failure of a streak mails — a schedule broken every minute sends one
+  email, not hundreds — and a run you started by hand never does.
 
 ### APIs — write endpoints
 
@@ -250,7 +255,7 @@ there are no defaults or fallbacks.
 | `BASE_URL` | The public origin. Emailed links are built from this, never from the request's `Host` header. Must be an absolute http(s) origin; https here also turns on HSTS and `Secure` cookies. |
 | `DEEPINFRA_API_KEY` | The agent's LLM provider key. |
 | `AGENT_MODEL` | Which model the agent talks to. No default — a silent fallback would mean a deploy running something nobody picked. |
-| `RESEND_API_KEY` | Sending verification and reset mail, and fetching inbound email bodies and attachments (for a run, and for the agent's `get_email`). |
+| `RESEND_API_KEY` | Sending verification, reset and script-failure mail, and fetching inbound email bodies and attachments (for a run, and for the agent's `get_email`). |
 | `RESEND_FROM` | Sender address; parsed at boot, so a malformed one fails here rather than on first signup. |
 | `RESEND_WEBHOOK_SECRET` | Svix secret for the inbound-email webhook — distinct from the sending key. It is the webhook's *only* authorization. |
 

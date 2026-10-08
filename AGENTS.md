@@ -116,11 +116,13 @@ work.
   every other session for that user.
 - Both flows share `email_tokens` (sha256 of the token, a `purpose`, an
   expiry: verify 24h, reset 1h; one live token per user+purpose) in
-  `internal/server/email_tokens.go`. Mail goes out through Resend's HTTP API
-  in `internal/server/email.go` — plain text, no SDK. A send failure is a
-  500, never swallowed. Link URLs are built from `BASE_URL`, never from the
-  request's `Host` header — `/forgot` is public, so a request-derived origin
-  would let anyone mail the owner a reset link pointing at their own domain.
+  `internal/server/email_tokens.go`. All outbound mail — these two and a
+  script's failure notice (see *Scripts*) — goes out through Resend's HTTP
+  API in `internal/server/email.go` — plain text, no SDK. For verify and
+  reset a send failure is a 500, never swallowed. Link URLs are built from
+  `BASE_URL`, never from the request's `Host` header — `/forgot` is public,
+  so a request-derived origin would let anyone mail the owner a reset link
+  pointing at their own domain.
 
 ## API contract
 
@@ -292,6 +294,24 @@ work.
   browser's zone sent each turn as `clientTimezone`. Reads return
   `nextRuns` (next 3 fire times), which the UI shows in local time.
 - Only the last 20 runs per script are kept.
+- A failed run nobody watched mails the owner
+  (`internal/server/script_failure_email.go`, called from `recordScriptRun`,
+  which every trigger finishes through). The rule, in `shouldEmailFailure`:
+  status `error`, trigger `schedule` or `email` (never `manual` — whoever ran
+  it is looking), and only the first failure of a streak — the script's
+  previous finished non-manual run was `ok`, or there is none. A schedule
+  failing every minute mails once; the next failure after a success mails
+  again. Runs `RepairScriptRuns` closes out at boot mail nothing (but count
+  as errors for the streak). The mail (subject `Script “{title}” failed`)
+  carries the trigger, start time in UTC, the error, the last 2000 bytes of
+  log, and two `BASE_URL` links: `/scripts/{id}` and
+  `/scripts/{id}/edit?fix={runId}`, which on load sends that run to the
+  agent exactly as the run's own "Send to agent" does (and drops `fix` from
+  the URL; a run no longer among the last 20 shows an error line instead).
+  The run's outcome is recorded first and the send happens in a goroutine,
+  so mail never changes or delays a run's status; a send failure is logged
+  (`FAILURE EMAIL NOT SENT`, with script and run id) and dropped — no
+  retry.
 - `$storage` (migration 030, `internal/server/script_storage.go`) is a
   script's own key/value store — JSON state carried across runs, so a script
   never has to put its bookkeeping in one of the owner's real databases.

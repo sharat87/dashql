@@ -1984,12 +1984,17 @@ func (s *Server) runScriptForAgent(ctx context.Context, userID int64, sc *Script
 	return b.String()
 }
 
-// tailString keeps the last max bytes of s (the end of a log is what matters).
+// tailString keeps the last max bytes of s (the end of a log is what
+// matters), moving forward to a rune boundary so the cut never splits one.
 func tailString(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return "…" + s[len(s)-max:]
+	start := len(s) - max
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return "…" + s[start:]
 }
 
 // headString keeps the first max bytes of s (backing off to a rune
