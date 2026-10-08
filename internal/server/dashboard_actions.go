@@ -33,7 +33,7 @@ func editFields(update string) []string {
 		return nil
 	}
 	set := update
-	if loc := whereKeyword.FindStringIndex(update); loc != nil {
+	if loc := whereKeyword.FindStringIndex(maskSQL(update)); loc != nil {
 		set = update[:loc[0]]
 	}
 	return parseParamNames(set)

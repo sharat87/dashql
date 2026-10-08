@@ -168,6 +168,77 @@ func bindParams(spec []BindParam, in map[string]any) map[string]any {
 	return out
 }
 
+var paramRe = regexp.MustCompile(`\$([A-Za-z_][A-Za-z0-9_]*)`)
+
+// maskSQL returns sql with everything that is not code blanked to spaces,
+// byte for byte (so offsets still line up): '...' strings (E'...' with
+// backslash escapes), "..." identifiers, -- line comments, nestable /* */
+// comments and $tag$...$tag$ dollar-quoted strings. What is left is where a
+// $name can be a bind param. An unterminated literal runs to the end, and an
+// unmatched $tag$ is not a quote. Mirrored by maskSQL in
+// frontend/components/lib/params.ts.
+func maskSQL(sql string) string {
+	b := []byte(sql)
+	for i := 0; i < len(sql); {
+		c := sql[i]
+		end := -1 // exclusive end of the literal or comment starting at i
+		switch {
+		case c == '\'' || c == '"':
+			esc := c == '\'' && i > 0 && (sql[i-1] == 'e' || sql[i-1] == 'E') && (i < 2 || !isIdentChar(sql[i-2]))
+			j := i + 1
+			for ; j < len(sql); j++ {
+				if esc && sql[j] == '\\' {
+					j++
+				} else if sql[j] == c {
+					if j+1 < len(sql) && sql[j+1] == c { // doubled quote
+						j++
+						continue
+					}
+					break
+				}
+			}
+			end = min(j+1, len(sql))
+		case c == '-' && i+1 < len(sql) && sql[i+1] == '-':
+			end = len(sql)
+			if j := strings.IndexByte(sql[i:], '\n'); j >= 0 {
+				end = i + j
+			}
+		case c == '/' && i+1 < len(sql) && sql[i+1] == '*':
+			depth, j := 1, i+2
+			for ; j < len(sql) && depth > 0; j++ {
+				if strings.HasPrefix(sql[j:], "/*") {
+					depth++
+					j++
+				} else if strings.HasPrefix(sql[j:], "*/") {
+					depth--
+					j++
+				}
+			}
+			end = j
+		case c == '$' && (i == 0 || !isIdentChar(sql[i-1])):
+			j := i + 1
+			for j < len(sql) && isIdentChar(sql[j]) {
+				j++
+			}
+			if j < len(sql) && sql[j] == '$' && !(j > i+1 && sql[i+1] >= '0' && sql[i+1] <= '9') {
+				tag := sql[i : j+1]
+				if k := strings.Index(sql[j+1:], tag); k >= 0 {
+					end = j + 1 + k + len(tag)
+				}
+			}
+		}
+		if end < 0 {
+			i++
+			continue
+		}
+		for k := i; k < min(end, len(b)); k++ {
+			b[k] = ' '
+		}
+		i = end
+	}
+	return string(b)
+}
+
 // parseParamNames extracts the bind-parameter names declared in a SQL template,
 // in first-seen order and deduped. A bind placeholder is `$` immediately
 // followed by a valid identifier ([A-Za-z_][A-Za-z0-9_]*); anything else ($1,
@@ -178,8 +249,7 @@ func bindParams(spec []BindParam, in map[string]any) map[string]any {
 func parseParamNames(sql string) []string {
 	var names []string
 	seen := map[string]bool{}
-	re := regexp.MustCompile(`\$([A-Za-z_][A-Za-z0-9_]*)`)
-	for _, m := range re.FindAllStringSubmatch(sql, -1) {
+	for _, m := range paramRe.FindAllStringSubmatch(maskSQL(sql), -1) {
 		name := m[1]
 		if !seen[name] {
 			seen[name] = true
@@ -311,12 +381,13 @@ func buildBoundSQL(tpl string, binds map[string]any, names []string) (string, []
 	}
 	var sb strings.Builder
 	sb.Grow(len(tpl) + 16)
+	code := maskSQL(tpl) // $names are only looked for outside literals and comments
 	for i := 0; i < len(tpl); i++ {
 		c := tpl[i]
-		if c == '$' {
+		if c == '$' && code[i] == '$' {
 			j := i + 1
 			start := j
-			for j < len(tpl) && isIdentChar(tpl[j]) {
+			for j < len(tpl) && isIdentChar(code[j]) {
 				j++
 			}
 			name := tpl[start:j]
