@@ -699,6 +699,10 @@ a, button, .btn, [role="button"], label, summary
 	margin-bottom: 1rem
 	border: var(--border-width) solid transparent
 	border-radius: var(--border-radius)
+	// An alert often carries a server's error verbatim (a JSON body, a URL):
+	// `anywhere` breaks an unspaced run and, unlike `break-word`, also shrinks
+	// the alert's min-content width so it can't widen a flex parent.
+	overflow-wrap: anywhere
 
 .alert-danger
 	color: var(--danger-text-emphasis)
