@@ -420,10 +420,6 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, err.Error())
 		return
 	}
-	if params == nil {
-		params = map[string]any{}
-	}
-	binds := bindParams(a.Params, params)
 	// No session here — the Bearer key authorized the call. Connect to the
 	// api's database as its owner (the api row carries user_id), so the
 	// scoped fetchDatabase inside connectDatabase finds the row.
@@ -433,7 +429,7 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close(r.Context())
-	sql, args := buildBoundSQL(a.SQL, binds, orderOf(a.Params))
+	sql, args := bindSQL(a.SQL, params)
 	if a.Kind == apiKindRead {
 		resp, n, err := runApiRead(r.Context(), conn, sql, args)
 		if err != nil {

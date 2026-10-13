@@ -57,36 +57,27 @@ const dashboardDatabasesSQL = `(SELECT coalesce(array_agg(db.title ORDER BY db.t
 //	  "widget": "3f9a1c0b7d2e",                         // the table's id, from the dashboard's widgets
 //	  "params": {...flat param values as before...},   // optional → {}
 //	  "sort":   { "col": 3, "dir": "asc"|"desc" },      // optional; col 1-based
-//	  "limit":  100,                                    // optional; default maxDashboardRows
 //	  "offset": 0                                       // optional; default 0
 //	}
 //
 // One run is one table: a dashboard with several tables is run once per
 // table, each with its own sort and page. Params are shared — every table
-// binds the ones its SQL uses.
+// binds the ones its SQL uses. A page is always maxDashboardRows; the
+// response says so in `limit`.
 type runRequest struct {
 	Widget string         `json:"widget"` // the table's id, from the dashboard's widgets
 	Params map[string]any `json:"params"` // may be omitted/null → {}
 	Sort   *sortSpec      `json:"sort"`
-	Limit  *int           `json:"limit"`
-	Offset *int           `json:"offset"`
+	Offset int            `json:"offset"`
 }
 
 // validate checks the paging/sort bounds that are knowable before the query
-// runs. The maximum page size is maxDashboardRows. It deliberately does NOT
-// check sort.col against the result column count — that can't be known until
-// the query runs, so Postgres itself errors (`ORDER BY position N is not in
-// select list`) and surfaces via writeRunErr.
+// runs.
 func (r *runRequest) validate() error {
 	if err := r.Sort.validate(); err != nil {
 		return err
 	}
-	if r.Limit != nil {
-		if *r.Limit < 1 || *r.Limit > maxDashboardRows {
-			return fmt.Errorf("limit must be between 1 and %d", maxDashboardRows)
-		}
-	}
-	if r.Offset != nil && *r.Offset < 0 {
+	if r.Offset < 0 {
 		return fmt.Errorf("offset must be >= 0")
 	}
 	return nil
@@ -477,9 +468,7 @@ const (
 	pgNumericOID  = 1700
 )
 
-// maxDashboardRows is the maximum page size for a dashboard run — the largest
-// `limit` a client may request and the default page size when the client omits
-// it. Dashboards are browsed on a phone and page through results a screen at a
+// maxDashboardRows is the page size of a dashboard run. Dashboards are browsed on a phone and page through results a screen at a
 // time, so they cap out well below this in practice.
 //
 // This caps OUR memory + JSON payload per run — it does not stop the database
@@ -632,9 +621,6 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.Params == nil {
-		req.Params = map[string]any{}
-	}
 
 	t, ok := s.openDashboardTable(w, r, id, req.Widget)
 	if !ok {
@@ -642,9 +628,7 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	defer t.conn.Close(ctx)
 
-	params := joinParamTypes(t.widget.SQL, t.dashboard.Params)
-	binds := bindParams(params, req.Params)
-	resp, err := runPagedQuery(ctx, t.conn, t.widget.SQL, params, binds, &req)
+	resp, err := runPagedQuery(ctx, t.conn, t.widget.SQL, req.Params, req.Sort, maxDashboardRows, req.Offset)
 	if err != nil {
 		writeRunErr(w, err)
 		return
@@ -653,10 +637,9 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 // runPagedQuery runs a (read-only) SQL template on an already-connected
-// database, binding the flattened param values and paging/ordering the result
-// server-side. It is the shared runtime for the view page's runs and the
-// agent's run_dashboard: the SQL and param specs come from the caller, so the
-// two stay in lockstep. Connection management (and its error mapping) stays
+// database, binding the param values given for its $names and paging/ordering
+// the result server-side. It is the shared runtime for the view page's runs
+// (a page of maxDashboardRows) and the agent's run_dashboard (a smaller one). Connection management (and its error mapping) stays
 // with the caller.
 //
 // The query runs in a read-only transaction so it can never write to or lock
@@ -672,20 +655,11 @@ func runPagedQuery(
 	ctx context.Context,
 	conn *pgx.Conn,
 	sqlTpl string,
-	paramSpec []BindParam,
-	binds map[string]any,
-	req *runRequest,
+	values map[string]any,
+	sort *sortSpec,
+	limit, offset int,
 ) (map[string]any, error) {
-	limit := maxDashboardRows
-	if req.Limit != nil {
-		limit = *req.Limit
-	}
-	offset := 0
-	if req.Offset != nil {
-		offset = *req.Offset
-	}
-
-	innerSQL, args := buildBoundSQL(sqlTpl, binds, orderOf(paramSpec))
+	innerSQL, args := bindSQL(sqlTpl, values)
 	nargs := len(args)
 
 	bg, err := conn.BeginTx(ctx, pgx.TxOptions{
@@ -697,7 +671,7 @@ func runPagedQuery(
 	}
 	defer bg.Rollback(ctx) // no-op after a successful Commit; safety net otherwise
 
-	pageSQL, extra := wrapForPage(innerSQL, nargs, req.Sort, limit, offset)
+	pageSQL, extra := wrapForPage(innerSQL, nargs, sort, limit, offset)
 	pageArgs := make([]any, 0, nargs+len(extra))
 	pageArgs = append(pageArgs, args...)
 	pageArgs = append(pageArgs, extra...)

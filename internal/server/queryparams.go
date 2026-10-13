@@ -134,7 +134,7 @@ func (p qParamsJSON) Value() (any, error) {
 // --- param binding ---------------------------------------------------------
 
 // bindParams returns the map of provided param values, keyed by name. Only
-// declared params (names present in `spec`, i.e. the SQL's $placeholders) are
+// declared params (`names`: the SQL's $placeholders, parseParamNames) are
 // bound; a param the client omits is left unbound, which buildBoundSQL renders
 // as SQL NULL — so an optional filter is `WHERE ($p IS NULL OR col = $p)`.
 //
@@ -142,14 +142,14 @@ func (p qParamsJSON) Value() (any, error) {
 // coercer (it casts the bound text to the column's type at bind time). There
 // is no "required" (a NOT NULL column enforces that at run time) and no
 // "default" (use COALESCE in the SQL if you need one).
-func bindParams(spec []BindParam, in map[string]any) map[string]any {
+func bindParams(names []string, in map[string]any) map[string]any {
 	out := map[string]any{}
-	for _, p := range spec {
-		raw, present := in[p.Name]
+	for _, name := range names {
+		raw, present := in[name]
 		if !present || raw == nil {
 			continue
 		}
-		out[p.Name] = fmt.Sprint(raw)
+		out[name] = fmt.Sprint(raw)
 	}
 	return out
 }
@@ -328,14 +328,12 @@ func inferParams(ctx context.Context, conn *pgx.Conn, sql string) ([]BindParam, 
 	return out, nil
 }
 
-// orderOf returns the declared param names in schema order, so buildBoundSQL
-// can assign stable pgx placeholders $1,$2,...
-func orderOf(spec []BindParam) []string {
-	names := make([]string, 0, len(spec))
-	for _, p := range spec {
-		names = append(names, p.Name)
-	}
-	return names
+// bindSQL binds a SQL template for a run: the values given for its $names
+// (bindParams) become positional args, the rest render as NULL
+// (buildBoundSQL). It is what every read of user SQL with params goes through.
+func bindSQL(tpl string, values map[string]any) (string, []any) {
+	names := parseParamNames(tpl)
+	return buildBoundSQL(tpl, bindParams(names, values), names)
 }
 
 // buildBoundSQL rewrites $name placeholders in `tpl` and returns the query and

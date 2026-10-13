@@ -196,8 +196,9 @@ work.
     code does not evaluate just now, `evalError` in their place: the row is
     still answered so the page opens and the code can be fixed; reading the
     row never runs the code, `fetchDashboard` vs `fetchEvaluatedDashboard`),
-    `POST /api/dashboards/{id}/run` `{widget, params?, sort?, limit?, offset?}`
-    (one table per call, named by its widget `id`; paged, read-only),
+    `POST /api/dashboards/{id}/run` `{widget, params?, sort?, offset?}`
+    (one table per call, named by its widget `id`; read-only, a page of 100
+    rows — `maxDashboardRows`, echoed as `limit` in the answer),
     `POST /api/dashboards/{id}/export` `{widget, params?, sort?}` (that
     table, every row, as a `text/csv` attachment named
     `{title-slug}-{position}.csv` — the one `/api/*` success body that is not

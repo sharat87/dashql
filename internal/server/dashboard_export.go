@@ -52,9 +52,6 @@ func (s *Server) exportDashboard(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.Params == nil {
-		req.Params = map[string]any{}
-	}
 
 	t, ok := s.openDashboardTable(w, r, id, req.Widget)
 	if !ok {
@@ -63,9 +60,7 @@ func (s *Server) exportDashboard(w http.ResponseWriter, r *http.Request) {
 	conn, widget := t.conn, t.widget
 	defer conn.Close(ctx)
 
-	params := joinParamTypes(widget.SQL, t.dashboard.Params)
-	binds := bindParams(params, req.Params)
-	innerSQL, args := buildBoundSQL(widget.SQL, binds, orderOf(params))
+	innerSQL, args := bindSQL(widget.SQL, req.Params)
 	nargs := len(args)
 
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{

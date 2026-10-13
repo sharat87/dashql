@@ -1303,19 +1303,12 @@ func (t *threadTarget) runDashboard(ctx context.Context, args threadArgs) string
 		out["total"] = len(w.Rows)
 	case "table":
 		values, _ := args["params"].(map[string]any)
-		if values == nil {
-			values = map[string]any{}
-		}
-		params := joinParamTypes(w.SQL, d.Params)
-		binds := bindParams(params, values)
 		conn, err := t.s.connectWidgetDatabase(ctx, t.userID, w)
 		if err != nil {
 			return "error: " + err.Error()
 		}
 		defer conn.Close(ctx)
-		limit := threadDashboardRows
-		req := runRequest{Params: values, Limit: &limit}
-		resp, err := runPagedQuery(ctx, conn, w.SQL, params, binds, &req)
+		resp, err := runPagedQuery(ctx, conn, w.SQL, values, nil, threadDashboardRows, 0)
 		if err != nil {
 			_, msg := runErrStatus(err)
 			return "error: " + msg

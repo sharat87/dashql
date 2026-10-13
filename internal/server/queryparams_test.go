@@ -70,8 +70,8 @@ func TestBuildBoundSQLWordBoundary(t *testing.T) {
 func TestBindParams(t *testing.T) {
 	// Provided values are passed through (stringified — Postgres is the only
 	// coercer; params carry no type).
-	spec := []BindParam{{Name: "level"}, {Name: "limit"}}
-	binds := bindParams(spec, map[string]any{"level": "error", "limit": float64(10)})
+	names := []string{"level", "limit"}
+	binds := bindParams(names, map[string]any{"level": "error", "limit": float64(10)})
 	if binds["level"] != "error" {
 		t.Errorf("level = %#v", binds["level"])
 	}
@@ -84,8 +84,8 @@ func TestBindParamsOmitsMissing(t *testing.T) {
 	// A param the client omits is left unbound (rendered as NULL by
 	// buildBoundSQL), never an error — there is no "required" anymore; a
 	// NOT NULL column enforces that at run time.
-	spec := []BindParam{{Name: "level"}, {Name: "limit"}}
-	binds := bindParams(spec, map[string]any{"level": "error"})
+	names := []string{"level", "limit"}
+	binds := bindParams(names, map[string]any{"level": "error"})
 	if _, ok := binds["limit"]; ok {
 		t.Error("limit should be unbound (missing), got a value")
 	}
@@ -247,9 +247,7 @@ func TestRunRequestValidate(t *testing.T) {
 	}{
 		{"bad dir", &runRequest{Sort: &sortSpec{Col: 3, Dir: "DESC"}}, "sort.dir must be \"asc\" or \"desc\""},
 		{"zero col", &runRequest{Sort: &sortSpec{Col: 0, Dir: "asc"}}, "sort.col must be >= 1"},
-		{"limit zero", &runRequest{Limit: intPtr(0)}, "limit must be between 1 and 100"},
-		{"limit too big", &runRequest{Limit: intPtr(101)}, "limit must be between 1 and 100"},
-		{"offset negative", &runRequest{Offset: intPtr(-1)}, "offset must be >= 0"},
+		{"offset negative", &runRequest{Offset: -1}, "offset must be >= 0"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -263,8 +261,6 @@ func TestRunRequestValidate(t *testing.T) {
 		})
 	}
 }
-
-func intPtr(v int) *int { return &v }
 
 func TestValidateDashboardSpec(t *testing.T) {
 	valid := &Dashboard{
