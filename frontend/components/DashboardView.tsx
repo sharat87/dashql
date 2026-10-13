@@ -1,19 +1,22 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { ComponentChildren } from "preact"
-import type { Param, RunResult, SortSpec, Widget } from "../types"
-import { saveFile } from "./lib/api"
+import type { Dashboard, Param, RunResult, SortSpec, Widget } from "../types"
+import {
+	dashboardAction,
+	exportDashboard,
+	runDashboard,
+	saveFile,
+} from "./lib/api"
 import { titleSlug } from "./lib/slug"
 import { readQuery, useQueryProjection } from "./lib/urlState"
 import { localTimeZoneAbbr } from "./lib/time"
 import { Markdown } from "./Markdown"
 import { Modal } from "./Modal"
 
-// The dashboard view (DashboardDetail puts its header on top and says how a
-// table is run and acted on): a shared param form above a scrolling pane of
-// widgets, each SQL table running, sorting and paging on its own.
-
-// PAGE_SIZE is the rows requested per run — the server's maxDashboardRows.
-const PAGE_SIZE = 100
+// The dashboard view (DashboardDetail puts its header on top): a shared param
+// form above a scrolling pane of widgets, each SQL table running, sorting and
+// paging on its own. A page is as many rows as the server gives (its
+// maxDashboardRows); the pager steps by the `limit` each result reports.
 
 // paramsBody builds the run bind-values object from the declared
 // param specs and the form's string values: a bool sends a boolean, a number
@@ -53,53 +56,52 @@ interface RunEpoch {
 	reset: boolean
 }
 
-// renderWidget renders one widget of a dashboard's widget list: markdown
+// DashboardWidget renders one widget of a dashboard's widget list: markdown
 // prose, a data widget (rendered straight from the evaluated layout, no
 // server call), or a SQL table widget (wired into the page's shared
 // run-epoch machinery).
-function renderWidget(
-	w: Widget,
-	i: number,
-	epoch: RunEpoch,
-	runTable: (
-		id: string,
-	) => (opts: {
-		sort?: SortSpec
-		limit: number
-		offset: number
-	}) => Promise<RunResult>,
-	onRunningChange: (running: boolean) => void,
-	actOnWidget: ActWidget,
-	exportTable: (id: string) => (sort: SortSpec | null) => Promise<void>,
-	fileStem: string,
-) {
-	if (w.type === "markdown") {
+function DashboardWidget({
+	dashboard,
+	widget,
+	position,
+	epoch,
+	params,
+	onRunningChange,
+}: {
+	dashboard: Dashboard
+	widget: Widget
+	// Where the widget sits in the list: it keys the widget's URL state and
+	// names a data widget's download.
+	position: number
+	epoch: RunEpoch
+	// The shared param values, as a run binds them.
+	params: Record<string, unknown>
+	onRunningChange: (running: boolean) => void
+}) {
+	if (widget.type === "markdown") {
 		return (
-			<div key={i} class="px-3 pb-3" style={{ maxWidth: "720px" }}>
-				<Markdown text={w.text} class="markdown-doc" />
+			<div class="px-3 pb-3" style={{ maxWidth: "720px" }}>
+				<Markdown text={widget.text} class="markdown-doc" />
 			</div>
 		)
 	}
-	if (w.type === "data") {
+	if (widget.type === "data") {
 		return (
 			<DataWidget
-				key={i}
-				widget={w}
-				fileName={`${fileStem}-${i}.csv`}
-				urlKey={`t${i}`}
+				widget={widget}
+				fileName={`${titleSlug(dashboard.title)}-${position}.csv`}
+				urlKey={`t${position}`}
 			/>
 		)
 	}
 	return (
 		<TableWidget
-			key={i}
-			widget={w}
+			dashboardId={dashboard.id}
+			widget={widget}
 			epoch={epoch}
-			urlKey={`t${i}`}
-			run={runTable(w.id)}
+			urlKey={`t${position}`}
+			params={params}
 			onRunningChange={onRunningChange}
-			act={(action, rows) => actOnWidget(w.id, action, rows)}
-			exportCsv={exportTable(w.id)}
 		/>
 	)
 }
@@ -169,70 +171,21 @@ export function useDashboardRun(params: Param[]) {
 	}
 }
 
-// Runs one table widget (by its id) with the page's param values (already
-// shaped by paramsBody) and its own sort/page.
-export type RunWidget = (
-	id: string,
-	opts: { sort?: SortSpec; limit: number; offset: number },
-	params: Record<string, unknown>,
-) => Promise<RunResult>
-
-// Runs one of a table widget's actions on rows as the table showed them
-// (column → value).
-export type ActWidget = (
-	id: string,
-	action: "delete" | "update",
-	rows: Record<string, unknown>[],
-) => Promise<unknown>
-
-// Downloads one table widget, every row, as CSV with the page's param values
-// and the table's own sort.
-export type ExportWidget = (
-	id: string,
-	sort: SortSpec | undefined,
-	params: Record<string, unknown>,
-) => Promise<void>
-
-// DashboardView lays out `header`, the shared param form, and the widgets
-// pane. `notice` replaces the widgets when there is something to say instead
-// (no widgets, a load error).
+// DashboardView lays out `header`, the shared param form, and the saved
+// dashboard's widgets.
 export function DashboardView({
+	dashboard,
 	run,
-	params,
-	widgets,
-	runWidget,
-	actOnWidget,
-	exportWidget,
-	title,
 	header,
-	notice,
 }: {
+	dashboard: Dashboard
 	run: ReturnType<typeof useDashboardRun>
-	params: Param[]
-	widgets: Widget[]
-	runWidget: RunWidget
-	actOnWidget: ActWidget
-	exportWidget: ExportWidget
-	// The dashboard's title, which names its downloads.
-	title: string
 	header: ComponentChildren
-	notice: ComponentChildren
 }) {
 	const { values, setValues, epoch, running, setTableRunning } = run
-
-	// Builds the runner a TableWidget calls for its own runs: the table's
-	// id plus the shared param values (read fresh each call via the
-	// closure, not baked in at render time).
-	function runTable(id: string) {
-		return (opts: { sort?: SortSpec; limit: number; offset: number }) =>
-			runWidget(id, opts, paramsBody(params, values))
-	}
-
-	// The same for a table's CSV download.
-	function exportTable(id: string) {
-		return (sort: SortSpec | null) =>
-			exportWidget(id, sort ?? undefined, paramsBody(params, values))
-	}
+	const params = dashboard.params ?? []
+	const widgets = dashboard.widgets ?? []
+	const body = paramsBody(params, values)
 
 	return (
 		<div class="h-100 vstack">
@@ -282,19 +235,23 @@ export function DashboardView({
 			)}
 
 			<div class={"flex-fill overflow-auto min-h-0"}>
-				{notice ??
-					widgets.map((w, i) =>
-						renderWidget(
-							w,
-							i,
-							epoch,
-							runTable,
-							setTableRunning,
-							actOnWidget,
-							exportTable,
-							titleSlug(title),
-						),
-					)}
+				{widgets.length === 0 ? (
+					<p class="text-body-secondary px-3 mb-0">
+						This dashboard has no widgets.
+					</p>
+				) : (
+					widgets.map((w, i) => (
+						<DashboardWidget
+							key={i}
+							dashboard={dashboard}
+							widget={w}
+							position={i}
+							epoch={epoch}
+							params={body}
+							onRunningChange={setTableRunning}
+						/>
+					))
+				)}
 			</div>
 		</div>
 	)
@@ -386,33 +343,64 @@ function decodeTableView(v: string | null): {
 	}
 }
 
+// Clicking a column header cycles the sort on that column: none → asc →
+// desc → none.
+function nextSort(sort: SortSpec | null, col: number): SortSpec | null {
+	if (sort?.col !== col) return { col, dir: "asc" }
+	return sort.dir === "asc" ? { col, dir: "desc" } : null
+}
+
+// SortButton is a column header's name, as the button that sorts by it, with
+// the direction shown while it is the sorted column.
+function SortButton({
+	label,
+	col,
+	sort,
+	disabled,
+	onToggle,
+}: {
+	label: string
+	col: number
+	sort: SortSpec | null
+	disabled?: boolean
+	onToggle: (col: number) => void
+}) {
+	return (
+		<button
+			type="button"
+			class="btn btn-link p-0 text-reset text-decoration-none fw-bold"
+			disabled={disabled}
+			aria-label={`Sort by ${label}`}
+			onClick={() => onToggle(col)}
+		>
+			{label}
+			{sort?.col === col && (
+				<i
+					class={
+						sort.dir === "asc" ? "bi bi-sort-up ms-1" : "bi bi-sort-down ms-1"
+					}
+					aria-hidden
+				/>
+			)}
+		</button>
+	)
+}
+
 interface TableWidgetProps {
-	// The widget as the code described it — its actions, if any.
+	dashboardId: number
+	// The widget as the code described it — its id, and its actions if any.
 	widget: Extract<Widget, { type: "table" }>
 	// The query-string key this table keeps its sort and page under.
 	urlKey: string
 	// Bumped by the page to trigger a run in every table together (Refresh /
 	// Apply); see RunEpoch.
 	epoch: RunEpoch
-	// Runs this one table with the given sort/page, returning its RunResult.
-	// Built fresh by the parent every render (it closes over the current
-	// shared param values), so it is read through a ref rather than made an
-	// effect dependency — see the comment on `runRef` below.
-	run: (opts: {
-		sort?: SortSpec
-		limit: number
-		offset: number
-	}) => Promise<RunResult>
+	// The shared param values a run, and a download, binds. They change as
+	// the form is typed in; only an epoch bump runs the table with them.
+	params: Record<string, unknown>
 	// Reports this table's running state to the parent, which aggregates
 	// across every table for the Refresh/Apply buttons.
 	onRunningChange: (running: boolean) => void
-	// Runs one of this table's actions.
-	act: (
-		action: "delete" | "update",
-		rows: Record<string, unknown>[],
-	) => Promise<unknown>
-	// Downloads this table, every row, as CSV in the given sort.
-	exportCsv: (sort: SortSpec | null) => Promise<void>
 }
 
 // TableWidget owns one table widget's run/sort/page state and renders it
@@ -421,13 +409,12 @@ interface TableWidgetProps {
 // sideways, so a wide table moves alone instead of dragging every other
 // widget off-screen.
 function TableWidget({
+	dashboardId,
 	widget,
 	urlKey,
 	epoch,
-	run,
+	params,
 	onRunningChange,
-	act,
-	exportCsv,
 }: TableWidgetProps) {
 	const [result, setResult] = useState<RunResult | null>(null)
 	const [running, setRunning] = useState(false)
@@ -449,15 +436,6 @@ function TableWidget({
 	const [deleting, setDeleting] = useState<number[] | null>(null)
 	const [editing, setEditing] = useState<number | null>(null)
 
-	// The epoch bump is the only thing that should trigger a run from an
-	// effect. `run` itself is rebuilt by the parent on every render (it
-	// closes over the shared param values), so keeping the latest one in a
-	// ref — rather than an effect dependency — means a param keystroke
-	// doesn't refire every table's run; only an epoch bump (Refresh/Apply)
-	// does.
-	const runRef = useRef(run)
-	runRef.current = run
-
 	async function doRun(runSort: SortSpec | null, runOffset: number) {
 		// Use the values passed in (rather than state) so we don't race on a
 		// stale read when a header click both flips sort and resets offset in
@@ -466,9 +444,10 @@ function TableWidget({
 		onRunningChange(true)
 		setError("")
 		try {
-			const r = await runRef.current({
+			const r = await runDashboard(dashboardId, {
+				widget: widget.id,
+				params,
 				sort: runSort ?? undefined,
-				limit: PAGE_SIZE,
 				offset: runOffset,
 			})
 			setResult(r)
@@ -517,17 +496,9 @@ function TableWidget({
 		}
 	}
 
-	// Clicking a column header cycles the sort on that column: none → asc →
-	// desc → none. Any sort change resets the page to the first row.
+	// Any sort change resets the page to the first row.
 	function toggleSort(col: number) {
-		let next: SortSpec | null
-		if (sort && sort.col === col) {
-			if (sort.dir === "asc") next = { col, dir: "desc" }
-			else if (sort.dir === "desc") next = null
-			else next = { col, dir: "asc" }
-		} else {
-			next = { col, dir: "asc" }
-		}
+		const next = nextSort(sort, col)
 		setSort(next)
 		setOffset(0)
 		void doRun(next, 0)
@@ -544,15 +515,10 @@ function TableWidget({
 		action: "delete" | "update",
 		rows: Record<string, unknown>[],
 	) {
-		await act(action, rows)
-		setDeleting(null)
-		setEditing(null)
-		if (epochPending.current) {
-			epochPending.current = false
-			runEpoch()
-			return
-		}
-		await doRun(sort, offset)
+		await dashboardAction(dashboardId, { widget: widget.id, action, rows })
+		const pending = epochPending.current
+		closeDialog()
+		if (!pending) await doRun(sort, offset)
 	}
 
 	const actions: TableActions | null =
@@ -592,7 +558,13 @@ function TableWidget({
 					onToggleSort={toggleSort}
 					onPage={onPage}
 					actions={actions}
-					onExport={() => exportCsv(sort)}
+					onExport={() =>
+						exportDashboard(dashboardId, {
+							widget: widget.id,
+							params,
+							sort: sort ?? undefined,
+						})
+					}
 				/>
 			)}
 			{actions && result && selected.size > 0 && (
@@ -956,25 +928,13 @@ function TableWidgetBody({
 									class={`position-sticky top-0 bg-body text-nowrap ${isNumericType(result.types[i]) ? "text-end" : ""}`}
 									style={{ zIndex: 2 }}
 								>
-									<button
-										type="button"
-										class="btn btn-link p-0 text-reset text-decoration-none fw-bold"
+									<SortButton
+										label={c}
+										col={i + 1}
+										sort={sort}
 										disabled={running}
-										aria-label={`Sort by ${c}`}
-										onClick={() => onToggleSort(i + 1)}
-									>
-										{c}
-										{sort && sort.col === i + 1 && (
-											<i
-												class={
-													sort.dir === "asc"
-														? "bi bi-sort-up ms-1"
-														: "bi bi-sort-down ms-1"
-												}
-												aria-hidden
-											/>
-										)}
-									</button>
+										onToggle={onToggleSort}
+									/>
 									{result.types[i] === "timestamp" && (
 										<span class="fw-normal text-body-secondary"> ({tz})</span>
 									)}
@@ -1049,7 +1009,7 @@ function TableWidgetBody({
 					<tfoot>
 						<tr>
 							<td
-								colspan={result.columns.length + (actions ? 2 : 0)}
+								colSpan={result.columns.length + (actions ? 2 : 0)}
 								class="text-body-secondary"
 							>
 								<div class="hstack flex-wrap gap-2">
@@ -1128,7 +1088,7 @@ function toCsv(columns: string[], rows: unknown[][]): string {
 // DataWidget renders a {type:"data"} widget — rows the dashboard code
 // computed itself (`rowsToTable(rows)`, capped at 1000 server-side) straight
 // from the evaluated layout: no server call, no pager. Sorting is entirely
-// client-side (header click cycles asc → desc → none, same as TableWidget),
+// client-side (the same header cycle as TableWidget, nextSort),
 // and reuses the same cell formatting/alignment (`cellDisplay`,
 // `isNumericType`) so a data widget looks identical to a SQL table widget.
 //
@@ -1194,19 +1154,6 @@ export function DataWidget({
 			})
 		: widget.rows
 
-	// Same none → asc → desc → none cycle as TableWidget's toggleSort.
-	function toggleSort(col: number) {
-		let next: SortSpec | null
-		if (sort && sort.col === col) {
-			if (sort.dir === "asc") next = { col, dir: "desc" }
-			else if (sort.dir === "desc") next = null
-			else next = { col, dir: "asc" }
-		} else {
-			next = { col, dir: "asc" }
-		}
-		setSort(next)
-	}
-
 	return (
 		<div class="pb-3 table-responsive">
 			<table class="table table-sm table-striped table-hover mb-0">
@@ -1219,24 +1166,12 @@ export function DataWidget({
 								class={`position-sticky top-0 bg-body text-nowrap ${numeric[i] ? "text-end" : ""}`}
 								style={{ zIndex: 2 }}
 							>
-								<button
-									type="button"
-									class="btn btn-link p-0 text-reset text-decoration-none fw-bold"
-									aria-label={`Sort by ${c}`}
-									onClick={() => toggleSort(i + 1)}
-								>
-									{c}
-									{sort && sort.col === i + 1 && (
-										<i
-											class={
-												sort.dir === "asc"
-													? "bi bi-sort-up ms-1"
-													: "bi bi-sort-down ms-1"
-											}
-											aria-hidden
-										/>
-									)}
-								</button>
+								<SortButton
+									label={c}
+									col={i + 1}
+									sort={sort}
+									onToggle={(col) => setSort(nextSort(sort, col))}
+								/>
 							</th>
 						))}
 					</tr>
@@ -1254,7 +1189,7 @@ export function DataWidget({
 				</tbody>
 				<tfoot>
 					<tr>
-						<td colspan={widget.columns.length} class="text-body-secondary">
+						<td colSpan={widget.columns.length} class="text-body-secondary">
 							<div class="hstack flex-wrap gap-2">
 								<span>
 									{rows.length} {rows.length === 1 ? "row" : "rows"}

@@ -8,13 +8,7 @@ import {
 	SidebarPage,
 	useConfirmDiscard,
 } from "./EditSidebar"
-import {
-	CHANGED_EVENT,
-	dashboardAction,
-	exportDashboard,
-	getDashboard,
-	runDashboard,
-} from "./lib/api"
+import { CHANGED_EVENT, getDashboard } from "./lib/api"
 import { detailRoute, editRoute } from "./lib/slug"
 import { usePageTitle } from "./lib/title"
 
@@ -149,7 +143,6 @@ function LiveDashboard({
 	onClose: (e: Event) => void
 }) {
 	const params = dashboard.params ?? []
-	const widgets = dashboard.widgets ?? []
 	const run = useDashboardRun(params)
 	const { setValues } = run
 
@@ -174,25 +167,8 @@ function LiveDashboard({
 
 	return (
 		<DashboardView
+			dashboard={dashboard}
 			run={run}
-			params={params}
-			widgets={widgets}
-			runWidget={(widget, opts, body) =>
-				runDashboard(dashboard.id, {
-					widget,
-					params: body,
-					sort: opts.sort,
-					limit: opts.limit,
-					offset: opts.offset,
-				})
-			}
-			actOnWidget={(widget, action, rows) =>
-				dashboardAction(dashboard.id, { widget, action, rows })
-			}
-			exportWidget={(widget, sort, body) =>
-				exportDashboard(dashboard.id, { widget, params: body, sort })
-			}
-			title={dashboard.title}
 			header={
 				<header class="vstack flex-grow-0 gap-1 m-3">
 					<div class="hstack flex-wrap gap-2">
@@ -230,13 +206,6 @@ function LiveDashboard({
 						</p>
 					)}
 				</header>
-			}
-			notice={
-				widgets.length === 0 ? (
-					<p class="text-body-secondary px-3 mb-0">
-						This dashboard has no widgets.
-					</p>
-				) : null
 			}
 		/>
 	)

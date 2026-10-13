@@ -238,15 +238,14 @@ export interface RunOptions {
 	params: Record<string, unknown>
 	widget: string
 	sort?: SortSpec
-	limit?: number
 	offset?: number
 }
 
 // One schema object's reconstructed DDL, served by POST /api/databases/schema.
-// Most entries are `kind: "table"` (a CREATE TABLE, possibly followed by its
-// CREATE INDEX / CREATE TRIGGER statements); `kind: "function"` entries are
-// trigger functions, whose `ddl` is the full CREATE OR REPLACE FUNCTION body
-// and whose `name` includes the parameter list, e.g. "update_updated_at()".
+// Most entries are tables (a CREATE TABLE, possibly followed by its CREATE
+// INDEX / CREATE TRIGGER statements); the rest are trigger functions, whose
+// `ddl` is the full CREATE OR REPLACE FUNCTION body and whose `name` includes
+// the parameter list, e.g. "update_updated_at()".
 export interface SchemaTable {
 	schema: string
 	name: string

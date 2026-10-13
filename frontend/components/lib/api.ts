@@ -228,9 +228,9 @@ export async function deleteDashboard(id: number | string): Promise<void> {
 	await request<{ ok: true }>(`/api/dashboards/${id}`, { method: "DELETE" })
 }
 
-// runDashboard executes a dashboard's SELECT with the given options: the flat
-// params object, an optional server-side sort, and an optional page
-// (limit/offset, defaulting to the server's max page size / first page).
+// runDashboard runs one table of a saved dashboard: the flat params object,
+// an optional server-side sort, and the offset of the page wanted (the
+// server sets the page size and reports it as the result's `limit`).
 export function runDashboard(
 	id: number | string,
 	opts: RunOptions,
