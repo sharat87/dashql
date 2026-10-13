@@ -138,6 +138,10 @@ export async function logout(): Promise<void> {
 // convention described at the top of this file). Everything else surfaces as a
 // thrown Error with the server's {error} message, which callers show inline.
 
+// A 412 is the server saying the page's copy of an entity is not the current
+// one (a dashboard widget id from an older version of its code). Announcing
+// a change makes every page refetch what it shows, so the stale copy is
+// replaced at once; the error still reaches the caller.
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
 	const res = await fetch(url, {
 		...init,
@@ -153,6 +157,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 	}
 	const data = await res.json().catch(() => null)
 	if (!res.ok) {
+		if (res.status === 412) announceChanged()
 		throw new Error(data?.error || `request failed (${res.status})`)
 	}
 	return data as T
@@ -229,7 +234,7 @@ export function runDashboard(
 export async function exportDashboard(
 	id: number | string,
 	body: {
-		widget: number
+		widget: string
 		params: Record<string, unknown>
 		sort?: SortSpec
 	},
@@ -245,6 +250,7 @@ export async function exportDashboard(
 	}
 	if (!res.ok) {
 		const data = await res.json().catch(() => null)
+		if (res.status === 412) announceChanged()
 		throw new Error(data?.error || `export failed (${res.status})`)
 	}
 	const disposition = res.headers.get("Content-Disposition") ?? ""
@@ -273,7 +279,7 @@ export function saveFile(blob: Blob, name: string) {
 export function dashboardAction(
 	id: number | string,
 	body: {
-		widget: number
+		widget: string
 		action: "delete" | "update"
 		rows: Record<string, unknown>[]
 	},

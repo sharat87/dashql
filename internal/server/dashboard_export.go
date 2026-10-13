@@ -22,10 +22,10 @@ import (
 const maxExportRows = 100000
 
 // exportRequest is the body of POST /api/dashboards/{id}/export: the table to
-// export (index into the widgets, like /run), the shared param values, and
+// export (its id, like /run), the shared param values, and
 // the sort the table is shown with. No paging — the export is every row.
 type exportRequest struct {
-	Widget int            `json:"widget"`
+	Widget string         `json:"widget"`
 	Params map[string]any `json:"params"`
 	Sort   *sortSpec      `json:"sort"`
 }
@@ -69,9 +69,9 @@ func (s *Server) exportDashboard(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	widget, err := res.tableWidget(req.Widget)
+	index, widget, err := res.tableByID(req.Widget)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeWidgetErr(w, err)
 		return
 	}
 	params := joinParamTypes(widget.SQL, d.Params)
@@ -135,7 +135,7 @@ func (s *Server) exportDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+exportFilename(d.Title, req.Widget)+`"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+exportFilename(d.Title, index)+`"`)
 	w.WriteHeader(http.StatusOK)
 	cw := csv.NewWriter(w)
 	cw.UseCRLF = true // RFC 4180, like the view's own CSV of a data table

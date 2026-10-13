@@ -190,19 +190,23 @@ work.
     right path.
   - Dashboards: `GET|POST /api/dashboards`, `GET|PUT|DELETE /api/dashboards/{id}`
     (the single response carries `widgets`, the evaluated layout),
-    `POST /api/dashboards/{id}/run` `{widget?, params?, sort?, limit?, offset?}`
-    (one table per call, by index into `widgets`; paged, read-only),
+    `POST /api/dashboards/{id}/run` `{widget, params?, sort?, limit?, offset?}`
+    (one table per call, named by its widget `id`; paged, read-only),
     `POST /api/dashboards/{id}/export` `{widget, params?, sort?}` (that
     table, every row, as a `text/csv` attachment named
-    `{title-slug}-{widget}.csv` — the one `/api/*` success body that is not
+    `{title-slug}-{position}.csv` — the one `/api/*` success body that is not
     JSON; every refusal before the first byte is still a JSON error, and a
     failure mid-stream aborts the connection rather than ending the file
     early), `POST /api/dashboards/{id}/action` `{widget, action, rows}` (runs a
     table's `delete` or `update` statement from the SAVED code on rows sent
     as column → value: one transaction, each row must affect exactly one
     database row or nothing changes and it is a `409`; update takes one row,
-    delete up to 100). There is no endpoint that runs unsaved code: the page
-    only ever shows the saved dashboard. A dashboard's JSON carries no
+    delete up to 100). In all three `widget` is the table's `id` from
+    `widgets`, never its position: an id the saved code no longer produces
+    is a `412` (the page's copy is stale — the client refetches on it), a
+    markdown or data widget's id a `400`, as is a missing one. There is no
+    endpoint that runs unsaved code: the page only ever shows the saved
+    dashboard. A dashboard's JSON carries no
     database id — `databases` lists the titles its code names.
   - Databases: `GET|POST /api/databases`, `GET|PUT|DELETE /api/databases/{id}`,
     `POST /api/databases/schema` `{databaseId}` (DDL dump: tables with constraints, indexes
@@ -274,7 +278,14 @@ work.
   objects, capped at 1000 — for HTTP APIs and JS post-processing); and a
   block of markdown, `markdown(text)` → `{type:"markdown", text}`
   (headings, notes; rendered client-side by the same sanitised `Markdown`
-  component the chat uses). A table may take actions,
+  component the chat uses). Every widget carries an `id`, derived, never
+  authored (`widgetID`, `dashboard_runtime.go`): a 12-hex hash of the
+  dashboard's code, the widget's position and what the code said it is. It
+  is the same on every evaluation of one saved version and gone with the
+  next, so a page showing an older version cannot run, export or — the
+  case that matters — delete from whatever table now sits in the same
+  place; its ids match nothing. (The agent's `run_dashboard` still takes a
+  position: it evaluates and runs in one call.) A table may take actions,
   ``sqlToTable(db`T`, sql, {actions: {delete, update}})``
   (`dashboard_actions.go`). The third argument is the table's options
   object, and any future table option becomes a key in it, not another
@@ -313,6 +324,11 @@ work.
 - The view page is a fixed header + shared param form with one scrolling
   pane of widgets beneath; each SQL table runs, sorts and pages on its own,
   and data/markdown widgets render straight from the evaluated layout.
+  What is on screen is in the URL (`lib/urlState.ts`, written with
+  `replaceState`): the params the tables last ran with as `p.{name}`
+  (applied values, not ones still being typed; defaults are left out) and
+  each table's sort and page as `t{position}={col}.{dir}.{offset}`. A
+  reload, a bookmark or a shared link shows the same view.
 - Export (`dashboard_export.go`): each table's footer has a CSV button. A
   SQL table downloads through `/export` — `/run`'s read-only transaction,
   params and sort, no paging, rows streamed through `encoding/csv` as they
@@ -586,6 +602,16 @@ work.
 - No Bootstrap cards (`.card`, `card-body`). Use document-style section
   headers with content beneath.
 - The primary interaction surface must never scroll where the controls are.
+- A reload shows what was on screen. What a page shows comes from the
+  server, through ONE loader used by the first load and every refresh (the
+  script page's `load`, the chat's `apply`); view state worth keeping — a
+  filter, a sort, a page — goes in the URL (`lib/urlState.ts`), never only
+  in component state. What may stay in memory is a draft the user has not
+  submitted, and then leaving asks first (`useConfirmDiscard`) or the
+  draft is remembered in the browser (the SQL console's text). A
+  background refresh that fails says so on the page (`stale` in
+  `ScriptDetail` / `ApiDetail`) instead of leaving old data looking
+  current.
 - Every page names itself in the browser tab with `usePageTitle`
   (`frontend/components/lib/title.ts`) → "{title} · DashQL": a static name
   for list and auth pages, the entity's saved title on its own page (null

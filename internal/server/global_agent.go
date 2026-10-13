@@ -1218,7 +1218,7 @@ func (t *threadTarget) runDashboard(ctx context.Context, args threadArgs) string
 		}
 		defer conn.Close(ctx)
 		limit := threadDashboardRows
-		req := runRequest{Widget: idx, Params: values, Limit: &limit}
+		req := runRequest{Params: values, Limit: &limit}
 		resp, err := runPagedQuery(ctx, conn, w.SQL, params, binds, &req)
 		if err != nil {
 			_, msg := runErrStatus(err)

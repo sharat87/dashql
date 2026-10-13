@@ -36,12 +36,22 @@ const POLL_MS = 2000
 // retained runs with their logs. A plain scrolling document — the run list
 // is the content, not a control surface. While editing, the sidebar sits
 // beside it (EditSidebar.tsx).
+// A background refresh that failed: the page still shows what it last
+// loaded, and says so rather than passing stale data off as current.
+function staleNotice(err: unknown): string {
+	const why = err instanceof Error ? err.message : "the request failed"
+	return `Couldn't refresh this page (${why}). It may be out of date.`
+}
+
 export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 	const [script, setScript] = useState<Script | null>(null)
 	const [runs, setRuns] = useState<ScriptRun[] | null>(null)
 	const [emails, setEmails] = useState<InboundEmail[] | null>(null)
 	const [storage, setStorage] = useState<Record<string, unknown> | null>(null)
 	const [error, setError] = useState("")
+	// Set when a background refresh (the poll, the after-agent refetch)
+	// failed, cleared by the next one that works.
+	const [stale, setStale] = useState("")
 	const [starting, setStarting] = useState(false)
 	const [regenerating, setRegenerating] = useState(false)
 	const [setFormDirty, confirmClose] = useConfirmDiscard()
@@ -68,6 +78,7 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 			setRuns(rs)
 			setEmails(es)
 			setStorage(st)
+			setStale("")
 		})
 
 	useEffect(() => {
@@ -78,6 +89,7 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 		setEmails(null)
 		setStorage(null)
 		setError("")
+		setStale("")
 		load()
 			.then(([s, rs, es, st]) => {
 				if (cancelled) return
@@ -102,10 +114,9 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 	useEffect(() => {
 		if (!running) return
 		const t = window.setInterval(() => {
-			refetch().catch(() => {
-				// A transient poll failure is not worth an alert; the next
-				// tick retries and a dead session bounces to /login anyway.
-			})
+			// The next tick retries; until one works the page says it is
+			// showing what it last loaded.
+			refetch().catch((err: unknown) => setStale(staleNotice(err)))
 		}, POLL_MS)
 		return () => window.clearInterval(t)
 	}, [running, id])
@@ -115,9 +126,7 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 	useEffect(() => {
 		if (id === undefined) return
 		const onChanged = () => {
-			refetch().catch(() => {
-				// Same reasoning as the poll: not worth surfacing.
-			})
+			refetch().catch((err: unknown) => setStale(staleNotice(err)))
 		}
 		window.addEventListener(CHANGED_EVENT, onChanged)
 		return () => window.removeEventListener(CHANGED_EVENT, onChanged)
@@ -229,22 +238,27 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 			closeHref={`/scripts/${script.id}`}
 			onClose={confirmClose}
 			main={
-				<ScriptPage
-					script={script}
-					runs={runs}
-					emails={emails}
-					storage={storage}
-					setStorage={setStorage}
-					starting={starting}
-					running={running}
-					regenerating={regenerating}
-					editing={editing}
-					onRunNow={() => void handleRunNow()}
-					onRegenerate={() => void handleRegenerate()}
-					onClose={confirmClose}
-					onSendRun={(run) => setAgentPrompt(runPrompt(run))}
-					fixError={fixError}
-				/>
+				<>
+					{stale && (
+						<div class="alert alert-warning py-2 small m-3 mb-0">{stale}</div>
+					)}
+					<ScriptPage
+						script={script}
+						runs={runs}
+						emails={emails}
+						storage={storage}
+						setStorage={setStorage}
+						starting={starting}
+						running={running}
+						regenerating={regenerating}
+						editing={editing}
+						onRunNow={() => void handleRunNow()}
+						onRegenerate={() => void handleRegenerate()}
+						onClose={confirmClose}
+						onSendRun={(run) => setAgentPrompt(runPrompt(run))}
+						fixError={fixError}
+					/>
+				</>
 			}
 			sidebar={
 				<ScriptSidebar

@@ -49,7 +49,7 @@ const dashboardDatabasesSQL = `(SELECT coalesce(array_agg(db.title ORDER BY db.t
 // runRequest is the body of POST /api/dashboards/{id}/run.
 //
 //	{
-//	  "widget": 0,                                      // optional; index of the table widget to run
+//	  "widget": "3f9a1c0b7d2e",                         // the table's id, from the dashboard's widgets
 //	  "params": {...flat param values as before...},   // optional → {}
 //	  "sort":   { "col": 3, "dir": "asc"|"desc" },      // optional; col 1-based
 //	  "limit":  100,                                    // optional; default maxDashboardRows
@@ -60,7 +60,7 @@ const dashboardDatabasesSQL = `(SELECT coalesce(array_agg(db.title ORDER BY db.t
 // table, each with its own sort and page. Params are shared — every table
 // binds the ones its SQL uses.
 type runRequest struct {
-	Widget int            `json:"widget"`
+	Widget string         `json:"widget"` // the table's id, from the dashboard's widgets
 	Params map[string]any `json:"params"` // may be omitted/null → {}
 	Sort   *sortSpec      `json:"sort"`
 	Limit  *int           `json:"limit"`
@@ -601,9 +601,9 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	widget, err := res.tableWidget(req.Widget)
+	_, widget, err := res.tableByID(req.Widget)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeWidgetErr(w, err)
 		return
 	}
 	params := joinParamTypes(widget.SQL, d.Params)

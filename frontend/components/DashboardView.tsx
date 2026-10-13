@@ -3,6 +3,7 @@ import type { ComponentChildren } from "preact"
 import type { Param, RunResult, SortSpec, Widget } from "../types"
 import { saveFile } from "./lib/api"
 import { titleSlug } from "./lib/slug"
+import { readQuery, useQueryProjection } from "./lib/urlState"
 import { localTimeZoneAbbr } from "./lib/time"
 import { Markdown } from "./Markdown"
 import { Modal } from "./Modal"
@@ -61,7 +62,7 @@ function renderWidget(
 	i: number,
 	epoch: RunEpoch,
 	runTable: (
-		index: number,
+		id: string,
 	) => (opts: {
 		sort?: SortSpec
 		limit: number
@@ -69,7 +70,7 @@ function renderWidget(
 	}) => Promise<RunResult>,
 	onRunningChange: (running: boolean) => void,
 	actOnWidget: ActWidget,
-	exportTable: (index: number) => (sort: SortSpec | null) => Promise<void>,
+	exportTable: (id: string) => (sort: SortSpec | null) => Promise<void>,
 	fileStem: string,
 ) {
 	if (w.type === "markdown") {
@@ -80,17 +81,25 @@ function renderWidget(
 		)
 	}
 	if (w.type === "data") {
-		return <DataWidget key={i} widget={w} fileName={`${fileStem}-${i}.csv`} />
+		return (
+			<DataWidget
+				key={i}
+				widget={w}
+				fileName={`${fileStem}-${i}.csv`}
+				urlKey={`t${i}`}
+			/>
+		)
 	}
 	return (
 		<TableWidget
 			key={i}
 			widget={w}
 			epoch={epoch}
-			run={runTable(i)}
+			urlKey={`t${i}`}
+			run={runTable(w.id)}
 			onRunningChange={onRunningChange}
-			act={(action, rows) => actOnWidget(i, action, rows)}
-			exportCsv={exportTable(i)}
+			act={(action, rows) => actOnWidget(w.id, action, rows)}
+			exportCsv={exportTable(w.id)}
 		/>
 	)
 }
@@ -108,12 +117,34 @@ export function defaultValues(params: Param[]): Record<string, string> {
 // `reset`, so this only matters for later bumps), and how many table widgets
 // have a run in flight. The page owns it (rather than DashboardView) because
 // the page restarts the runs when it reloads a new version of the dashboard.
+//
+// The values the tables last ran with (`applied` — set by every run, not by
+// typing) are kept in the URL as `p.{name}`, and the form starts from them,
+// so a reload or a link shows the dashboard as it was being viewed. Values
+// typed but not yet applied are the form's own and are not kept.
 export function useDashboardRun(params: Param[]) {
-	const [values, setValues] = useState<Record<string, string>>(() =>
-		defaultValues(params),
-	)
+	const [values, setValues] = useState<Record<string, string>>(() => ({
+		...defaultValues(params),
+		...Object.fromEntries(
+			params.flatMap((p) => {
+				const v = readQuery(`p.${p.name}`)
+				return v === null ? [] : [[p.name, v]]
+			}),
+		),
+	}))
+	const [applied, setApplied] = useState(values)
 	const [epoch, setEpoch] = useState<RunEpoch>({ n: 0, reset: false })
 	const [runningCount, setRunningCount] = useState(0)
+	// A value still at its default stays out of the URL.
+	const defaults = defaultValues(params)
+	useQueryProjection(
+		Object.fromEntries(
+			params.map((p) => {
+				const v = applied[p.name] ?? defaults[p.name]
+				return [`p.${p.name}`, v === defaults[p.name] ? null : v]
+			}),
+		),
+	)
 
 	function setTableRunning(running: boolean) {
 		setRunningCount((n) => n + (running ? 1 : -1))
@@ -124,18 +155,24 @@ export function useDashboardRun(params: Param[]) {
 		setValues,
 		epoch,
 		// Re-run every table as it stands (same params, same page).
-		refresh: () => setEpoch((e) => ({ n: e.n + 1, reset: false })),
+		refresh: () => {
+			setApplied(values)
+			setEpoch((e) => ({ n: e.n + 1, reset: false }))
+		},
 		// Re-run every table from its first page (the params or code changed).
-		restart: () => setEpoch((e) => ({ n: e.n + 1, reset: true })),
+		restart: () => {
+			setApplied(values)
+			setEpoch((e) => ({ n: e.n + 1, reset: true }))
+		},
 		running: runningCount > 0,
 		setTableRunning,
 	}
 }
 
-// Runs one table widget with the page's param values (already shaped by
-// paramsBody) and its own sort/page.
+// Runs one table widget (by its id) with the page's param values (already
+// shaped by paramsBody) and its own sort/page.
 export type RunWidget = (
-	index: number,
+	id: string,
 	opts: { sort?: SortSpec; limit: number; offset: number },
 	params: Record<string, unknown>,
 ) => Promise<RunResult>
@@ -143,7 +180,7 @@ export type RunWidget = (
 // Runs one of a table widget's actions on rows as the table showed them
 // (column → value).
 export type ActWidget = (
-	index: number,
+	id: string,
 	action: "delete" | "update",
 	rows: Record<string, unknown>[],
 ) => Promise<unknown>
@@ -151,7 +188,7 @@ export type ActWidget = (
 // Downloads one table widget, every row, as CSV with the page's param values
 // and the table's own sort.
 export type ExportWidget = (
-	index: number,
+	id: string,
 	sort: SortSpec | undefined,
 	params: Record<string, unknown>,
 ) => Promise<void>
@@ -184,17 +221,17 @@ export function DashboardView({
 	const { values, setValues, epoch, running, setTableRunning } = run
 
 	// Builds the runner a TableWidget calls for its own runs: the table's
-	// index plus the shared param values (read fresh each call via the
+	// id plus the shared param values (read fresh each call via the
 	// closure, not baked in at render time).
-	function runTable(index: number) {
+	function runTable(id: string) {
 		return (opts: { sort?: SortSpec; limit: number; offset: number }) =>
-			runWidget(index, opts, paramsBody(params, values))
+			runWidget(id, opts, paramsBody(params, values))
 	}
 
 	// The same for a table's CSV download.
-	function exportTable(index: number) {
+	function exportTable(id: string) {
 		return (sort: SortSpec | null) =>
-			exportWidget(index, sort ?? undefined, paramsBody(params, values))
+			exportWidget(id, sort ?? undefined, paramsBody(params, values))
 	}
 
 	return (
@@ -325,9 +362,35 @@ function ParamInput({
 	)
 }
 
+// A table's sort and page as one query value, "{col}.{dir}.{offset}" (col
+// and dir empty when unsorted), or null for the unsorted first page — which
+// is then absent from the URL.
+function encodeTableView(sort: SortSpec | null, offset: number): string | null {
+	if (!sort && offset === 0) return null
+	return `${sort ? sort.col : ""}.${sort ? sort.dir : ""}.${offset}`
+}
+
+function decodeTableView(v: string | null): {
+	sort: SortSpec | null
+	offset: number
+} {
+	const [col, dir, off] = (v ?? "").split(".")
+	const c = Number(col)
+	const o = Number(off)
+	return {
+		sort:
+			Number.isInteger(c) && c >= 1 && (dir === "asc" || dir === "desc")
+				? { col: c, dir }
+				: null,
+		offset: Number.isInteger(o) && o > 0 ? o : 0,
+	}
+}
+
 interface TableWidgetProps {
 	// The widget as the code described it — its actions, if any.
 	widget: Extract<Widget, { type: "table" }>
+	// The query-string key this table keeps its sort and page under.
+	urlKey: string
 	// Bumped by the page to trigger a run in every table together (Refresh /
 	// Apply); see RunEpoch.
 	epoch: RunEpoch
@@ -358,6 +421,7 @@ interface TableWidgetProps {
 // that shared pane.
 function TableWidget({
 	widget,
+	urlKey,
 	epoch,
 	run,
 	onRunningChange,
@@ -367,8 +431,15 @@ function TableWidget({
 	const [result, setResult] = useState<RunResult | null>(null)
 	const [running, setRunning] = useState(false)
 	const [error, setError] = useState("")
-	const [sort, setSort] = useState<SortSpec | null>(null)
-	const [offset, setOffset] = useState(0)
+	// Sort and page start from the URL and are kept there, so a reload shows
+	// the page that was on screen.
+	const [sort, setSort] = useState<SortSpec | null>(
+		() => decodeTableView(readQuery(urlKey)).sort,
+	)
+	const [offset, setOffset] = useState(
+		() => decodeTableView(readQuery(urlKey)).offset,
+	)
+	useQueryProjection({ [urlKey]: encodeTableView(sort, offset) })
 	// Row indices into the current page, for the selection bar. Every run
 	// replaces the page, so every run clears it.
 	const [selected, setSelected] = useState<Set<number>>(new Set())
@@ -1036,11 +1107,19 @@ function toCsv(columns: string[], rows: unknown[][]): string {
 export function DataWidget({
 	widget,
 	fileName,
+	urlKey,
 }: {
-	widget: Extract<Widget, { type: "data" }>
+	widget: Pick<Extract<Widget, { type: "data" }>, "columns" | "rows">
 	fileName: string
+	// The query-string key the sort is kept under (a dashboard's widget);
+	// absent where the rows are not part of the page's address (the SQL
+	// console's result).
+	urlKey?: string
 }) {
-	const [sort, setSort] = useState<SortSpec | null>(null)
+	const [sort, setSort] = useState<SortSpec | null>(() =>
+		urlKey ? decodeTableView(readQuery(urlKey)).sort : null,
+	)
+	useQueryProjection(urlKey ? { [urlKey]: encodeTableView(sort, 0) } : {})
 
 	if (widget.rows.length === 0) {
 		return (

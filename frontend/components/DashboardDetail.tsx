@@ -41,7 +41,9 @@ interface DashboardDetailProps {
 // sidebar beside it (EditSidebar.tsx has the shape). The row is reloaded on
 // every CHANGED_EVENT (an agent turn, a save from the Form tab) and the view
 // shows the new version; it stays mounted when the sidebar opens or closes,
-// so param values survive.
+// so param values survive. What the view shows — the applied params, each
+// table's sort and page — is also in the URL (see useDashboardRun), so a
+// reload or a shared link shows the same thing.
 export function DashboardDetail({ id, editing }: DashboardDetailProps) {
 	const [dashboard, setDashboard] = useState<Dashboard | null>(null)
 	const [loading, setLoading] = useState(id !== undefined)
@@ -179,20 +181,20 @@ function LiveDashboard({
 			run={run}
 			params={params}
 			widgets={widgets}
-			runWidget={(index, opts, body) =>
+			runWidget={(widget, opts, body) =>
 				runDashboard(dashboard.id, {
-					widget: index,
+					widget,
 					params: body,
 					sort: opts.sort,
 					limit: opts.limit,
 					offset: opts.offset,
 				})
 			}
-			actOnWidget={(index, action, rows) =>
-				dashboardAction(dashboard.id, { widget: index, action, rows })
+			actOnWidget={(widget, action, rows) =>
+				dashboardAction(dashboard.id, { widget, action, rows })
 			}
-			exportWidget={(index, sort, body) =>
-				exportDashboard(dashboard.id, { widget: index, params: body, sort })
+			exportWidget={(widget, sort, body) =>
+				exportDashboard(dashboard.id, { widget, params: body, sort })
 			}
 			title={dashboard.title}
 			header={

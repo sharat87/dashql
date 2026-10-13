@@ -44,8 +44,15 @@ export interface Database {
 // (`markdown(text)`), sanitised and rendered with the Markdown component.
 // `main()` may be async (it can `fetch`) and returns one widget or an array
 // of them.
+//
+// Every widget has an `id`: a short hash of the dashboard's code and the
+// widget's place in it, so it is stable for one saved version and gone with
+// the next. /run, /export and /action name a table by it, and an id from a
+// version the page no longer matches is refused (412) instead of reaching
+// whatever table now sits in that position.
 export type Widget =
 	| {
+			id: string
 			type: "table"
 			db: string
 			sql: string
@@ -57,8 +64,8 @@ export type Widget =
 			update?: string
 			edit?: string[]
 	  }
-	| { type: "data"; columns: string[]; rows: unknown[][] }
-	| { type: "markdown"; text: string }
+	| { id: string; type: "data"; columns: string[]; rows: unknown[][] }
+	| { id: string; type: "markdown"; text: string }
 
 // A dashboard is authored in JavaScript and returns one widget or an array of
 // widgets from `main()`, rendered top to bottom. It has no name (and no API
@@ -208,11 +215,11 @@ export interface SortSpec {
 }
 
 // RunOptions is the body shipped to POST /api/dashboards/{id}/run. `widget` is
-// the index into `dashboard.widgets` of the table to run (default 0); it is a
-// 400 to pass the index of a markdown widget or one out of range.
+// the id of the table to run, from `dashboard.widgets`; a markdown or data
+// widget's id is a 400, and an id the saved code no longer produces a 412.
 export interface RunOptions {
 	params: Record<string, unknown>
-	widget?: number
+	widget: string
 	sort?: SortSpec
 	limit?: number
 	offset?: number

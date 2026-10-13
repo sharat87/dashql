@@ -103,16 +103,18 @@ func TestGetDashboardMultiWidget(t *testing.T) {
 	}
 }
 
-// TestRunDashboardWidgetIndex verifies POST .../run picks the table by the
-// "widget" index: running widget 2 of the multi-widget dashboard binds $n and
-// returns its columns, running widget 0 (a markdown block) 400s mentioning
-// "not a table", and an out-of-range index 400s mentioning "does not exist".
-// DB-backed.
-func TestRunDashboardWidgetIndex(t *testing.T) {
+// TestRunDashboardWidgetID verifies POST .../run picks the table by its
+// widget id: running the third widget of the multi-widget dashboard binds $n
+// and returns its columns; a markdown block's id 400s mentioning "not a
+// table"; an omitted widget 400s; and — the point of the ids — once the code
+// changes, the ids a page still holds name nothing and the run is a 412
+// rather than a run of whatever now sits in that position. DB-backed.
+func TestRunDashboardWidgetID(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	insertTestDatabase(t, s, uid)
+	ctx := context.Background()
 
-	body := fmt.Sprintf(`{"title":"Run widget index","description":"","code":%s}`, multiWidgetDashCodeJSON(testDBTitle))
+	body := fmt.Sprintf(`{"title":"Run widget id","description":"","code":%s}`, multiWidgetDashCodeJSON(testDBTitle))
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/dashboards", strings.NewReader(body))
 	s.createDashboard(rec, withTestUser(req, uid))
@@ -129,11 +131,30 @@ func TestRunDashboardWidgetIndex(t *testing.T) {
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id) })
 	idStr := strconv.FormatInt(id, 10)
 
-	// widget 2, $n = 5 → columns b, n.
-	rrec := httptest.NewRecorder()
-	rreq := withTestUser(httptest.NewRequest(http.MethodPost, "/api/dashboards/"+idStr+"/run",
-		strings.NewReader(`{"widget":2,"params":{"n":5}}`)), uid)
-	s.runDashboard(rrec, rreq)
+	d, err := s.fetchDashboard(ctx, uid, id)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	// Ids are the same on every evaluation of one version, and distinct.
+	again, err := s.fetchDashboard(ctx, uid, id)
+	if err != nil {
+		t.Fatalf("fetch again: %v", err)
+	}
+	seen := map[string]bool{}
+	for i, w := range d.Widgets {
+		if len(w.ID) != 12 || w.ID != again.Widgets[i].ID || seen[w.ID] {
+			t.Fatalf("widget %d id %q (again %q): want 12 chars, stable, unique", i, w.ID, again.Widgets[i].ID)
+		}
+		seen[w.ID] = true
+	}
+	run := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.runDashboard(rec, withTestUser(httptest.NewRequest(http.MethodPost, "/api/dashboards/"+idStr+"/run", strings.NewReader(body)), uid))
+		return rec
+	}
+
+	// The third widget, $n = 5 → columns b, n.
+	rrec := run(`{"widget":"` + d.Widgets[2].ID + `","params":{"n":5}}`)
 	if rrec.Code != http.StatusOK {
 		t.Fatalf("run widget 2: %d %s", rrec.Code, rrec.Body.String())
 	}
@@ -147,63 +168,21 @@ func TestRunDashboardWidgetIndex(t *testing.T) {
 		t.Fatalf("columns = %v, want [b n]", runOut.Columns)
 	}
 
-	// widget 0 is a markdown block → 400 "not a table".
-	brec := httptest.NewRecorder()
-	breq := withTestUser(httptest.NewRequest(http.MethodPost, "/api/dashboards/"+idStr+"/run",
-		strings.NewReader(`{"widget":0}`)), uid)
-	s.runDashboard(brec, breq)
-	if brec.Code != http.StatusBadRequest || !strings.Contains(brec.Body.String(), "not a table") {
+	// The first widget is a markdown block → 400 "not a table".
+	if brec := run(`{"widget":"` + d.Widgets[0].ID + `"}`); brec.Code != http.StatusBadRequest || !strings.Contains(brec.Body.String(), "not a table") {
 		t.Fatalf("run widget 0: %d %s, want 400 mentioning \"not a table\"", brec.Code, brec.Body.String())
 	}
+	// No widget named → 400.
+	if orec := run(`{}`); orec.Code != http.StatusBadRequest || !strings.Contains(orec.Body.String(), "widget is required") {
+		t.Fatalf("run without a widget: %d %s, want 400", orec.Code, orec.Body.String())
+	}
 
-	// widget 9 doesn't exist → 400 "does not exist".
-	orec := httptest.NewRecorder()
-	oreq := withTestUser(httptest.NewRequest(http.MethodPost, "/api/dashboards/"+idStr+"/run",
-		strings.NewReader(`{"widget":9}`)), uid)
-	s.runDashboard(orec, oreq)
-	if orec.Code != http.StatusBadRequest || !strings.Contains(orec.Body.String(), "does not exist") {
-		t.Fatalf("run widget 9: %d %s, want 400 mentioning \"does not exist\"", orec.Code, orec.Body.String())
+	// The code changes (a comment is enough): every id the page held is gone.
+	if _, err := s.db.Exec(ctx, `UPDATE dashboards SET code = code || $2 WHERE id = $1`, id, "\n// edited"); err != nil {
+		t.Fatalf("edit code: %v", err)
 	}
-}
-
-// TestRunDashboardDefaultWidgetIsFirst verifies an omitted "widget" in the run
-// request still runs index 0, unchanged from before widgets existed, for a
-// dashboard whose first (and only) widget is a table. DB-backed.
-func TestRunDashboardDefaultWidgetIsFirst(t *testing.T) {
-	s, uid := newTestAgentServer(t)
-	insertTestDatabase(t, s, uid)
-
-	body := fmt.Sprintf(`{"title":"Default widget","description":"","code":%s}`, dashCodeJSON(testDBTitle, "SELECT 1 AS x"))
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/dashboards", strings.NewReader(body))
-	s.createDashboard(rec, withTestUser(req, uid))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
-	}
-	var created struct {
-		Dashboard Dashboard `json:"dashboard"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
-		t.Fatalf("decode create: %v", err)
-	}
-	id := created.Dashboard.ID
-	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id) })
-
-	rrec := httptest.NewRecorder()
-	rreq := withTestUser(httptest.NewRequest(http.MethodPost, "/api/dashboards/"+strconv.FormatInt(id, 10)+"/run",
-		strings.NewReader(`{}`)), uid)
-	s.runDashboard(rrec, rreq)
-	if rrec.Code != http.StatusOK {
-		t.Fatalf("run default widget: %d %s", rrec.Code, rrec.Body.String())
-	}
-	var out struct {
-		Columns []string `json:"columns"`
-	}
-	if err := json.Unmarshal(rrec.Body.Bytes(), &out); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if len(out.Columns) != 1 || out.Columns[0] != "x" {
-		t.Fatalf("columns = %v, want [x]", out.Columns)
+	if srec := run(`{"widget":"` + d.Widgets[2].ID + `","params":{"n":5}}`); srec.Code != http.StatusPreconditionFailed || !strings.Contains(srec.Body.String(), "has changed") {
+		t.Fatalf("run with a stale id: %d %s, want 412 mentioning \"has changed\"", srec.Code, srec.Body.String())
 	}
 }
 

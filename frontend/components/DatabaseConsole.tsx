@@ -22,7 +22,26 @@ export function DatabaseConsole({
 	active: boolean
 	onRan: () => void
 }) {
-	const [sql, setSql] = useState("")
+	// The SQL being written is a draft worth keeping across a reload: it is
+	// remembered in this browser, per database. The result is not — it is
+	// whatever the database says when the query is run again.
+	const draftKey = `dashql:console-sql:${databaseId}`
+	const [sql, setSql] = useState(() => {
+		try {
+			return window.localStorage.getItem(draftKey) ?? ""
+		} catch {
+			return ""
+		}
+	})
+	useEffect(() => {
+		try {
+			if (sql) window.localStorage.setItem(draftKey, sql)
+			else window.localStorage.removeItem(draftKey)
+		} catch {
+			// Storage is unavailable (private window, blocked site data): the
+			// console works, the draft just isn't remembered.
+		}
+	}, [sql])
 	const [running, setRunning] = useState(false)
 	const [result, setResult] = useState<ConsoleResult | null>(null)
 	const [error, setError] = useState("")
@@ -98,7 +117,6 @@ export function DatabaseConsole({
 					{result.columns.length > 0 && (
 						<DataWidget
 							widget={{
-								type: "data",
 								columns: result.columns,
 								rows: result.rows,
 							}}

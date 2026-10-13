@@ -81,12 +81,20 @@ export function EditToggle({
 }
 
 // useConfirmDiscard is the close links' onClick: with unsaved edits in the
-// form, closing asks first.
+// form, closing asks first — and so does leaving the page.
 export function useConfirmDiscard(): [
 	(dirty: boolean) => void,
 	(e: Event) => void,
 ] {
 	const [dirty, setDirty] = useState(false)
+	// A reload or a closed tab would drop the edits just the same, so the
+	// browser asks too (its own wording; it shows nothing when clean).
+	useEffect(() => {
+		if (!dirty) return
+		const warn = (e: BeforeUnloadEvent) => e.preventDefault()
+		window.addEventListener("beforeunload", warn)
+		return () => window.removeEventListener("beforeunload", warn)
+	}, [dirty])
 	return [
 		setDirty,
 		(e: Event) => {

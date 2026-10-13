@@ -2,8 +2,13 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,7 +46,11 @@ const dashboardDataMaxRows = 1000
 // checkbox for bulk delete, Update an edit form. Edit is derived, never
 // authored — the $names of Update's SET part (editFields), which the form
 // shows prefilled from the row.
+//
+// ID names the widget to the view page's calls (/run, /export, /action). It
+// is derived, never authored — see widgetID.
 type dashboardWidget struct {
+	ID      string   `json:"id"`
 	Type    string   `json:"type"`
 	DB      string   `json:"db,omitempty"`
 	SQL     string   `json:"sql,omitempty"`
@@ -60,8 +69,59 @@ type dashboardScriptResult struct {
 	Widgets []dashboardWidget
 }
 
-// tableWidget returns the widget at index i, which must be a table — the
-// shape a run needs.
+// widgetID is a widget's id: a short hash of the dashboard's code, the
+// widget's position, and what the code said it is. So an id is stable for as
+// long as the saved code is — every evaluation of one version gives the same
+// ids — and stops existing the moment the code changes, or the code returns
+// something else in that place. A page showing an older version therefore
+// cannot address the wrong table: its ids match nothing (errWidgetStale).
+// Rows are left out: a data widget's content may differ on every evaluation
+// without it being a different widget.
+func widgetID(code string, i int, w dashboardWidget) string {
+	h := sha256.New()
+	for _, part := range []string{code, strconv.Itoa(i), w.Type, w.DB, w.SQL, w.Delete, w.Update, w.Text} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
+}
+
+// errWidgetStale is a widget id that names nothing in the dashboard as it
+// now evaluates: the page that sent it shows an older version.
+var errWidgetStale = errors.New("this dashboard has changed since the page loaded it; reload to see the current version")
+
+// tableByID returns the table widget with the given id and its position.
+// An unknown id is errWidgetStale.
+func (r dashboardScriptResult) tableByID(id string) (int, dashboardWidget, error) {
+	if id == "" {
+		return 0, dashboardWidget{}, errors.New("widget is required: the id of the table, from the dashboard's widgets")
+	}
+	for i, w := range r.Widgets {
+		if w.ID != id {
+			continue
+		}
+		if w.Type != "table" {
+			return 0, dashboardWidget{}, fmt.Errorf("widget %d is a %s, not a table", i, w.Type)
+		}
+		return i, w, nil
+	}
+	return 0, dashboardWidget{}, errWidgetStale
+}
+
+// writeWidgetErr answers a failed tableByID: a stale id is a 412 (the
+// caller's copy of the dashboard is not the current one — the page reloads
+// it), anything else a 400.
+func writeWidgetErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, errWidgetStale) {
+		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
+		return
+	}
+	writeJSONError(w, http.StatusBadRequest, err.Error())
+}
+
+// tableWidget returns the widget at index i, which must be a table — how
+// the agent's run_dashboard names one (it evaluates and runs in one call, so
+// a position cannot go stale).
 func (r dashboardScriptResult) tableWidget(i int) (dashboardWidget, error) {
 	if i < 0 || i >= len(r.Widgets) {
 		return dashboardWidget{}, fmt.Errorf("widget %d does not exist (the dashboard has %d)", i, len(r.Widgets))
@@ -130,6 +190,7 @@ return await main()
 			return dashboardScriptResult{}, fmt.Errorf("widget %d: %w", i, err)
 		}
 		widgets[i].Edit = editFields(w.Update)
+		widgets[i].ID = widgetID(code, i, w)
 	}
 	return dashboardScriptResult{Widgets: widgets}, nil
 }

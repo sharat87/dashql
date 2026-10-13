@@ -212,8 +212,14 @@ func TestOwnershipIsolatesUsers(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("alice get own dash: %d %s", rec.Code, rec.Body.String())
 	}
+	var got struct {
+		Dashboard Dashboard `json:"dashboard"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Dashboard.Widgets) == 0 {
+		t.Fatalf("alice get own dash: no widgets in %s (%v)", rec.Body.String(), err)
+	}
 	rec = httptest.NewRecorder()
-	s.runDashboard(rec, req(http.MethodPost, dashPath+"/run", `{}`, alice))
+	s.runDashboard(rec, req(http.MethodPost, dashPath+"/run", `{"widget":"`+got.Dashboard.Widgets[0].ID+`"}`, alice))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("alice run own dash: %d %s", rec.Code, rec.Body.String())
 	}

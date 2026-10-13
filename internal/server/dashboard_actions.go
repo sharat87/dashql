@@ -103,7 +103,7 @@ func verifyTableActions(ctx context.Context, conn *pgx.Conn, w dashboardWidget) 
 // the table showed it (for update, with the edited fields replaced). Update
 // takes exactly one row; delete up to maxActionRows.
 type actionRequest struct {
-	Widget int              `json:"widget"`
+	Widget string           `json:"widget"`
 	Action string           `json:"action"`
 	Rows   []map[string]any `json:"rows"`
 }
@@ -155,9 +155,9 @@ func (s *Server) dashboardAction(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	widget, err := res.tableWidget(req.Widget)
+	index, widget, err := res.tableByID(req.Widget)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeWidgetErr(w, err)
 		return
 	}
 	stmt := widget.Delete
@@ -165,7 +165,7 @@ func (s *Server) dashboardAction(w http.ResponseWriter, r *http.Request) {
 		stmt = widget.Update
 	}
 	if stmt == "" {
-		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("widget %d has no %s action", req.Widget, req.Action))
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("widget %d has no %s action", index, req.Action))
 		return
 	}
 

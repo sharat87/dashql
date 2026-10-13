@@ -33,6 +33,8 @@ export function ApiDetail({ id, editing }: ApiDetailProps) {
 	const [calls, setCalls] = useState<ApiCall[] | null>(null)
 	const [loading, setLoading] = useState(id !== undefined)
 	const [error, setError] = useState("")
+	// Set when the after-agent refetch failed, cleared by one that works.
+	const [stale, setStale] = useState("")
 	const [setFormDirty, confirmClose] = useConfirmDiscard()
 	usePageTitle(id === undefined ? "New API" : (api?.title ?? null))
 
@@ -47,6 +49,7 @@ export function ApiDetail({ id, editing }: ApiDetailProps) {
 		setCalls(null)
 		setLoading(true)
 		setError("")
+		setStale("")
 		load()
 			.then(([a, cs]) => {
 				if (cancelled) return
@@ -73,9 +76,14 @@ export function ApiDetail({ id, editing }: ApiDetailProps) {
 				.then(([a, cs]) => {
 					setApi(a)
 					setCalls(cs)
+					setStale("")
 				})
-				.catch(() => {
-					// A transient refetch failure is not worth surfacing.
+				.catch((err: unknown) => {
+					// The page keeps what it last loaded, and says so.
+					const why = err instanceof Error ? err.message : "the request failed"
+					setStale(
+						`Couldn't refresh this page (${why}). It may be out of date.`,
+					)
 				})
 		}
 		window.addEventListener(CHANGED_EVENT, onChanged)
@@ -119,6 +127,9 @@ export function ApiDetail({ id, editing }: ApiDetailProps) {
 						class="container py-4 vstack gap-3"
 						style={{ maxWidth: "48rem" }}
 					>
+						{stale && (
+							<div class="alert alert-warning py-2 small mb-0">{stale}</div>
+						)}
 						<Header api={api} editing={editing} onClose={confirmClose} />
 						<EndpointDetail api={api} />
 						<CallsSection calls={calls} />

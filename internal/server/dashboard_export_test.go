@@ -46,7 +46,15 @@ func TestExportDashboard(t *testing.T) {
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id) })
 	path := "/api/dashboards/" + strconv.FormatInt(id, 10) + "/export"
 
+	d, err := s.fetchDashboard(context.Background(), uid, id)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	// Bodies below name a table as W0..W2; export swaps in that widget's id.
 	export := func(userID int64, body string) *httptest.ResponseRecorder {
+		for i, w := range d.Widgets {
+			body = strings.ReplaceAll(body, "W"+strconv.Itoa(i), w.ID)
+		}
 		rec := httptest.NewRecorder()
 		s.routeDashboardDetail(rec, withTestUser(httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)), userID))
 		return rec
@@ -68,7 +76,7 @@ func TestExportDashboard(t *testing.T) {
 	}
 
 	// The table, sorted by n descending, $k bound.
-	rec = export(uid, `{"widget":1,"params":{"k":7},"sort":{"col":1,"dir":"desc"}}`)
+	rec = export(uid, `{"widget":"W1","params":{"k":7},"sort":{"col":1,"dir":"desc"}}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("export: %d %s", rec.Code, rec.Body.String())
 	}
@@ -93,15 +101,17 @@ func TestExportDashboard(t *testing.T) {
 	}
 
 	// Past the cap: refused before any CSV, not cut short.
-	jsonError(export(uid, `{"widget":2}`), http.StatusBadRequest, "more than "+strconv.Itoa(maxExportRows)+" rows")
+	jsonError(export(uid, `{"widget":"W2"}`), http.StatusBadRequest, "more than "+strconv.Itoa(maxExportRows)+" rows")
 
 	// Not a table, and a bad sort.
-	jsonError(export(uid, `{"widget":0}`), http.StatusBadRequest, "not a table")
-	jsonError(export(uid, `{"widget":1,"sort":{"col":1,"dir":"up"}}`), http.StatusBadRequest, "sort.dir")
+	jsonError(export(uid, `{"widget":"W0"}`), http.StatusBadRequest, "not a table")
+	// An id from another version of the code names nothing: 412, reload.
+	jsonError(export(uid, `{"widget":"000000000000"}`), http.StatusPreconditionFailed, "has changed")
+	jsonError(export(uid, `{"widget":"W1","sort":{"col":1,"dir":"up"}}`), http.StatusBadRequest, "sort.dir")
 
 	// Another user's dashboard is indistinguishable from a missing one.
 	_, other := newTestAgentServer(t)
-	jsonError(export(other, `{"widget":1}`), http.StatusNotFound, "not found")
+	jsonError(export(other, `{"widget":"W1"}`), http.StatusNotFound, "not found")
 }
 
 // TestCSVCell pins how values that aren't plain text are written: dates as

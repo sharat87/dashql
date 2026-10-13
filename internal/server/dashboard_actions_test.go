@@ -114,7 +114,9 @@ func TestDashboardActions(t *testing.T) {
 		t.Fatalf("edit = %v, want [content]", got)
 	}
 
+	// Every call names the table by its id; body is the rest of the object.
 	act := func(body string) *httptest.ResponseRecorder {
+		body = `{"widget":"` + d.Widgets[0].ID + `",` + body[1:]
 		rec := httptest.NewRecorder()
 		s.dashboardAction(rec, withTestUser(httptest.NewRequest(http.MethodPost, "/api/dashboards/"+idStr+"/action", strings.NewReader(body)), uid))
 		return rec
