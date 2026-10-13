@@ -460,7 +460,12 @@ work.
   path whose code changed — `recordCodeVersion` in the three row writers —
   last 20 per entity, cascade-deleted with it; restoring is an ordinary
   `update_*` with an old version's code). Every tool persists its own
-  effect; the loop persists nothing. Database connections
+  effect; the loop persists nothing. The prompt (`threadSystemPrompt`'s
+  WORKSPACE rules) tells it that a reported problem is a request to fix:
+  a bug in saved code with one obvious fix is fixed in the same turn,
+  wherever the bug is, and a backfill of stored data is proposed as an
+  `execute_sql` for approval; it explains and waits only when there are
+  several reasonable fixes or the user asked how something works. Database connections
   are never created or edited by it (credentials stay on the Databases
   page), but `delete_database` exists and is consent-gated like the other
   `delete_*` — it refuses while any dashboard, script or API still uses the
