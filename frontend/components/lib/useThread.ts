@@ -76,6 +76,9 @@ export function useThread(opts: UseThreadOptions) {
 			setThread(d.thread)
 			setMessages(d.messages)
 			setLabels(d.labels)
+			// How the last turn ended is the thread's, not this page's: a
+			// reload (or a turn followed by polling) shows it too.
+			setError(d.thread.lastError ?? "")
 			setPendingApproval(
 				d.pendingQueries && d.pendingQueries.length > 0
 					? d.pendingQueries
@@ -176,9 +179,7 @@ export function useThread(opts: UseThreadOptions) {
 									? ev.pendingQueries
 									: null,
 							)
-							if (ev.interrupted) setError("Stopped.")
-							else if (!ev.stopped && !ev.awaitingApproval)
-								setError("The agent stopped after too many steps.")
+							setError(ev.thread.lastError ?? "")
 							break
 						case "error":
 							if (ev.thread) {

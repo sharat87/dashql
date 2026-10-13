@@ -236,7 +236,11 @@ work.
     `progress`, the client polls until it ends), a stop cancels it (the
     transcript is closed out: unanswered non-consent calls get a "stopped"
     result), and `RepairThreads` at boot closes out whatever a restart
-    interrupted. Every turn's end raises the client-side `dashql:changed`
+    interrupted. A turn that did not end well leaves how on the thread
+    (`agent_threads.last_error`, migration 039; `lastError` in the thread's
+    JSON): the upstream or save error, a stop, the round limit, a restart.
+    The next turn's start clears it, and the chat's error line above the
+    prompt is that field, so it survives a reload. Every turn's end raises the client-side `dashql:changed`
     event, which the sidebar refetches on. The app shell watches every
     thread (`useAgentWatch`, `lib/agentWatch.ts`): it reads the list on load,
     when a turn starts or ends here, and every 3s while any runs. The

@@ -52,7 +52,12 @@ type agentThread struct {
 	FocusKind string `json:"focusKind,omitempty"`
 	FocusID   *int64 `json:"focusId,omitempty"`
 	// Running is true while a turn is in flight (running_since is set).
-	Running   bool      `json:"running"`
+	Running bool `json:"running"`
+	// LastError is how the latest turn ended when it did not end well: the
+	// upstream or save failure, a stop, the round limit. Empty after a turn
+	// that finished, and cleared when the next one starts — so the line the
+	// chat shows above the prompt survives a reload.
+	LastError string    `json:"lastError,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
@@ -132,12 +137,12 @@ func runningTurnFor(id int64) *runningTurn {
 	return nil
 }
 
-const threadColumns = `id, title, focus_kind, focus_id, running_since IS NOT NULL, updated_at`
+const threadColumns = `id, title, focus_kind, focus_id, running_since IS NOT NULL, last_error, updated_at`
 
 func scanThread(row pgx.Row) (*agentThread, error) {
 	var th agentThread
 	var kind *string
-	err := row.Scan(&th.ID, &th.Title, &kind, &th.FocusID, &th.Running, &th.UpdatedAt)
+	err := row.Scan(&th.ID, &th.Title, &kind, &th.FocusID, &th.Running, &th.LastError, &th.UpdatedAt)
 	if kind != nil {
 		th.FocusKind = *kind
 	}
@@ -278,11 +283,12 @@ func (s *Server) stopThread(w http.ResponseWriter, r *http.Request, id int64) {
 }
 
 // setThreadRunning marks or clears running_since; the trigger bumps
-// updated_at either way, which is what orders the list.
+// updated_at either way, which is what orders the list. A turn that starts
+// clears the previous one's last_error.
 func (s *Server) setThreadRunning(ctx context.Context, id int64, running bool) error {
 	var err error
 	if running {
-		_, err = s.db.Exec(ctx, `UPDATE agent_threads SET running_since = now() WHERE id = $1`, id)
+		_, err = s.db.Exec(ctx, `UPDATE agent_threads SET running_since = now(), last_error = '' WHERE id = $1`, id)
 	} else {
 		_, err = s.db.Exec(ctx, `UPDATE agent_threads SET running_since = NULL WHERE id = $1`, id)
 	}
@@ -324,7 +330,8 @@ func (s *Server) RepairThreads(ctx context.Context) error {
 				return err
 			}
 		}
-		if err := s.setThreadRunning(ctx, st.id, false); err != nil {
+		if _, err := s.db.Exec(ctx, `UPDATE agent_threads SET running_since = NULL, last_error = $2 WHERE id = $1`,
+			st.id, "The server restarted before this turn finished."); err != nil {
 			return err
 		}
 		log.Printf("thread %d: closed out a turn interrupted by a restart", st.id)
@@ -527,13 +534,22 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	th.Running = false
+	// How the turn ended, kept on the thread so a reload still says it.
+	switch {
+	case turnErr != nil:
+		th.LastError = turnErr.Error()
+	case res.Interrupted:
+		th.LastError = "Stopped."
+	case !res.Stopped && !res.AwaitingApproval:
+		th.LastError = "The agent stopped after too many steps."
+	}
 	// A create-page thread adopts the entity the agent created as its focus.
 	if th.FocusKind != "" && th.FocusID != nil && *th.FocusID == 0 {
 		if id := target.created[th.FocusKind]; id > 0 {
 			th.FocusID = &id
 		}
 	}
-	if _, err := s.db.Exec(saveCtx, `UPDATE agent_threads SET running_since = NULL, focus_id = $2 WHERE id = $1`, th.ID, th.FocusID); err != nil {
+	if _, err := s.db.Exec(saveCtx, `UPDATE agent_threads SET running_since = NULL, focus_id = $2, last_error = $3 WHERE id = $1`, th.ID, th.FocusID, th.LastError); err != nil {
 		log.Printf("thread %d: finishing thread: %v", th.ID, err)
 	} else {
 		finished = true

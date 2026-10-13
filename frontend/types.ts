@@ -297,6 +297,9 @@ export interface AgentThread {
 	// True while a turn is in flight on the server (it runs on even when no
 	// client is watching; open the thread to follow it).
 	running: boolean
+	// How the latest turn ended when it did not end well (an upstream
+	// failure, a stop, the round limit); absent after one that finished.
+	lastError?: string
 	updatedAt: string
 }
 
