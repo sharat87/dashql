@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -268,9 +267,8 @@ func (s *Server) updateApiRow(ctx context.Context, userID int64, a *Api) error {
 
 // getApi handles GET /api/apis/{id}.
 func (s *Server) getApi(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/apis/")
+	id, ok := idFromPath(w, r, "/api/apis/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	a, err := s.fetchApi(r.Context(), currentUser(r).ID, id)
@@ -291,9 +289,8 @@ func (s *Server) getApi(w http.ResponseWriter, r *http.Request) {
 // editable — renaming moves the endpoint's URL, which is the owner's call to
 // make and their callers to follow. The API key is unchanged on edit.
 func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/apis/")
+	id, ok := idFromPath(w, r, "/api/apis/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	uid := currentUser(r).ID
@@ -342,9 +339,8 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 
 // deleteApi handles DELETE /api/apis/{id}.
 func (s *Server) deleteApi(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/apis/")
+	id, ok := idFromPath(w, r, "/api/apis/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	tag, err := s.db.Exec(r.Context(), `DELETE FROM apis WHERE id = $1 AND user_id = $2`, id, currentUser(r).ID)
@@ -363,9 +359,8 @@ func (s *Server) deleteApi(w http.ResponseWriter, r *http.Request) {
 // the endpoint's key with a fresh one — the old key stops working the moment
 // this returns — and hands back the new one.
 func (s *Server) regenerateApiKey(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/apis/")
+	id, ok := idFromPath(w, r, "/api/apis/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	uid := currentUser(r).ID
@@ -398,8 +393,8 @@ func (s *Server) regenerateApiKey(w http.ResponseWriter, r *http.Request) {
 // endpoints exist — and a valid key learns nothing beyond its own api.
 func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/api/q/")
-	if name == "" || !regexp.MustCompile(queryNamePattern).MatchString(name) {
-		http.NotFound(w, r)
+	if name == "" || !apiNameRe.MatchString(name) {
+		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 

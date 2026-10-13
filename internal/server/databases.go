@@ -265,9 +265,8 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 
 // getDatabase handles GET /api/databases/{id}.
 func (s *Server) getDatabase(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/databases/")
+	id, ok := idFromPath(w, r, "/api/databases/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	row, err := s.fetchDatabase(r.Context(), currentUser(r).ID, id)
@@ -289,9 +288,8 @@ func (s *Server) getDatabase(w http.ResponseWriter, r *http.Request) {
 // script of this user that uses this database. Nothing is left naming a title
 // that no longer exists.
 func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/databases/")
+	id, ok := idFromPath(w, r, "/api/databases/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	uid := currentUser(r).ID
@@ -361,9 +359,8 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 // dashboards, apis or scripts reference is rejected so nothing is left
 // pointing nowhere.
 func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/databases/")
+	id, ok := idFromPath(w, r, "/api/databases/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	uid := currentUser(r).ID

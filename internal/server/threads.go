@@ -186,9 +186,8 @@ func (s *Server) routeThreads(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/agent/threads/chat":
 		s.threadChat(w, r)
 	default:
-		id, ok := pathID(strings.TrimSuffix(r.URL.Path, "/stop"), "/api/agent/threads/")
+		id, ok := idFromPath(w, r, "/api/agent/threads/")
 		if !ok {
-			http.NotFound(w, r)
 			return
 		}
 		switch {

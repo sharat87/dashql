@@ -201,7 +201,7 @@ func (s *Server) routeAuth(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	http.NotFound(w, r)
+	writeJSONError(w, http.StatusNotFound, "not found")
 }
 
 func (s *Server) signup(w http.ResponseWriter, r *http.Request) {

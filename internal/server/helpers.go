@@ -104,11 +104,23 @@ func writeInferErr(w http.ResponseWriter, err error) {
 	writeErr(w, err)
 }
 
+// idFromPath is pathID for a handler: it answers the JSON 404 itself when the
+// path carries no id, so the caller only has to return. Every /api/{entity}/{id}
+// route goes through it, which is what keeps a malformed id a JSON answer
+// (http.NotFound would send text/plain).
+func idFromPath(w http.ResponseWriter, r *http.Request, prefix string) (int64, bool) {
+	id, ok := pathID(r.URL.Path, prefix)
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not found")
+	}
+	return id, ok
+}
+
 // pathID parses the trailing integer id out of a `/api/dashboards/<id>/...` or
 // `/api/apis/<id>/...` path. prefix is the segment up to (but not including)
 // the id, e.g. "/api/apis/". It returns (id, true) on success, or (0, false)
 // if the segment isn't a positive integer (in which case the path is
-// malformed). It is a generic helper shared by the dashboards and apis routes.
+// malformed).
 func pathID(path, prefix string) (int64, bool) {
 	rest := strings.TrimPrefix(path, prefix)
 	if rest == "" {

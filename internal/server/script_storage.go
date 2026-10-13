@@ -134,9 +134,8 @@ func (s *Server) readScriptStorage(ctx context.Context, scriptID int64) (map[str
 // stored. This is where a script's secrets live, so the page shows them
 // only to the owner, like an API's key.
 func (s *Server) getScriptStorage(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/scripts/")
+	id, ok := idFromPath(w, r, "/api/scripts/")
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 	if _, err := s.fetchScript(r.Context(), currentUser(r).ID, id); err != nil {
@@ -155,9 +154,8 @@ func (s *Server) getScriptStorage(w http.ResponseWriter, r *http.Request) {
 // given keys (null clears one; others are untouched), exactly like
 // $storage.set, and answers with the whole store.
 func (s *Server) putScriptStorage(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/scripts/")
+	id, ok := idFromPath(w, r, "/api/scripts/")
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 	if _, err := s.fetchScript(r.Context(), currentUser(r).ID, id); err != nil {

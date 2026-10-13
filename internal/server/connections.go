@@ -85,9 +85,8 @@ func (s *Server) routeConnectionDetail(w http.ResponseWriter, r *http.Request) {
 		s.finishConnectionOAuth(w, r)
 		return
 	}
-	id, ok := pathID(r.URL.Path, "/api/connections/")
+	id, ok := idFromPath(w, r, "/api/connections/")
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 	switch r.Method {

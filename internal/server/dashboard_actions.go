@@ -116,9 +116,8 @@ type actionRequest struct {
 // changing the wrong amount.
 func (s *Server) dashboardAction(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	id, ok := pathID(r.URL.Path, "/api/dashboards/")
+	id, ok := idFromPath(w, r, "/api/dashboards/")
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 	var req actionRequest

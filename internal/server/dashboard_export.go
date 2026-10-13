@@ -39,9 +39,8 @@ type exportRequest struct {
 // file that looks complete but isn't.
 func (s *Server) exportDashboard(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	id, ok := pathID(r.URL.Path, "/api/dashboards/")
+	id, ok := idFromPath(w, r, "/api/dashboards/")
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 	uid := currentUser(r).ID

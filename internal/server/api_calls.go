@@ -84,9 +84,8 @@ func (s *Server) listApiCalls(ctx context.Context, apiID int64, limit int) ([]Ap
 
 // listApiCallsHandler handles GET /api/apis/{id}/calls.
 func (s *Server) listApiCallsHandler(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/apis/")
+	id, ok := idFromPath(w, r, "/api/apis/")
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 	if _, err := s.fetchApi(r.Context(), currentUser(r).ID, id); err != nil {

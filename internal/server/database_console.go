@@ -31,9 +31,8 @@ const (
 // timeout, a database that can't be reached — is a 400 with the message, and
 // nothing it did is kept; another user's database id is a 404.
 func (s *Server) queryDatabase(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/databases/")
+	id, ok := idFromPath(w, r, "/api/databases/")
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 	var body struct {

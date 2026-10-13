@@ -319,9 +319,8 @@ func (s *Server) saveDashboardRow(ctx context.Context, userID int64, d *Dashboar
 
 // getDashboard handles GET /api/dashboards/{id}.
 func (s *Server) getDashboard(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/dashboards/")
+	id, ok := idFromPath(w, r, "/api/dashboards/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	d, err := s.fetchDashboard(r.Context(), currentUser(r).ID, id)
@@ -334,9 +333,8 @@ func (s *Server) getDashboard(w http.ResponseWriter, r *http.Request) {
 
 // updateDashboard handles PUT /api/dashboards/{id}.
 func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/dashboards/")
+	id, ok := idFromPath(w, r, "/api/dashboards/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	uid := currentUser(r).ID
@@ -383,9 +381,8 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 
 // deleteDashboard handles DELETE /api/dashboards/{id}.
 func (s *Server) deleteDashboard(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/dashboards/")
+	id, ok := idFromPath(w, r, "/api/dashboards/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	tag, err := s.db.Exec(r.Context(), `DELETE FROM dashboards WHERE id = $1 AND user_id = $2`, id, currentUser(r).ID)
@@ -574,9 +571,8 @@ func (s *Server) connectWidgetDatabase(ctx context.Context, userID int64, w dash
 
 func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	id, ok := pathID(r.URL.Path, "/api/dashboards/")
+	id, ok := idFromPath(w, r, "/api/dashboards/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	uid := currentUser(r).ID

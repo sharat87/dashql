@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -1657,8 +1656,6 @@ func (t *threadTarget) verifyApiSQL(ctx context.Context, dbID int64, sql string)
 	}
 	return params, ""
 }
-
-var apiNameRe = regexp.MustCompile(queryNamePattern)
 
 func (t *threadTarget) createApi(ctx context.Context, args threadArgs) string {
 	name, _ := args.str("name")

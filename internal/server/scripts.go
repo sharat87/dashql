@@ -396,9 +396,8 @@ func (s *Server) updateScriptRow(ctx context.Context, userID int64, sc *Script) 
 
 // getScript handles GET /api/scripts/{id}.
 func (s *Server) getScript(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/scripts/")
+	id, ok := idFromPath(w, r, "/api/scripts/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	sc, err := s.fetchScript(r.Context(), currentUser(r).ID, id)
@@ -435,9 +434,8 @@ func (s *Server) getScript(w http.ResponseWriter, r *http.Request) {
 // updateScript handles PUT /api/scripts/{id}. The next fire time is
 // recomputed from now, so changing the schedule takes effect immediately.
 func (s *Server) updateScript(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/scripts/")
+	id, ok := idFromPath(w, r, "/api/scripts/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	uid := currentUser(r).ID
@@ -468,9 +466,8 @@ func (s *Server) updateScript(w http.ResponseWriter, r *http.Request) {
 // moment this returns. Like the API key, the new token is returned once and
 // never shown as plaintext again by any other read.
 func (s *Server) regenerateEmailToken(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/scripts/")
+	id, ok := idFromPath(w, r, "/api/scripts/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	uid := currentUser(r).ID
@@ -494,9 +491,8 @@ func (s *Server) regenerateEmailToken(w http.ResponseWriter, r *http.Request) {
 
 // deleteScript handles DELETE /api/scripts/{id}. Runs cascade.
 func (s *Server) deleteScript(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/scripts/")
+	id, ok := idFromPath(w, r, "/api/scripts/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	tag, err := s.db.Exec(r.Context(), `DELETE FROM scripts WHERE id = $1 AND user_id = $2`, id, currentUser(r).ID)
@@ -515,9 +511,8 @@ func (s *Server) deleteScript(w http.ResponseWriter, r *http.Request) {
 // background and returns its 'running' row at once. The client polls
 // GET …/runs to watch it finish, so a long script never ties up the browser.
 func (s *Server) runScriptNow(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/scripts/")
+	id, ok := idFromPath(w, r, "/api/scripts/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	sc, err := s.fetchScript(r.Context(), currentUser(r).ID, id)
@@ -538,9 +533,8 @@ func (s *Server) runScriptNow(w http.ResponseWriter, r *http.Request) {
 // listScriptRuns handles GET /api/scripts/{id}/runs — the retained runs,
 // newest first, logs included.
 func (s *Server) listScriptRuns(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/scripts/")
+	id, ok := idFromPath(w, r, "/api/scripts/")
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
 	if _, err := s.fetchScript(r.Context(), currentUser(r).ID, id); err != nil {
@@ -586,9 +580,8 @@ func (s *Server) listScriptRuns(w http.ResponseWriter, r *http.Request) {
 // recent inbound mail receipts, newest first, including mail that arrived
 // while it was disabled.
 func (s *Server) listScriptEmails(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r.URL.Path, "/api/scripts/")
+	id, ok := idFromPath(w, r, "/api/scripts/")
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 	if _, err := s.fetchScript(r.Context(), currentUser(r).ID, id); err != nil {

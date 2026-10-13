@@ -114,10 +114,10 @@ func TestSessionTokenStoredHashed(t *testing.T) {
 	}
 }
 
-// TestUnknownAPIPathIsJSON404 covers the one /api/ error that a signed-out
-// request can never reach: an unknown path only 404s once a session has been
-// resolved (without one it is a 401 first). Like every other error under
-// /api/, it must be JSON — http.NotFound wraps http.Error and would serve
+// TestUnknownAPIPathIsJSON404 covers the /api/ errors that a signed-out
+// request can never reach: an unknown path, or an id that is not a number,
+// only 404s once a session has been resolved (without one it is a 401
+// first). Like every other error under /api/, it must be JSON — http.NotFound wraps http.Error and would serve
 // text/plain. The rest of the contract is in hardening_test.go.
 func TestUnknownAPIPathIsJSON404(t *testing.T) {
 	dbURL := os.Getenv("DB_URL")
@@ -126,22 +126,39 @@ func TestUnknownAPIPathIsJSON404(t *testing.T) {
 	}
 	s, cookie := signedInServer(t, dbURL)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/nope", nil)
-	req.AddCookie(cookie)
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, req)
+	// The unknown path, then one malformed id per router: each used to answer
+	// through http.NotFound.
+	for _, path := range []string{
+		"/api/nope",
+		"/api/dashboards/abc",
+		"/api/dashboards/abc/run",
+		"/api/apis/abc",
+		"/api/scripts/abc",
+		"/api/scripts/abc/runs",
+		"/api/databases/abc",
+		"/api/connections/abc",
+		"/api/agent/threads/abc",
+		"/api/auth/nope",
+		"/api/q/Not_A_Name",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404 (body %s)", rec.Code, rec.Body.String())
-	}
-	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
-		t.Errorf("Content-Type = %q, want application/json", ct)
-	}
-	var body struct {
-		Error string `json:"error"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Error == "" {
-		t.Errorf("body is not a JSON error: %q (%v)", rec.Body.String(), err)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s: status = %d, want 404 (body %s)", path, rec.Code, rec.Body.String())
+			continue
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+			t.Errorf("%s: Content-Type = %q, want application/json", path, ct)
+		}
+		var body struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Error == "" {
+			t.Errorf("%s: body is not a JSON error: %q (%v)", path, rec.Body.String(), err)
+		}
 	}
 }
 

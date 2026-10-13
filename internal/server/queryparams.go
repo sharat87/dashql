@@ -38,6 +38,8 @@ type BindParam struct {
 // the client's ApiForm.
 const queryNamePattern = `^[a-z0-9][a-z0-9-]*$`
 
+var apiNameRe = regexp.MustCompile(queryNamePattern)
+
 var apiKeyHeader = "Authorization"
 
 // --- helpers ---------------------------------------------------------------
@@ -64,7 +66,7 @@ func bearerKey(authHeader string) string {
 // SQL must be a read or a write statement (apiSQLKind).
 func validateApiSpec(a *Api) error {
 	a.Name = strings.TrimSpace(a.Name)
-	if !regexp.MustCompile(queryNamePattern).MatchString(a.Name) {
+	if !apiNameRe.MatchString(a.Name) {
 		return fmt.Errorf("name must match %s (lowercase, hyphens, no underscores)", queryNamePattern)
 	}
 	if err := validateBoundSQL(a.Title, a.SQL, a.DatabaseID); err != nil {
