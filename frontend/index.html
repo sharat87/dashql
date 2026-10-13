@@ -8,6 +8,11 @@
   <meta name="theme-color" content="#04a">
   <title>DashQL</title>
   <link rel="icon" href="/static/brand/logo.svg" type="image/svg+xml">
+  <!-- Installable to the home screen. Opened from there it runs standalone:
+       no address bar on any page. iOS reads its own icon tag rather than
+       the manifest's. -->
+  <link rel="manifest" href="/static/manifest.json">
+  <link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png">
   <!-- Inter (variable font) for the whole UI. 400/500/600/700 + italics only,
        to keep the payload lean on the phone; see $font-family-sans-serif in
        styles.sass. -->
