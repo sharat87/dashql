@@ -235,7 +235,19 @@ export function DashboardView({
 			)}
 
 			<div class={"flex-fill overflow-auto min-h-0"}>
-				{widgets.length === 0 ? (
+				{dashboard.evalError ? (
+					<div class="alert alert-danger py-2 mx-3 mb-0">
+						<div>
+							This dashboard's code failed, so there is nothing to show.
+						</div>
+						<pre
+							class="mb-0 mt-1 small text-break"
+							style={{ whiteSpace: "pre-wrap" }}
+						>
+							{dashboard.evalError}
+						</pre>
+					</div>
+				) : widgets.length === 0 ? (
 					<p class="text-body-secondary px-3 mb-0">
 						This dashboard has no widgets.
 					</p>

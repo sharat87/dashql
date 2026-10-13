@@ -104,14 +104,18 @@ export interface Dashboard {
 	code?: string
 	params?: Param[]
 	widgets?: Widget[]
+	// Why `widgets` is missing from a single fetch: the saved code threw. The
+	// row still loads, so the Form tab or the agent can fix it.
+	evalError?: string
 	databases: string[]
 	updatedAt: string
 }
 
-// An API is a write endpoint (INSERT/UPDATE/DELETE) exposed publicly at
-// POST /api/q/{name}. `name` is the public endpoint slug. `apiKey`, `sql` and
-// `params` are present only in single-fetch (GET /api/apis/:id) responses;
-// list items carry `hasApiKey` instead, which only says whether one exists.
+// An API is one SQL statement exposed publicly at POST /api/q/{name}: a read
+// or a write, by `kind`. `name` is the public endpoint slug. `apiKey`, `sql`,
+// `params` and `databaseId` are present only in single-fetch
+// (GET /api/apis/:id) responses; list items carry `hasApiKey` instead, which
+// only says whether one exists.
 export interface Api {
 	id: number
 	name: string
