@@ -48,16 +48,17 @@ func bearerKey(authHeader string) string {
 	return ""
 }
 
-// validateApiSpec validates the request shape for create/update of an API
-// before touching the DB. It returns a cleaned spec or a validation error.
-// Unlike dashboards, an API also requires a valid public `name` slug and its
-// SQL must be a read or a write statement (apiSQLKind).
+// validateApiSpec checks an API's fields and normalizes them: a valid public
+// `name` slug, a title, a database, and SQL that is a read or a write
+// statement (apiSQLKind). Whether the SQL prepares is saveApi's to verify.
 func validateApiSpec(a *Api) error {
 	a.Name = strings.TrimSpace(a.Name)
+	a.Title = strings.TrimSpace(a.Title)
+	a.Description = strings.TrimSpace(a.Description)
 	if !apiNameRe.MatchString(a.Name) {
 		return fmt.Errorf("name must match %s (lowercase, hyphens, no underscores)", queryNamePattern)
 	}
-	if strings.TrimSpace(a.Title) == "" {
+	if a.Title == "" {
 		return fmt.Errorf("title is required")
 	}
 	if strings.TrimSpace(a.SQL) == "" {
@@ -72,12 +73,12 @@ func validateApiSpec(a *Api) error {
 	return nil
 }
 
-// validateDashboardSpec validates the request shape for create/update of a
-// dashboard before touching the DB. It returns a validation error when the
-// authored JS source is empty; the returned table widget (its database title
-// and SQL) is validated later by the dashboard runtime and the save.
+// validateDashboardSpec checks a dashboard's fields and normalizes them. The
+// code only has to be there: what it returns is verified by evaluating it
+// (saveDashboard).
 func validateDashboardSpec(d *Dashboard) error {
 	d.Title = strings.TrimSpace(d.Title)
+	d.Description = strings.TrimSpace(d.Description)
 	if d.Title == "" {
 		return fmt.Errorf("title is required")
 	}

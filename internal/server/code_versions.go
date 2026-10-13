@@ -10,9 +10,10 @@ import (
 )
 
 // Code history (migration 037): the code of a dashboard, a script or an API
-// (its SQL) at every save that changed it. Every path that writes an entity
-// calls recordCodeVersion after the row write — the forms and the agent
-// share those paths, so the history is complete by construction.
+// (its SQL) at every save that changed it. An entity is written only by its
+// save function (saveDashboard, saveScript, saveApi), which records the
+// version in the row's transaction — the forms and the agent both save
+// through it, so the history is complete by construction.
 
 // codeVersionsRetained is how many versions to keep per entity.
 const codeVersionsRetained = 20

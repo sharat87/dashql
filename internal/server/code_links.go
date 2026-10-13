@@ -4,6 +4,8 @@ import (
 	"context"
 	"regexp"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Code names the things it uses by a literal tag — db`Title`,
@@ -90,6 +92,16 @@ func syncCodeLinks(ctx context.Context, q pgxQueryer, owner codeOwner, userID, o
 		}
 	}
 	return nil
+}
+
+// saveCode is what follows the write of a script's or dashboard's row, in
+// the same transaction: its links re-derived from the code, and a version
+// recorded if the code changed.
+func saveCode(ctx context.Context, tx pgx.Tx, owner codeOwner, userID, ownerID int64, code string) error {
+	if err := syncCodeLinks(ctx, tx, owner, userID, ownerID, code); err != nil {
+		return err
+	}
+	return recordCodeVersion(ctx, tx, owner.name, ownerID, code)
 }
 
 // renameInCode rewrites tag`Old` to tag`New` in every script and dashboard of

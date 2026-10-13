@@ -342,7 +342,8 @@ work.
   resolve (400 otherwise, user-scoped so another user's title is just
   unknown), and every table's SQL must Parse against its database — as must
   its actions, each `$name` of which must be a column of the table. The
-  agent applies the same verification to every edit (`verifyDashboardCode`).
+  form and the agent's tools save through the one function that does this
+  (`saveDashboard`).
 - The view page is a fixed header + shared param form with one scrolling
   pane of widgets beneath; each SQL table runs, sorts and pages on its own,
   and data/markdown widgets render straight from the evaluated layout. Each
@@ -566,8 +567,12 @@ work.
   the user's scripts, each body part cut at 20000 chars), `create_*` /
   `update_*` / `replace_in_code(kind, id)`
   edits that go through the same verify-then-persist functions the forms
-  use (`verifyDashboardCode`; `jsrun.Check` plus schedule validation;
-  prepared API SQL via `inferApiParams`, never executed), `get_table_schema` by database title,
+  use — `saveDashboard`, `saveScript` (`jsrun.Check` plus schedule
+  validation) and `saveApi` (SQL prepared via `inferApiParams`, never
+  executed), each of which verifies and then writes the row, its links and
+  its code version in one transaction; a refusal is a `saveError`, a 400
+  (409 for a taken API name) to a form and an `error:` result to the
+  agent — `get_table_schema` by database title,
   and the consent-gated `execute_sql` (any SQL, DDL included, one
   transaction per call, 60s), `run_script`, `set_script_storage` and
   `delete_*`. The debugging reads: `run_dashboard(id, widget, params)`
@@ -577,7 +582,7 @@ work.
   `get_script_storage(id)` every `$storage` key; `get_api_calls(id)` an
   endpoint's receipts; `get_code_history(kind, id)` / `get_code_version`
   the saved versions (`code_versions`, migration 037: written by every save
-  path whose code changed — `recordCodeVersion` in the three row writers —
+  path whose code changed — `recordCodeVersion` in the three save functions —
   last 20 per entity, cascade-deleted with it; restoring is an ordinary
   `update_*` with an old version's code). Every tool persists its own
   effect; the loop persists nothing. The prompt (`threadSystemPrompt`'s

@@ -179,73 +179,81 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := Api{Name: spec.Name, Title: spec.Title, Description: spec.Description, SQL: spec.SQL, DatabaseID: spec.DatabaseID}
-	if err := validateApiSpec(&a); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	uid := currentUser(r).ID
-	// Params: names are pure f(SQL); types are inferred from the target DB's
-	// schema. The inference (Parse) IS the verification — a syntax/column/
-	// table error fails the save here with the Postgres message. It also
-	// verifies the selected database belongs to the user.
-	params, err := s.inferApiParams(r.Context(), uid, a.DatabaseID, a.SQL)
-	if err != nil {
-		writeInferErr(w, err)
-		return
-	}
-	a.Params = params
-	a.Kind = apiSQLKind(a.SQL)
-
-	if err := s.insertApiRow(r.Context(), uid, &a); err != nil {
-		if isUniqueViolation(err) {
-			writeJSONError(w, http.StatusConflict, "an api with this name already exists")
-			return
-		}
-		writeErr(w, err)
+	if err := s.saveApi(r.Context(), currentUser(r).ID, &a); err != nil {
+		writeSaveErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"api": a})
 }
 
-// insertApiRow creates an API for userID from a (validated, params already
-// inferred), minting its key. It fills in a.ID and a.ApiKey.
-// A duplicate name surfaces as the unique violation for the caller to map.
-func (s *Server) insertApiRow(ctx context.Context, userID int64, a *Api) error {
-	key, err := newSecretToken()
+// saveApi is the one way an API is written — by the form's handlers and by
+// the agent's tools alike. a.ID 0 creates it (minting its key, set on a);
+// otherwise every editable field of the user's row is replaced by a's and the
+// key is untouched.
+//
+// It verifies before it writes: the fields (validateApiSpec), then the SQL,
+// which must prepare against the database (inferApiParams) — that Prepare is
+// also what infers the params, cached on the row, and what checks the
+// database is the user's. A refusal is a saveError; a name already taken is
+// one too, with status 409.
+//
+// The write is one transaction: the row and a code version.
+func (s *Server) saveApi(ctx context.Context, userID int64, a *Api) error {
+	if err := validateApiSpec(a); err != nil {
+		return invalidSpec(err)
+	}
+	params, err := s.inferApiParams(ctx, userID, a.DatabaseID, a.SQL)
+	if err != nil {
+		return verifyFailed(err)
+	}
+	a.Params = params
+	a.Kind = apiSQLKind(a.SQL)
+
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	err = s.db.QueryRow(ctx, `
-		INSERT INTO apis (name, title, description, sql, params, database_id, api_key, user_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id
-	`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params),
-		a.DatabaseID, key, userID,
-	).Scan(&a.ID)
-	if err != nil {
+	defer tx.Rollback(ctx)
+	if a.ID == 0 {
+		key, err := newSecretToken()
+		if err != nil {
+			return err
+		}
+		a.ApiKey = key
+		err = tx.QueryRow(ctx, `
+			INSERT INTO apis (name, title, description, sql, params, database_id, api_key, user_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			RETURNING id
+		`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, key, userID,
+		).Scan(&a.ID)
+		if err != nil {
+			return apiNameTaken(err)
+		}
+	} else {
+		tag, err := tx.Exec(ctx, `
+			UPDATE apis
+			SET name = $1, title = $2, description = $3, sql = $4, params = $5, database_id = $6
+			WHERE id = $7 AND user_id = $8
+		`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, a.ID, userID)
+		if err != nil {
+			return apiNameTaken(err)
+		}
+		if tag.RowsAffected() == 0 {
+			return errNotFound
+		}
+	}
+	if err := recordCodeVersion(ctx, tx, "api", a.ID, a.SQL); err != nil {
 		return err
 	}
-	a.ApiKey = key
-	return recordCodeVersion(ctx, s.db, "api", a.ID, a.SQL)
+	return tx.Commit(ctx)
 }
 
-// updateApiRow writes every editable field of a (by a.ID, scoped to
-// userID); the key is untouched. A duplicate name surfaces as the unique
-// violation, another user's row as errNotFound.
-func (s *Server) updateApiRow(ctx context.Context, userID int64, a *Api) error {
-	tag, err := s.db.Exec(ctx, `
-		UPDATE apis
-		SET name = $1, title = $2, description = $3, sql = $4, params = $5, database_id = $6
-		WHERE id = $7 AND user_id = $8
-	`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, a.ID, userID,
-	)
-	if err != nil {
-		return err
+// apiNameTaken turns the unique violation on an API's name into its saveError.
+func apiNameTaken(err error) error {
+	if isUniqueViolation(err) {
+		return &saveError{status: http.StatusConflict, msg: "an api with this name already exists"}
 	}
-	if tag.RowsAffected() == 0 {
-		return errNotFound
-	}
-	return recordCodeVersion(ctx, s.db, "api", a.ID, a.SQL)
+	return err
 }
 
 // getApi handles GET /api/apis/{id}.
@@ -286,33 +294,9 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The name, template and schema all edit; the API key is unchanged.
-	if err := validateApiSpec(&in); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	a.Name = in.Name
-	a.Title = in.Title
-	a.Description = in.Description
-	a.SQL = in.SQL
-	a.DatabaseID = in.DatabaseID
-	// Params: names are pure f(new SQL); types re-inferred from the target
-	// DB's schema. The inference (Parse) IS the verification — a syntax/
-	// column/table error fails the save here with the Postgres message. It
-	// also re-verifies the selected database belongs to the user.
-	params, err := s.inferApiParams(r.Context(), uid, a.DatabaseID, a.SQL)
-	if err != nil {
-		writeInferErr(w, err)
-		return
-	}
-	a.Params = params
-	a.Kind = apiSQLKind(a.SQL)
-
-	if err := s.updateApiRow(r.Context(), uid, a); err != nil {
-		if isUniqueViolation(err) {
-			writeJSONError(w, http.StatusConflict, "an api with this name already exists")
-			return
-		}
-		writeErr(w, err)
+	a.Name, a.Title, a.Description, a.SQL, a.DatabaseID = in.Name, in.Title, in.Description, in.SQL, in.DatabaseID
+	if err := s.saveApi(r.Context(), uid, a); err != nil {
+		writeSaveErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"api": a})
@@ -504,6 +488,22 @@ func apiReadSQL(sql string) string {
 	sql = strings.TrimRight(sql, " \t\r\n")
 	sql = strings.TrimSuffix(sql, ";")
 	return "SELECT * FROM (\n" + sql + "\n) AS q"
+}
+
+// inferParamsForDB infers the param types for `sql` against the configured
+// database `dbID` by preparing it (Parse + Describe) and reading the parameter
+// OIDs. The Parse IS the statement's verification — a syntax error, a bad
+// column, a missing table all fail here — and so does a failure to connect:
+// SQL that can't be verified against its target can't be saved. The fetch is
+// user-scoped, so an API can only be saved against a database the user owns —
+// a cross-user id fails as "not found".
+func (s *Server) inferParamsForDB(ctx context.Context, userID, dbID int64, sql string) ([]BindParam, error) {
+	conn, err := s.connectDatabase(ctx, userID, dbID)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close(ctx)
+	return inferParams(ctx, conn, sql)
 }
 
 // inferApiParams verifies an API's SQL against database dbID — the Prepare

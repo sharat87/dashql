@@ -86,19 +86,54 @@ func runErrStatus(err error) (int, string) {
 // masked as a generic internal error.
 // Anything else falls through to the conservative writeErr.
 func writeInferErr(w http.ResponseWriter, err error) {
+	writeSaveErr(w, verifyFailed(err))
+}
+
+// saveError is a save refused because of what it asked to save — a field
+// that is missing, code that does not verify, a name that is taken. It is the
+// one error the save functions (saveDashboard, saveScript, saveApi) return for
+// the caller to fix: a form answers it with status and message, the agent's
+// tool with the message. Anything else a save returns is ours (errNotFound, a
+// database failure).
+type saveError struct {
+	status int // 400, or 409 for a name that is taken
+	msg    string
+	// verify marks a refusal of the code or SQL itself (it did not evaluate,
+	// parse or prepare), as opposed to a field around it.
+	verify bool
+}
+
+func (e *saveError) Error() string { return e.msg }
+
+// invalidSpec is a saveError for a bad field.
+func invalidSpec(err error) error {
+	return &saveError{status: http.StatusBadRequest, msg: err.Error()}
+}
+
+// verifyFailed turns an error from verifying code or SQL into the saveError
+// it is when the fault is the code's, its SQL's or the target database's: a
+// Postgres error (syntax, bad column or table), a db`Title` naming none of
+// the user's databases, a database that cannot be reached. Any other error is
+// passed through as ours.
+func verifyFailed(err error) error {
 	var te *databaseTitleError
-	if errors.As(err, &te) {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		writeJSONError(w, http.StatusBadRequest, errors.New(pgErr.Message).Error())
-		return
-	}
 	var ce *pgconn.ConnectError
-	if errors.As(err, &ce) {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+	switch {
+	case errors.As(err, &pgErr):
+		return &saveError{status: http.StatusBadRequest, msg: pgErr.Message, verify: true}
+	case errors.As(err, &te), errors.As(err, &ce):
+		return &saveError{status: http.StatusBadRequest, msg: err.Error(), verify: true}
+	}
+	return err
+}
+
+// writeSaveErr answers a save function's error: a saveError as itself,
+// anything else through writeErr.
+func writeSaveErr(w http.ResponseWriter, err error) {
+	var se *saveError
+	if errors.As(err, &se) {
+		writeJSONError(w, se.status, se.msg)
 		return
 	}
 	writeErr(w, err)

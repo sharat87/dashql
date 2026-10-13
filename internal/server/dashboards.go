@@ -274,94 +274,72 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := Dashboard{Title: spec.Title, Description: spec.Description, Code: spec.Code}
-	if err := validateDashboardSpec(&d); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	uid := currentUser(r).ID
-	res, err := s.evalDashboard(r.Context(), uid, d.Code)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	// Params: names are a pure function of the table SQL returned by the
-	// dashboard code; types are inferred from the named database's schema.
-	// The inference (Parse) IS the verification — a syntax/column/table error
-	// fails the save here with the Postgres message. Resolving the title is
-	// scoped to the user, so a dashboard can never reach another user's
-	// database, and an unknown title fails the save too.
-	params, err := s.inferParamsForWidgets(r.Context(), uid, res)
-	if err != nil {
-		writeInferErr(w, err)
-		return
-	}
-	d.Params = params
-
-	if err := s.createDashboardRow(r.Context(), uid, &d); err != nil {
-		writeErr(w, err)
+	if err := s.saveDashboard(r.Context(), currentUser(r).ID, &d); err != nil {
+		writeSaveErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"dashboard": d})
 }
 
-// createDashboardRow inserts a brand-new dashboard and sets d.ID to the new id.
-// Unlike the manual createDashboard endpoint it skips spec validation: the agent
-// is allowed to persist a dashboard incrementally as it builds it up (a title
-// here, the SQL next), rather than requiring a complete valid spec up front.
-// The dashboard is owned by userID (the session user driving the agent). The
-// row and its dashboard_databases links are written in one transaction, and
-// d.Databases is refreshed from the links.
-func (s *Server) createDashboardRow(ctx context.Context, userID int64, d *Dashboard) error {
-	return s.saveDashboardRow(ctx, userID, d, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+// saveDashboard is the one way a dashboard is written — by the form's
+// handlers and by the agent's tools alike. d.ID 0 creates (and sets it);
+// otherwise the user's row is replaced by d.
+//
+// It verifies before it writes: the fields (validateDashboardSpec), then the
+// code, which must evaluate, with every table's db`Title` resolving among the
+// user's own databases (so a dashboard can never reach another user's) and
+// its SQL and actions Parsing there. That Parse is also what infers the
+// params, cached on the row. A refusal is a saveError.
+//
+// The write is one transaction: the row, its database and connection links
+// re-derived from the code (so they never drift from it), and a code version.
+// d.Params, d.Databases and d.UpdatedAt are set from what was saved.
+func (s *Server) saveDashboard(ctx context.Context, userID int64, d *Dashboard) error {
+	if err := validateDashboardSpec(d); err != nil {
+		return invalidSpec(err)
+	}
+	res, err := s.evalDashboard(ctx, userID, d.Code)
+	if err != nil {
+		return &saveError{status: http.StatusBadRequest, msg: err.Error(), verify: true}
+	}
+	if d.Params, err = s.inferParamsForWidgets(ctx, userID, res); err != nil {
+		return verifyFailed(err)
+	}
+
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if d.ID == 0 {
+		err = tx.QueryRow(ctx, `
 			INSERT INTO dashboards (title, description, code, params, user_id)
 			VALUES ($1, $2, $3, $4, $5)
 			RETURNING id, updated_at
 		`, d.Title, d.Description, d.Code, qParamsJSON(d.Params), userID,
 		).Scan(&d.ID, &d.UpdatedAt)
-	})
-}
-
-// updateDashboardRow persists the full current state of an existing dashboard
-// after an agent tool call, bypassing spec validation for the same incremental
-// reason as createDashboardRow. The WHERE user_id clause scopes the update to
-// the owning user, so a cross-user id affects nothing.
-func (s *Server) updateDashboardRow(ctx context.Context, userID int64, d *Dashboard) error {
-	return s.saveDashboardRow(ctx, userID, d, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+	} else {
+		// WHERE user_id scopes the update to the owner: another user's id
+		// matches nothing.
+		err = tx.QueryRow(ctx, `
 			UPDATE dashboards
 			SET title = $1, description = $2, code = $3, params = $4
 			WHERE id = $5 AND user_id = $6
 			RETURNING updated_at
 		`, d.Title, d.Description, d.Code, qParamsJSON(d.Params), d.ID, userID,
 		).Scan(&d.UpdatedAt)
-	})
-}
-
-// saveDashboardRow runs one write of the dashboards row and, in the same
-// transaction, re-derives dashboard_databases from the code and reloads
-// d.Databases from it. Every path that writes a dashboard goes through here,
-// so the links never drift from the code.
-func (s *Server) saveDashboardRow(ctx context.Context, userID int64, d *Dashboard, write func(tx pgx.Tx) error) error {
-	tx, err := s.db.Begin(ctx)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+	}
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
-	if err := write(tx); err != nil {
+	if err := saveCode(ctx, tx, dashboardCode, userID, d.ID, d.Code); err != nil {
 		return err
 	}
-	if err := syncCodeLinks(ctx, tx, dashboardCode, userID, d.ID, d.Code); err != nil {
-		return err
-	}
-	if err := recordCodeVersion(ctx, tx, "dashboard", d.ID, d.Code); err != nil {
-		return err
-	}
-	if err := tx.QueryRow(ctx, `
-		SELECT coalesce(array_agg(db.title ORDER BY db.title), '{}')
-		FROM dashboard_databases dd JOIN databases db ON db.id = dd.database_id
-		WHERE dd.dashboard_id = $1
-	`, d.ID).Scan(&d.Databases); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT `+dashboardDatabasesSQL+` FROM dashboards d WHERE d.id = $1`,
+		d.ID).Scan(&d.Databases); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -399,32 +377,9 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := validateDashboardSpec(&in); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	d.Title = in.Title
-	d.Description = in.Description
-	d.Code = in.Code
-	res, err := s.evalDashboard(r.Context(), uid, d.Code)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	// Params: names are a pure function of the table SQL returned by the new
-	// dashboard code; types are re-inferred from the named database's schema.
-	// The inference (Parse) IS the verification — a syntax/column/table error
-	// fails the save here with the Postgres message, as does a title that is
-	// not one of the user's databases.
-	params, err := s.inferParamsForWidgets(r.Context(), uid, res)
-	if err != nil {
-		writeInferErr(w, err)
-		return
-	}
-	d.Params = params
-
-	if err := s.updateDashboardRow(r.Context(), uid, d); err != nil {
-		writeErr(w, err)
+	d.Title, d.Description, d.Code = in.Title, in.Description, in.Code
+	if err := s.saveDashboard(r.Context(), uid, d); err != nil {
+		writeSaveErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"dashboard": d})
@@ -518,27 +473,8 @@ func columnType(oid uint32) string {
 	}
 }
 
-// inferParamsForDB infers the param types for `sql` against the configured
-// database `dbID` by preparing it (Parse + Describe) and reading the parameter
-// OIDs. The Parse IS the query's verification — a syntax error, a bad column,
-// a missing table all fail here — so callers treat a non-nil error as a failed
-// save. A connection failure to the target database also fails: if the SQL
-// can't be verified against its target, it can't be saved. (runDashboard
-// remains the read-only runtime boundary that catches writes/locks the Parse
-// can't; isWriteStatement catches the obvious first-keyword writes cheaply.)
-// The fetch is user-scoped, so a dashboard/api can only be saved against a
-// database the user owns — a cross-user id fails as "not found".
-func (s *Server) inferParamsForDB(ctx context.Context, userID, dbID int64, sql string) ([]BindParam, error) {
-	conn, err := s.connectDatabase(ctx, userID, dbID)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close(ctx)
-	return inferParams(ctx, conn, sql)
-}
-
-// inferParamsForWidgets is inferParamsForDB over every table widget of an
-// evaluated dashboard: each table's database is the title its code named,
+// inferParamsForWidgets verifies every table widget of an evaluated
+// dashboard and infers its params: each table's database is the title its code named,
 // resolved among the user's own (an unknown title is a databaseTitleError,
 // which handlers surface as a 400), and its SQL is Parsed there. The result
 // is the union of the tables' params in first-seen order; a name two tables

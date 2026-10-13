@@ -702,6 +702,19 @@ func (a threadArgs) str(key string) (string, bool) {
 	return v, ok
 }
 
+// into copies each string argument that was given into its destination and
+// reports whether any was — how an update_* tool applies "any subset".
+func (a threadArgs) into(fields map[string]*string) bool {
+	changed := false
+	for key, dst := range fields {
+		if v, ok := a.str(key); ok {
+			*dst = v
+			changed = true
+		}
+	}
+	return changed
+}
+
 func (a threadArgs) boolean(key string) (bool, bool) {
 	v, ok := a[key].(bool)
 	return v, ok
@@ -1498,29 +1511,37 @@ func (t *threadTarget) getApi(ctx context.Context, args threadArgs) string {
 	return out
 }
 
-// --- dashboards --
+// --- writes --
+//
+// The create_*, update_* and replace_in_code tools gather what the model
+// asked for and hand it to the save functions the forms use (saveDashboard,
+// saveScript, saveApi), which verify and persist. Nothing is checked here
+// that a form's save would not check too.
+
+// saveErrText is a save function's error as a tool result.
+func saveErrText(err error, kind string) string {
+	var se *saveError
+	if errors.As(err, &se) {
+		if se.verify {
+			return "error: verification failed: " + se.msg
+		}
+		return "error: " + se.msg
+	}
+	return notFoundOr(err, kind)
+}
+
+func (t *threadTarget) dashboardSaved(verb string, d *Dashboard) string {
+	t.remember("dashboard", d.ID, d.Title)
+	return fmt.Sprintf("ok: %s dashboard %d %q (path /d/%d)", verb, d.ID, d.Title, d.ID)
+}
 
 func (t *threadTarget) createDashboard(ctx context.Context, args threadArgs) string {
-	title, _ := args.str("title")
-	code, _ := args.str("code")
-	desc, _ := args.str("description")
-	if strings.TrimSpace(title) == "" {
-		return "error: missing title"
+	d := &Dashboard{Title: args.text("title"), Description: args.text("description"), Code: args.text("code")}
+	if err := t.s.saveDashboard(ctx, t.userID, d); err != nil {
+		return saveErrText(err, "dashboard")
 	}
-	if strings.TrimSpace(code) == "" {
-		return "error: missing code"
-	}
-	params, msg := t.s.verifyDashboardCode(ctx, t.userID, code)
-	if msg != "" {
-		return "error: verification failed: " + msg
-	}
-	d := &Dashboard{Title: strings.TrimSpace(title), Description: strings.TrimSpace(desc), Code: code, Params: params}
-	if err := t.s.createDashboardRow(ctx, t.userID, d); err != nil {
-		return "error: " + err.Error()
-	}
-	t.remember("dashboard", d.ID, d.Title)
 	t.noteCreated("dashboard", d.ID)
-	return fmt.Sprintf("ok: created dashboard %d %q (path /d/%d)", d.ID, d.Title, d.ID)
+	return t.dashboardSaved("created", d)
 }
 
 func (t *threadTarget) updateDashboard(ctx context.Context, args threadArgs) string {
@@ -1532,81 +1553,36 @@ func (t *threadTarget) updateDashboard(ctx context.Context, args threadArgs) str
 	if err != nil {
 		return notFoundOr(err, "dashboard")
 	}
-	changed := false
-	if v, ok := args.str("title"); ok {
-		if strings.TrimSpace(v) == "" {
-			return "error: title must not be empty"
-		}
-		d.Title = strings.TrimSpace(v)
-		changed = true
-	}
-	if v, ok := args.str("description"); ok {
-		d.Description = strings.TrimSpace(v)
-		changed = true
-	}
-	if code, ok := args.str("code"); ok {
-		if strings.TrimSpace(code) == "" {
-			return "error: code must not be empty"
-		}
-		params, msg := t.s.verifyDashboardCode(ctx, t.userID, code)
-		if msg != "" {
-			return "error: verification failed: " + msg
-		}
-		d.Code = code
-		d.Params = params
-		changed = true
-	}
-	if !changed {
+	if !args.into(map[string]*string{"title": &d.Title, "description": &d.Description, "code": &d.Code}) {
 		return "error: nothing to change (give title, description and/or code)"
 	}
-	if err := t.s.updateDashboardRow(ctx, t.userID, d); err != nil {
-		return "error: " + err.Error()
+	if err := t.s.saveDashboard(ctx, t.userID, d); err != nil {
+		return saveErrText(err, "dashboard")
 	}
-	t.remember("dashboard", d.ID, d.Title)
-	return fmt.Sprintf("ok: updated dashboard %d %q (path /d/%d)", d.ID, d.Title, d.ID)
+	return t.dashboardSaved("updated", d)
 }
 
-// --- scripts --
-
-// scheduleResult validates a schedule and describes its next runs.
-func (t *threadTarget) scheduleResult(schedule string) (string, error) {
-	runs, err := nextRuns(schedule, time.Now(), nextRunsShown)
-	if err != nil {
-		return "", err
+// scriptSaved reports a saved script with when it next runs.
+func (t *threadTarget) scriptSaved(verb string, sc *Script) string {
+	t.remember("script", sc.ID, sc.Title)
+	when := "manual only"
+	switch {
+	case !sc.Enabled:
+		when = "disabled"
+	case len(sc.NextRuns) > 0:
+		when = "next runs: " + t.describeRuns(sc.NextRuns)
 	}
-	if len(runs) == 0 {
-		return "manual only", nil
-	}
-	return "next runs: " + t.describeRuns(runs), nil
+	return fmt.Sprintf("ok: %s script %d %q (path /scripts/%d), %s", verb, sc.ID, sc.Title, sc.ID, when)
 }
 
 func (t *threadTarget) createScript(ctx context.Context, args threadArgs) string {
-	title, _ := args.str("title")
-	code, _ := args.str("code")
-	desc, _ := args.str("description")
-	schedule, _ := args.str("schedule")
-	if strings.TrimSpace(title) == "" {
-		return "error: missing title"
-	}
-	if strings.TrimSpace(code) == "" {
-		return "error: missing code"
-	}
-	if err := jsrun.Check(code); err != nil {
-		return "error: " + err.Error()
-	}
-	schedule = strings.TrimSpace(schedule)
-	when, err := t.scheduleResult(schedule)
+	sc := &Script{Title: args.text("title"), Description: args.text("description"), Code: args.text("code"), Schedule: args.text("schedule"), Enabled: true}
+	saved, err := t.s.saveScript(ctx, t.userID, sc)
 	if err != nil {
-		return "error: " + err.Error()
+		return saveErrText(err, "script")
 	}
-	sc := &Script{Title: strings.TrimSpace(title), Description: strings.TrimSpace(desc), Code: code, Schedule: schedule, Enabled: true}
-	saved, err := t.s.insertScriptRow(ctx, t.userID, sc)
-	if err != nil {
-		return "error: " + err.Error()
-	}
-	t.remember("script", saved.ID, saved.Title)
 	t.noteCreated("script", saved.ID)
-	return fmt.Sprintf("ok: created script %d %q (path /scripts/%d), %s", saved.ID, saved.Title, saved.ID, when)
+	return t.scriptSaved("created", saved)
 }
 
 func (t *threadTarget) updateScript(ctx context.Context, args threadArgs) string {
@@ -1618,32 +1594,7 @@ func (t *threadTarget) updateScript(ctx context.Context, args threadArgs) string
 	if err != nil {
 		return notFoundOr(err, "script")
 	}
-	changed := false
-	if v, ok := args.str("title"); ok {
-		if strings.TrimSpace(v) == "" {
-			return "error: title must not be empty"
-		}
-		sc.Title = strings.TrimSpace(v)
-		changed = true
-	}
-	if v, ok := args.str("description"); ok {
-		sc.Description = strings.TrimSpace(v)
-		changed = true
-	}
-	if code, ok := args.str("code"); ok {
-		if strings.TrimSpace(code) == "" {
-			return "error: code must not be empty"
-		}
-		if err := jsrun.Check(code); err != nil {
-			return "error: " + err.Error()
-		}
-		sc.Code = code
-		changed = true
-	}
-	if v, ok := args.str("schedule"); ok {
-		sc.Schedule = strings.TrimSpace(v)
-		changed = true
-	}
+	changed := args.into(map[string]*string{"title": &sc.Title, "description": &sc.Description, "code": &sc.Code, "schedule": &sc.Schedule})
 	if v, ok := args.boolean("enabled"); ok {
 		sc.Enabled = v
 		changed = true
@@ -1651,68 +1602,29 @@ func (t *threadTarget) updateScript(ctx context.Context, args threadArgs) string
 	if !changed {
 		return "error: nothing to change (give title, description, code, schedule and/or enabled)"
 	}
-	when, err := t.scheduleResult(sc.Schedule)
+	saved, err := t.s.saveScript(ctx, t.userID, sc)
 	if err != nil {
-		return "error: " + err.Error()
+		return saveErrText(err, "script")
 	}
-	saved, err := t.s.updateScriptRow(ctx, t.userID, sc)
-	if err != nil {
-		return notFoundOr(err, "script")
-	}
-	t.remember("script", saved.ID, saved.Title)
-	if !saved.Enabled {
-		when = "disabled"
-	}
-	return fmt.Sprintf("ok: updated script %d %q (path /scripts/%d), %s", saved.ID, saved.Title, saved.ID, when)
+	return t.scriptSaved("updated", saved)
 }
 
-// --- apis --
-
-// verifyApiSQL checks a would-be statement is a single read or write that
-// prepares cleanly against database dbID (inferApiParams, as the form's save
-// does), and returns the inferred params.
-func (t *threadTarget) verifyApiSQL(ctx context.Context, dbID int64, sql string) ([]BindParam, string) {
-	if strings.TrimSpace(sql) == "" {
-		return nil, "sql must not be empty"
-	}
-	params, err := t.s.inferApiParams(ctx, t.userID, dbID, sql)
-	if err != nil {
-		return nil, userQueryError(err)
-	}
-	return params, ""
+func (t *threadTarget) apiSaved(verb string, a *Api) string {
+	t.remember("api", a.ID, a.Title)
+	return fmt.Sprintf("ok: %s api %d %q at POST /api/q/%s (path /apis/%d)", verb, a.ID, a.Title, a.Name, a.ID)
 }
 
 func (t *threadTarget) createApi(ctx context.Context, args threadArgs) string {
-	name, _ := args.str("name")
-	title, _ := args.str("title")
-	desc, _ := args.str("description")
-	dbTitle, _ := args.str("database")
-	sql, _ := args.str("sql")
-	name = strings.TrimSpace(strings.ToLower(name))
-	if !apiNameRe.MatchString(name) {
-		return "error: name must match " + queryNamePattern + " — hyphens, not underscores"
-	}
-	if strings.TrimSpace(title) == "" {
-		return "error: missing title"
-	}
-	dbID, err := t.resolveDatabase(ctx, dbTitle)
+	dbID, err := t.resolveDatabase(ctx, args.text("database"))
 	if err != nil {
 		return "error: " + err.Error()
 	}
-	params, msg := t.verifyApiSQL(ctx, dbID, sql)
-	if msg != "" {
-		return "error: verification failed: " + msg
+	a := &Api{Name: strings.ToLower(args.text("name")), Title: args.text("title"), Description: args.text("description"), SQL: args.text("sql"), DatabaseID: dbID}
+	if err := t.s.saveApi(ctx, t.userID, a); err != nil {
+		return saveErrText(err, "api")
 	}
-	a := &Api{Name: name, Title: strings.TrimSpace(title), Description: strings.TrimSpace(desc), SQL: sql, Params: params, DatabaseID: dbID}
-	if err := t.s.insertApiRow(ctx, t.userID, a); err != nil {
-		if isUniqueViolation(err) {
-			return "error: an api with this name already exists"
-		}
-		return "error: " + err.Error()
-	}
-	t.remember("api", a.ID, a.Title)
 	t.noteCreated("api", a.ID)
-	return fmt.Sprintf("ok: created api %d %q at POST /api/q/%s (path /apis/%d); its key is shown on that page", a.ID, a.Title, a.Name, a.ID)
+	return t.apiSaved("created", a) + "; its key is shown on that page"
 }
 
 func (t *threadTarget) updateApi(ctx context.Context, args threadArgs) string {
@@ -1724,57 +1636,21 @@ func (t *threadTarget) updateApi(ctx context.Context, args threadArgs) string {
 	if err != nil {
 		return notFoundOr(err, "api")
 	}
-	changed := false
-	if v, ok := args.str("name"); ok {
-		v = strings.TrimSpace(strings.ToLower(v))
-		if !apiNameRe.MatchString(v) {
-			return "error: name must match " + queryNamePattern + " — hyphens, not underscores"
-		}
-		a.Name = v
-		changed = true
-	}
-	if v, ok := args.str("title"); ok {
-		if strings.TrimSpace(v) == "" {
-			return "error: title must not be empty"
-		}
-		a.Title = strings.TrimSpace(v)
-		changed = true
-	}
-	if v, ok := args.str("description"); ok {
-		a.Description = strings.TrimSpace(v)
-		changed = true
-	}
+	changed := args.into(map[string]*string{"name": &a.Name, "title": &a.Title, "description": &a.Description, "sql": &a.SQL})
+	a.Name = strings.ToLower(a.Name)
 	if v, ok := args.str("database"); ok {
-		dbID, err := t.resolveDatabase(ctx, v)
-		if err != nil {
+		if a.DatabaseID, err = t.resolveDatabase(ctx, v); err != nil {
 			return "error: " + err.Error()
 		}
-		a.DatabaseID = dbID
-		changed = true
-	}
-	sql := a.SQL
-	if v, ok := args.str("sql"); ok {
-		sql = v
 		changed = true
 	}
 	if !changed {
 		return "error: nothing to change (give name, title, description, database and/or sql)"
 	}
-	// The SQL is re-verified whenever it or the database changed.
-	params, msg := t.verifyApiSQL(ctx, a.DatabaseID, sql)
-	if msg != "" {
-		return "error: verification failed: " + msg
+	if err := t.s.saveApi(ctx, t.userID, a); err != nil {
+		return saveErrText(err, "api")
 	}
-	a.SQL = sql
-	a.Params = params
-	if err := t.s.updateApiRow(ctx, t.userID, a); err != nil {
-		if isUniqueViolation(err) {
-			return "error: an api with this name already exists"
-		}
-		return notFoundOr(err, "api")
-	}
-	t.remember("api", a.ID, a.Title)
-	return fmt.Sprintf("ok: updated api %d %q at POST /api/q/%s (path /apis/%d)", a.ID, a.Title, a.Name, a.ID)
+	return t.apiSaved("updated", a)
 }
 
 // --- replace_in_code --
@@ -1812,67 +1688,49 @@ func (t *threadTarget) executeBatch(ctx context.Context, calls []ChatToolCall) [
 	return results
 }
 
-func (t *threadTarget) replaceIn(ctx context.Context, kind string, id int64, calls []ChatToolCall) []string {
-	if id <= 0 {
-		return sameResult(len(calls), "error: missing id")
-	}
+// loadCode fetches the user's entity and returns its code (an API's SQL)
+// with the function that saves it back with new code — the kind's save
+// function, so an edit is verified exactly as a full update is.
+func (t *threadTarget) loadCode(ctx context.Context, kind string, id int64) (code string, save func(string) error, err error) {
 	switch kind {
 	case "dashboard":
 		d, err := t.s.fetchDashboard(ctx, t.userID, id)
 		if err != nil {
-			return sameResult(len(calls), notFoundOr(err, "dashboard"))
+			return "", nil, err
 		}
-		work, failures, ok := applyReplacements(d.Code, calls)
-		if !ok {
-			return failures
-		}
-		params, msg := t.s.verifyDashboardCode(ctx, t.userID, work)
-		if msg != "" {
-			return sameResult(len(calls), "error: verification failed: "+msg)
-		}
-		d.Code, d.Params = work, params
-		if err := t.s.updateDashboardRow(ctx, t.userID, d); err != nil {
-			return sameResult(len(calls), "error: "+err.Error())
-		}
-		return sameResult(len(calls), "ok")
+		return d.Code, func(c string) error { d.Code = c; return t.s.saveDashboard(ctx, t.userID, d) }, nil
 	case "script":
 		sc, err := t.s.fetchScript(ctx, t.userID, id)
 		if err != nil {
-			return sameResult(len(calls), notFoundOr(err, "script"))
+			return "", nil, err
 		}
-		work, failures, ok := applyReplacements(sc.Code, calls)
-		if !ok {
-			return failures
-		}
-		if err := jsrun.Check(work); err != nil {
-			return sameResult(len(calls), "error: "+err.Error())
-		}
-		sc.Code = work
-		if _, err := t.s.updateScriptRow(ctx, t.userID, sc); err != nil {
-			return sameResult(len(calls), "error: "+err.Error())
-		}
-		return sameResult(len(calls), "ok")
+		return sc.Code, func(c string) error { sc.Code = c; _, err := t.s.saveScript(ctx, t.userID, sc); return err }, nil
 	case "api":
 		a, err := t.s.fetchApi(ctx, t.userID, id)
 		if err != nil {
-			return sameResult(len(calls), notFoundOr(err, "api"))
+			return "", nil, err
 		}
-		work, failures, ok := applyReplacements(a.SQL, calls)
-		if !ok {
-			return failures
-		}
-		params, msg := t.verifyApiSQL(ctx, a.DatabaseID, work)
-		if msg != "" {
-			return sameResult(len(calls), "error: verification failed: "+msg)
-		}
-		a.SQL, a.Params = work, params
-		if err := t.s.updateApiRow(ctx, t.userID, a); err != nil {
-			return sameResult(len(calls), "error: "+err.Error())
-		}
-		return sameResult(len(calls), "ok")
-	default:
-		return sameResult(len(calls), `error: kind must be "dashboard", "script" or "api"`)
+		return a.SQL, func(c string) error { a.SQL = c; return t.s.saveApi(ctx, t.userID, a) }, nil
 	}
+	return "", nil, errors.New(`kind must be "dashboard", "script" or "api"`)
+}
+
+func (t *threadTarget) replaceIn(ctx context.Context, kind string, id int64, calls []ChatToolCall) []string {
+	if id <= 0 {
+		return sameResult(len(calls), "error: missing id")
+	}
+	code, save, err := t.loadCode(ctx, kind, id)
+	if err != nil {
+		return sameResult(len(calls), notFoundOr(err, kind))
+	}
+	work, failures, ok := applyReplacements(code, calls)
+	if !ok {
+		return failures
+	}
+	if err := save(work); err != nil {
+		return sameResult(len(calls), saveErrText(err, kind))
+	}
+	return sameResult(len(calls), "ok")
 }
 
 // --- consent-gated tools ------------------------------------------------------

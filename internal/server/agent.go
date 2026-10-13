@@ -170,22 +170,6 @@ func userQueryError(err error) string {
 	return err.Error()
 }
 
-// verifyDashboardCode syntax-checks and evaluates a would-be dashboard source,
-// then verifies the returned table SQL against the database the code named. It
-// returns the inferred params (names from the returned SQL, types from the
-// target schema) and a user-facing error string, "" on success.
-func (s *Server) verifyDashboardCode(ctx context.Context, userID int64, code string) ([]BindParam, string) {
-	res, err := s.evalDashboard(ctx, userID, code)
-	if err != nil {
-		return nil, err.Error()
-	}
-	ps, err := s.inferParamsForWidgets(ctx, userID, res)
-	if err != nil {
-		return paramsForTables(res.tableSQLs(), nil), userQueryError(err)
-	}
-	return ps, ""
-}
-
 // pendingToolCall scans the transcript for the assistant-issued tool call with
 // the given id; if found with no answering tool-role message yet, it returns
 // the call. A pending call is one the agent emitted that has not been resolved

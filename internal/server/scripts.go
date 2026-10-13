@@ -131,7 +131,8 @@ func nextRuns(schedule string, from time.Time, n int) ([]time.Time, error) {
 	return out, nil
 }
 
-// validateScriptSpec checks a create/update payload and normalizes it.
+// validateScriptSpec checks a script's fields and normalizes them. The code
+// only has to be there; that it compiles is saveScript's to verify.
 func validateScriptSpec(sc *Script) error {
 	sc.Title = strings.TrimSpace(sc.Title)
 	sc.Description = strings.TrimSpace(sc.Description)
@@ -321,68 +322,74 @@ func (s *Server) createScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sc := Script{Title: spec.Title, Description: spec.Description, Code: spec.Code, Schedule: spec.Schedule, Enabled: spec.Enabled}
-	if err := validateScriptSpec(&sc); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	saved, err := s.insertScriptRow(r.Context(), currentUser(r).ID, &sc)
+	saved, err := s.saveScript(r.Context(), currentUser(r).ID, &sc)
 	if err != nil {
-		writeErr(w, err)
+		writeSaveErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"script": saved})
 }
 
-// insertScriptRow creates a script for userID from sc (already validated or
-// agent-built), minting its inbound email token, computing next_run_at and
-// syncing script_databases from the code. It returns the stored row.
-func (s *Server) insertScriptRow(ctx context.Context, userID int64, sc *Script) (*Script, error) {
+// saveScript is the one way a script is written — by the form's handlers and
+// by the agent's tools alike. sc.ID 0 creates it (minting its inbound email
+// token); otherwise every editable field of the user's row is replaced by
+// sc's. It returns the stored row.
+//
+// It verifies before it writes: the fields and the schedule
+// (validateScriptSpec), then the code, which must compile (jsrun.Check). A
+// refusal is a saveError.
+//
+// The write is one transaction: the row with its next_run_at recomputed from
+// now, its database and connection links re-derived from the code, and a code
+// version.
+func (s *Server) saveScript(ctx context.Context, userID int64, sc *Script) (*Script, error) {
+	if err := validateScriptSpec(sc); err != nil {
+		return nil, invalidSpec(err)
+	}
+	if err := jsrun.Check(sc.Code); err != nil {
+		return nil, invalidSpec(err)
+	}
 	next, err := computeNextRunAt(sc)
 	if err != nil {
 		return nil, err
 	}
-	emailToken, err := newEmailToken()
-	if err != nil {
-		return nil, err
-	}
-	saved, err := scanScript(s.db.QueryRow(ctx, `
-		INSERT INTO scripts (title, description, code, schedule, enabled, next_run_at, email_token, user_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING `+scriptColumns,
-		sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Enabled, next, emailToken, userID))
-	if err != nil {
-		return nil, err
-	}
-	if err := recordCodeVersion(ctx, s.db, "script", saved.ID, saved.Code); err != nil {
-		return nil, err
-	}
-	if err := syncCodeLinks(ctx, s.db, scriptCode, userID, saved.ID, saved.Code); err != nil {
-		return nil, err
-	}
-	return saved, nil
-}
 
-// updateScriptRow writes every editable field of sc (by sc.ID, scoped to
-// userID), recomputes next_run_at and syncs script_databases. It returns the
-// stored row; a row of another user's is errNotFound.
-func (s *Server) updateScriptRow(ctx context.Context, userID int64, sc *Script) (*Script, error) {
-	next, err := computeNextRunAt(sc)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	saved, err := scanScript(s.db.QueryRow(ctx, `
-		UPDATE scripts
-		SET title = $1, description = $2, code = $3, schedule = $4, enabled = $5, next_run_at = $6
-		WHERE id = $7 AND user_id = $8
-		RETURNING `+scriptColumns,
-		sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Enabled, next, sc.ID, userID))
-	if err != nil {
+	defer tx.Rollback(ctx)
+	var saved *Script
+	if sc.ID == 0 {
+		emailToken, err := newEmailToken()
+		if err != nil {
+			return nil, err
+		}
+		saved, err = scanScript(tx.QueryRow(ctx, `
+			INSERT INTO scripts (title, description, code, schedule, enabled, next_run_at, email_token, user_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			RETURNING `+scriptColumns,
+			sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Enabled, next, emailToken, userID))
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		// WHERE user_id scopes the update to the owner: another user's row is
+		// errNotFound.
+		saved, err = scanScript(tx.QueryRow(ctx, `
+			UPDATE scripts
+			SET title = $1, description = $2, code = $3, schedule = $4, enabled = $5, next_run_at = $6
+			WHERE id = $7 AND user_id = $8
+			RETURNING `+scriptColumns,
+			sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Enabled, next, sc.ID, userID))
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := saveCode(ctx, tx, scriptCode, userID, saved.ID, saved.Code); err != nil {
 		return nil, err
 	}
-	if err := syncCodeLinks(ctx, s.db, scriptCode, userID, saved.ID, saved.Code); err != nil {
-		return nil, err
-	}
-	if err := recordCodeVersion(ctx, s.db, "script", saved.ID, saved.Code); err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return saved, nil
@@ -442,14 +449,10 @@ func (s *Server) updateScript(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := validateScriptSpec(&in); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	in.ID = id
-	saved, err := s.updateScriptRow(r.Context(), uid, &in)
+	saved, err := s.saveScript(r.Context(), uid, &in)
 	if err != nil {
-		writeErr(w, err)
+		writeSaveErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"script": saved})

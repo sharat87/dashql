@@ -78,7 +78,7 @@ func TestKeyConnection(t *testing.T) {
 		"  console.log('key is ' + k)\n" +
 		"  return {len: k.length, echo: [k]}\n" +
 		"}"
-	sc, err := s.insertScriptRow(ctx, uid, &Script{Title: "uses conn " + testSlug(t), Code: code})
+	sc, err := s.saveScript(ctx, uid, &Script{Title: "uses conn " + testSlug(t), Code: code})
 	if err != nil {
 		t.Fatalf("insert script: %v", err)
 	}
