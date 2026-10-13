@@ -154,8 +154,9 @@ func threadSystemPrompt() string {
 	b.WriteString("the database's title) for the full DDL of the tables you use when types or constraints matter. If the ")
 	b.WriteString("user names a database you can't see, say so instead of guessing. When it is unclear which database ")
 	b.WriteString("or which entity the user means, ask.\n")
-	b.WriteString("- Credentials must come from the user (ask); never invent API keys or URLs. An API's key is shown ")
-	b.WriteString("on its page; you never see it and never make one up.\n")
+	b.WriteString("- Never invent an API key, a token or a URL. A credential comes from the user through a connection ")
+	b.WriteString("(request_connection, see SCRIPTS), never typed into the chat. An API's key is shown on its page; you ")
+	b.WriteString("never see it and never make one up.\n")
 	b.WriteString("- Time: the workspace shows the current time in UTC and in the user's zone. Schedules are ALWAYS ")
 	b.WriteString("UTC — convert what the user says (\"7pm my time\") yourself, and confirm schedules to the user in ")
 	b.WriteString("THEIR zone using the next run times the tool reports.\n\n")
@@ -222,7 +223,8 @@ func threadSystemPrompt() string {
 	b.WriteString("ArrayBuffer, sent as they are. There is no FormData, Blob or TextEncoder: a multipart body is ")
 	b.WriteString("built by hand as one Uint8Array. Limits: 60s ")
 	b.WriteString("per request, 10 MB response. console output is the run's log (objects print as JSON); an uncaught ")
-	b.WriteString("throw fails the run. Runs are capped at 5 minutes.\n")
+	b.WriteString("throw fails the run. A scheduled, manual or email run is capped at 5 minutes; one you start with ")
+	b.WriteString("run_script is capped at 60 seconds.\n")
 	b.WriteString("- db`Title` opens a database BY TITLE (a template tag with a literal title, never db(\"Title\"), never ")
 	b.WriteString("`${...}`). It returns {query, exec}: `await d.query(sql, ...args)` → an array of plain row objects, ")
 	b.WriteString("`await d.exec(sql, ...args)` → rows affected. Parameters are $1, $2, … and are always bound. Reads ")
@@ -318,7 +320,7 @@ func threadSystemPrompt() string {
 	b.WriteString("entity in one message are applied together and verified as one change. Use update_* with the full ")
 	b.WriteString("code for rewrites, and create_* for something new (a title is required; also give a short ")
 	b.WriteString("description).\n")
-	b.WriteString("- execute_sql, run_script and every delete_* need the user's approval before they run: the turn ")
+	b.WriteString("- execute_sql, run_script, set_script_storage and every delete_* need the user's approval before they run: the turn ")
 	b.WriteString("pauses and they decide. Issue all the calls you need in a single message so they are approved as one ")
 	b.WriteString("list. If the user denies a call (they may give a reason), adjust and do not retry the same call. ")
 	b.WriteString("Deleting a database only works when nothing uses it; deleting a dashboard, script or API also ")
@@ -357,15 +359,15 @@ func threadTools() []chatTool {
 			`{"type":"object","properties":{`+threadIDParam+`,"limit":{"type":"integer","description":"How many runs (default 5, at most 20)."}},"required":["id"]}`),
 		threadTool("get_script_run", "Read one run in full by its run id (from get_script_runs): the whole log (last 20000 chars), the result main returned, and the email it received if any.",
 			`{"type":"object","properties":{"run":{"type":"integer","description":"The run's id."}},"required":["run"]}`),
-		threadTool("get_script_storage", "Read every key of a script's $storage: its cursors, counters and stored secrets.",
+		threadTool("get_script_storage", "Read every key of a script's $storage: its cursors, counters and whatever else it keeps across runs.",
 			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
 		threadTool(toolSetScriptStorage, "Write keys into a script's $storage (any JSON value; null clears a key; other keys are untouched). For a script's cursors and counters — a credential belongs in a connection, not here. Never runs without the user's approval.",
-			`{"type":"object","properties":{`+threadIDParam+`,"values":{"type":"object","description":"Keys to set, e.g. {\"apiKey\": \"…\", \"cursor\": null}.","additionalProperties":true}},"required":["id","values"]}`),
+			`{"type":"object","properties":{`+threadIDParam+`,"values":{"type":"object","description":"Keys to set, e.g. {\"lastSeenId\": 4211, \"cursor\": null}.","additionalProperties":true}},"required":["id","values"]}`),
 		threadTool("request_connection", "Show the user a card, right here in the chat, that sets up a connection the code needs: a Connect button for an OAuth provider, or a field for an API key that goes straight to the server (you never see it). Call it once per missing connection, after writing the code that names it. It does not wait: the result says whether the card is shown, and the user connects when they choose.",
 			`{"type":"object","properties":{"title":{"type":"string","description":"The connection's title, exactly as the code names it in connection`+"`Title`"+`."},"provider":{"type":"string","enum":`+connectionProviderEnum()+`,"description":"\"key\" for a service that takes an API key; else the OAuth provider."}},"required":["title","provider"]}`),
 		threadTool("get_inbound_emails", "List inbound mail receipts, newest first. With `script`: every message that reached that script's address, each with the run it started or why it was skipped (script disabled). Without `script`: mail that matched no script at all — a stale or mistyped address — so a missing message can be found.",
 			`{"type":"object","properties":{"script":{"type":"integer","description":"A script id (see # WORKSPACE); omit for mail no script owns."},"limit":{"type":"integer","description":"How many (default 5, at most 20)."}},"required":[]}`),
-		threadTool("get_email", "Fetch an inbound email in full from Resend: from, to, subject, when it arrived, its text and html bodies (each cut at 20000 characters) and attachment names. Only emails that ran one of the user's scripts can be read; the id comes from get_script_runs or get_script.",
+		threadTool("get_email", "Fetch an inbound email in full from Resend: from, to, subject, when it arrived, its text and html bodies (each cut at 20000 characters) and attachment names. Only emails that ran one of the user's scripts can be read; the id is on an email-triggered run (get_script_runs, get_script_run, get_script) and on a receipt (get_inbound_emails).",
 			`{"type":"object","properties":{"id":{"type":"string","description":"The email's id, as shown on an email-triggered run."}},"required":["id"]}`),
 		threadTool("get_api", "Read an API in full: name (URL path), title, description, kind (read or write), database, SQL and params. The key is not included (the user sees it on the API's page).",
 			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
@@ -1431,7 +1433,7 @@ func (t *threadTarget) getEmail(ctx context.Context, args threadArgs) string {
 		 WHERE e.email_id = $1 AND s.user_id = $2`, id, t.userID).Scan(&scriptID, &runID, &receivedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "error: no inbound email with that id ran one of the user's scripts (ids come from get_script_runs)"
+			return "error: no inbound email with that id ran one of the user's scripts (ids are on email-triggered runs and on get_inbound_emails receipts)"
 		}
 		return "error: " + err.Error()
 	}
