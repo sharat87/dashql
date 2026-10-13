@@ -278,8 +278,10 @@ function SandboxDocs() {
 					<code>text</code>, <code>html</code>, and <code>attachments</code>{" "}
 					(each with <code>filename</code>, <code>contentType</code>,{" "}
 					<code>size</code> and <code>await a.text()</code> /{" "}
-					<code>a.base64()</code> / <code>a.bytes()</code>). The return value is
-					ignored.
+					<code>a.base64()</code> / <code>a.bytes()</code>). What it returns is
+					stored on the run as JSON and shown beside the log — a count, a
+					summary. Returning nothing, or a value JSON cannot hold, stores no
+					result.
 				</dd>
 				<dt>
 					<code>

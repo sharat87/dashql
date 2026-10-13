@@ -206,8 +206,10 @@ func threadSystemPrompt() string {
 
 	b.WriteString("SCRIPTS (create_script, update_script, replace_in_code with kind \"script\", run_script, get_script_runs, get_script_run, get_script_storage, set_script_storage, get_inbound_emails, get_email)\n")
 	b.WriteString("- A script runs in goja: plain ECMAScript, no Node, no browser. The code must define ")
-	b.WriteString("`function main(event) {}` (async allowed), called with the event that triggered the run; the return ")
-	b.WriteString("value is ignored — a script's outcome is its side effects. `event.type` is \"schedule\", \"manual\" or ")
+	b.WriteString("`function main(event) {}` (async allowed), called with the event that triggered the run. What main ")
+	b.WriteString("returns is stored on the run as JSON and shown beside its log (get_script_run reads it back), so ")
+	b.WriteString("a script can surface a count or a short summary without logging it; returning nothing, or a value JSON ")
+	b.WriteString("cannot hold (a function), stores no result. `event.type` is \"schedule\", \"manual\" or ")
 	b.WriteString("\"email\"; an `email` event also has `from` (string), `to` (string[]), `subject`, `text` and `html` ")
 	b.WriteString("(the body), and `attachments` ([{filename, contentType, size, text(), base64(), bytes()}]: ")
 	b.WriteString("`await a.text()` / `await a.base64()` / `await a.bytes()` (a Uint8Array) fetch the content on ")
