@@ -1,0 +1,14 @@
+{
+	"name": "DashQL",
+	"short_name": "DashQL",
+	"start_url": "/",
+	"scope": "/",
+	"display": "standalone",
+	"background_color": "#0044aa",
+	"theme_color": "#0044aa",
+	"icons": [
+		{ "src": "/static/brand/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+		{ "src": "/static/brand/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+		{ "src": "/static/brand/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+	]
+}
