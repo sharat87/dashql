@@ -115,7 +115,7 @@ func TestScriptDatabaseAccess(t *testing.T) {
 	lim.Timeout = 30 * time.Second
 	run := func(userID int64, code string) jsrun.Result {
 		t.Helper()
-		return jsrun.Run(ctx, code, s.scriptOptions(userID, 0, lim, nil))
+		return jsrun.Run(ctx, code, jsrun.Options{Limits: lim, DB: scriptDBProvider{s: s, userID: userID}})
 	}
 
 	// Create, insert (mixed types, bound parameters) and read back.

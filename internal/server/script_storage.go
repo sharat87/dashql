@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -72,44 +71,7 @@ func (p scriptStorageProvider) Set(ctx context.Context, values map[string]any) e
 	return nil
 }
 
-// memoryStorageProvider is the $storage for runs that have no saved script to
-// attach state to (scriptID 0 in scriptOptions). It is a plain in-memory map
-// so the sandbox surface matches a real run: set/get work, nothing persists.
-// Backing it with a map (not a JS object) keeps jsrun free of storage
-// lifecycle and makes the test path exercise the same $storage object.
-type memoryStorageProvider struct {
-	mu sync.Mutex
-	m  map[string]any
-}
-
-// newMemoryStorageProvider returns a fresh in-memory store for one unsaved
-// run. Each call gets its own map, so a test run starts empty and never
-// persists.
-func newMemoryStorageProvider() *memoryStorageProvider {
-	return &memoryStorageProvider{m: map[string]any{}}
-}
-
-func (p *memoryStorageProvider) Get(_ context.Context, name string) (any, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.m[name], nil
-}
-
-func (p *memoryStorageProvider) Set(_ context.Context, values map[string]any) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for k, v := range values {
-		if v == nil {
-			delete(p.m, k)
-			continue
-		}
-		p.m[k] = v
-	}
-	return nil
-}
-
 var _ jsrun.StorageProvider = scriptStorageProvider{}
-var _ jsrun.StorageProvider = &memoryStorageProvider{}
 
 // readScriptStorage reads every key of a script's storage as raw JSON.
 func (s *Server) readScriptStorage(ctx context.Context, scriptID int64) (map[string]json.RawMessage, error) {

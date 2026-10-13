@@ -94,11 +94,11 @@ func TestKeyConnection(t *testing.T) {
 		t.Fatalf("result = %s", out)
 	}
 	res = jsrun.RunScript(ctx, "async function main() { throw new Error('bad ' + await connection`Conv`.token()) }",
-		s.scriptOptions(uid, 0, jsrun.DefaultLimits, nil))
+		s.scriptOptions(uid, sc.ID, jsrun.DefaultLimits, nil))
 	if res.Err == nil || strings.Contains(res.Err.Error(), key) || !strings.Contains(res.Err.Error(), "[connection Conv]") {
 		t.Fatalf("error not scrubbed: %v", res.Err)
 	}
-	res = jsrun.RunScript(ctx, "async function main() { await connection`Nope`.token() }", s.scriptOptions(uid, 0, jsrun.DefaultLimits, nil))
+	res = jsrun.RunScript(ctx, "async function main() { await connection`Nope`.token() }", s.scriptOptions(uid, sc.ID, jsrun.DefaultLimits, nil))
 	if res.Err == nil || !strings.Contains(res.Err.Error(), `no connection titled "Nope"`) {
 		t.Fatalf("unknown title: %v", res.Err)
 	}

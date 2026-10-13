@@ -25,9 +25,9 @@
 //
 // $storage is the script's private key/value store for state that outlives a
 // run ({set({key: value, …}), get(key)}), backed by a StorageProvider supplied
-// by the caller — the server binds it to the script's own rows, an unsaved
-// test run gets an in-memory map. Like db, it is not always usable: a nil
-// provider still installs the object but every call throws "not available".
+// by the caller — the server binds it to the script's own rows. Like db, it
+// is not always usable: a nil provider still installs the object but every
+// call throws "not available".
 //
 // connection is the third provider-backed global, and a template tag for the
 // reason db is one: connection`Dropbox` names one of the owner's connections
@@ -109,8 +109,7 @@ type DBHandle interface {
 // script uses to carry state across runs. It is supplied by the caller (the
 // server) so this package stays free of any database driver. The store is
 // already scoped to one script by whatever supplied it (the server binds the
-// provider to a script id; a test run hands back an in-memory map), so these
-// calls take no identity. Values are JSON-natural (string, number, boolean,
+// provider to a script id), so these calls take no identity. Values are JSON-natural (string, number, boolean,
 // null, object, array), mirroring what dbArg accepts.
 type StorageProvider interface {
 	// Get returns the stored value, or nil when the key is absent. There is
@@ -136,9 +135,8 @@ type ConnectionProvider interface {
 type Options struct {
 	Limits Limits
 	DB     DBProvider
-	// Storage backs $storage. When nil, calls throw "storage is not available
-	// here" — the provider (if any) decides, per call site, whether storage
-	// exists (real runs bind a database; tests bind an in-memory map).
+	// Storage backs $storage. When nil (a dashboard evaluation), calls throw
+	// "storage is not available here".
 	Storage StorageProvider
 	// Connections backs the connection tag; nil means none are available.
 	Connections ConnectionProvider
@@ -270,7 +268,7 @@ func Run(ctx context.Context, code string, opts Options) Result {
 // RunScript runs a user script: code declaring `function main(event) {}`,
 // called with the event from opts.Event (nil means no event). The return
 // value of main is captured as Result.Value (stored as script_runs.result);
-// the rest of a script's outcome is its side effects, read from Result.Log. This is what the scheduler, "run now", the in-editor test, and
+// the rest of a script's outcome is its side effects, read from Result.Log. This is what the scheduler, "run now", the agent's run_script and
 // the inbound-email trigger all use; dashboards call Run directly.
 //
 // RunScript wraps the code exactly the way Run does — `(async () => { <code>

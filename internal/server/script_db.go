@@ -336,21 +336,15 @@ func (d readOnlyDB) Exec(ctx context.Context, sql string, args ...any) (int64, e
 // scriptOptions is what a script runs with: the sandbox limits, database
 // access as its owner, and $storage. Every place that runs a script goes
 // through here, so a run can never end up with someone else's databases — or
-// with none. scriptID > 0 binds $storage to that script's keys in the table;
-// scriptID == 0 (code with no saved script behind it) gets an in-memory store so the surface still matches a real run without persisting.
-// A nil event becomes the manual one.
+// with none. $storage is bound to scriptID's keys: a run always has a saved
+// script behind it. A nil event becomes the manual one.
 func (s *Server) scriptOptions(userID, scriptID int64, lim jsrun.Limits, event *jsrun.Event) jsrun.Options {
 	if event == nil {
 		event = &jsrun.Event{Type: "manual"}
 	}
-	var storage jsrun.StorageProvider
-	if scriptID > 0 {
-		storage = scriptStorageProvider{s: s, scriptID: scriptID}
-	} else {
-		storage = newMemoryStorageProvider()
-	}
 	return jsrun.Options{
-		Limits: lim, DB: scriptDBProvider{s: s, userID: userID}, Storage: storage,
+		Limits: lim, DB: scriptDBProvider{s: s, userID: userID},
+		Storage:     scriptStorageProvider{s: s, scriptID: scriptID},
 		Connections: connectionProvider{s: s, userID: userID}, Event: event,
 	}
 }
