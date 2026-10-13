@@ -44,6 +44,7 @@
 package jsrun
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -402,8 +403,9 @@ func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, cl
 }
 
 // eventObject is the event as main(event) sees it: ToValue's plain data,
-// plus `text()` and `base64()` on every email attachment, each a promise of
-// the content fetched through EmailAttachment.Content (once, then cached).
+// plus `text()`, `base64()` and `bytes()` on every email attachment, each a
+// promise of the content fetched through EmailAttachment.Content (once, then
+// cached).
 func eventObject(ctx context.Context, vm *goja.Runtime, event *Event) goja.Value {
 	obj := vm.ToValue(event.ToValue()).(*goja.Object)
 	if event.Type != "email" {
@@ -444,8 +446,50 @@ func eventObject(ctx context.Context, vm *goja.Runtime, event *Event) goja.Value
 				return vm.ToValue(base64.StdEncoding.EncodeToString(b)), nil
 			})
 		})
+		ao.Set("bytes", func(call goja.FunctionCall) goja.Value {
+			return resolved(vm, func() (goja.Value, error) {
+				b, err := load()
+				if err != nil {
+					return nil, err
+				}
+				return newUint8Array(vm, b)
+			})
+		})
 	}
 	return obj
+}
+
+// newUint8Array hands bytes to a script as a Uint8Array over its own copy,
+// so what the script does to it never reaches the Go side's slice.
+func newUint8Array(vm *goja.Runtime, b []byte) (goja.Value, error) {
+	return vm.New(vm.Get("Uint8Array"), vm.ToValue(vm.NewArrayBuffer(append([]byte(nil), b...))))
+}
+
+// binaryBody reads a fetch body given as bytes: an ArrayBuffer, or a view
+// over one (a typed array, a DataView), of which only the viewed range is
+// sent. ok is false for anything else.
+func binaryBody(v goja.Value) (b []byte, ok bool) {
+	if ab, isBuf := v.Export().(goja.ArrayBuffer); isBuf {
+		return ab.Bytes(), true
+	}
+	obj, isObj := v.(*goja.Object)
+	if !isObj {
+		return nil, false
+	}
+	buf := obj.Get("buffer")
+	if buf == nil {
+		return nil, false
+	}
+	ab, isBuf := buf.Export().(goja.ArrayBuffer)
+	if !isBuf {
+		return nil, false
+	}
+	all := ab.Bytes()
+	off, n := obj.Get("byteOffset").ToInteger(), obj.Get("byteLength").ToInteger()
+	if off < 0 || n < 0 || off+n > int64(len(all)) {
+		return nil, false
+	}
+	return all[off : off+n], true
 }
 
 // newError builds a plain JS `Error` (with a script-side stack) so host
@@ -477,8 +521,11 @@ func resolved(vm *goja.Runtime, fn func() (goja.Value, error)) goja.Value {
 
 // doFetch implements the subset of WHATWG fetch a script plausibly needs:
 // fetch(url, {method, headers, body}) → {status, ok, statusText, url,
-// headers, text(), json()}. The body is read eagerly (up to the cap) so
-// text()/json() are instant promises.
+// headers, text(), json(), bytes(), base64()}. A request body is a string
+// (sent as UTF-8) or bytes (binaryBody), sent as they are. The response is
+// read eagerly (up to the cap) so its accessors are instant promises;
+// bytes() and base64() give it unaltered, where text() would mangle anything
+// that is not UTF-8.
 func doFetch(ctx context.Context, vm *goja.Runtime, client *http.Client, lim Limits, call goja.FunctionCall) (goja.Value, error) {
 	url := call.Argument(0).String()
 	if url == "" || goja.IsUndefined(call.Argument(0)) {
@@ -497,10 +544,13 @@ func doFetch(ctx context.Context, vm *goja.Runtime, client *http.Client, lim Lim
 			}
 		}
 		if b := init.Get("body"); b != nil && !goja.IsUndefined(b) && !goja.IsNull(b) {
-			if _, isObj := b.(*goja.Object); isObj {
-				return nil, errors.New("fetch: body must be a string (JSON.stringify it first)")
+			if raw, ok := binaryBody(b); ok {
+				body = bytes.NewReader(raw)
+			} else if _, isObj := b.(*goja.Object); isObj {
+				return nil, errors.New("fetch: body must be a string or bytes (a Uint8Array or ArrayBuffer) — JSON.stringify an object first")
+			} else {
+				body = strings.NewReader(b.String())
 			}
-			body = strings.NewReader(b.String())
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, url, body)
@@ -545,6 +595,14 @@ func doFetch(ctx context.Context, vm *goja.Runtime, client *http.Client, lim Lim
 				return nil, fmt.Errorf("json: %w", err)
 			}
 			return vm.ToValue(parsed), nil
+		})
+	})
+	res.Set("bytes", func(goja.FunctionCall) goja.Value {
+		return resolved(vm, func() (goja.Value, error) { return newUint8Array(vm, data) })
+	})
+	res.Set("base64", func(goja.FunctionCall) goja.Value {
+		return resolved(vm, func() (goja.Value, error) {
+			return vm.ToValue(base64.StdEncoding.EncodeToString(data)), nil
 		})
 	})
 	return res, nil

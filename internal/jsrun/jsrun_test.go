@@ -433,6 +433,57 @@ func TestRunScriptEmailEventShape(t *testing.T) {
 	}
 }
 
+// TestFetchBinary pins that bytes survive fetch in both directions: a
+// Uint8Array, a view over part of a buffer and an ArrayBuffer are sent as
+// they are, and bytes()/base64() return a response that is not UTF-8
+// unaltered. An attachment's bytes() goes straight into a request body.
+func TestFetchBinary(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Write(body)
+	}))
+	defer srv.Close()
+
+	o := testOpts()
+	o.Event = &Event{
+		Type: "email",
+		EmailAttachments: []EmailAttachment{{
+			Filename: "a.bin", ContentType: "application/octet-stream", Size: 3,
+			Content: func(context.Context) ([]byte, error) { return []byte{0xff, 0x00, 0xfe}, nil },
+		}},
+	}
+	r := RunScript(context.Background(), `
+		async function echo(body) {
+			const res = await fetch("`+srv.URL+`", {method: "POST", body})
+			return res
+		}
+		async function main(event) {
+			const u = new Uint8Array([0, 255, 128, 10, 200])
+			let res = await echo(u)
+			const back = await res.bytes()
+			console.log(back instanceof Uint8Array, Array.from(back).join(","))
+			console.log(await res.base64())
+			console.log(Array.from(await (await echo(u.subarray(1, 3))).bytes()).join(","))
+			console.log(Array.from(await (await echo(u.buffer)).bytes()).join(","))
+			console.log(await (await echo(await event.attachments[0].bytes())).base64())
+			try {
+				await echo({a: 1})
+			} catch (e) {
+				console.log("caught:", e.message)
+			}
+		}
+	`, o)
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v\nlog:\n%s", r.Err, r.Log)
+	}
+	want := "true 0,255,128,10,200\nAP+ACsg=\n255,128\n0,255,128,10,200\n/wD+\n" +
+		"caught: fetch: body must be a string or bytes (a Uint8Array or ArrayBuffer) — JSON.stringify an object first\n"
+	if r.Log != want {
+		t.Fatalf("log = %q, want %q", r.Log, want)
+	}
+}
+
 // TestRunScriptEmailAttachmentContent covers an attachment whose Content is
 // set: text() and base64() each fetch it (once, then cached — Content is
 // called exactly once even though both accessors and a repeat call to

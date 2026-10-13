@@ -113,7 +113,10 @@ A script is `function main(event)` run on a schedule, on demand, or when an
 email arrives. It runs in a goja sandbox with no host access of its own: the
 only globals are `console`, `fetch`, `sleep`, `btoa`/`atob`, `db`, and
 `$storage`. No filesystem, ever. Every run is bounded — wall-clock timeout,
-response size, log size.
+response size, log size. `fetch` carries binary both ways: a request body
+is a string or bytes (a `Uint8Array` or `ArrayBuffer`), and a response
+reads as `text()`, `json()`, `bytes()` or `base64()` — so a script can hand
+a file to one HTTP API and store the result with another.
 
 ```js
 async function main(event) {
@@ -144,7 +147,7 @@ async function main(event) {
 - **Email triggers**: a script can mint a unique address,
   `{token}@in.sharats.me`, and a message sent there runs it with an `event` of
   `{type: "email", from, to, subject, text, html, attachments}` (attachment
-  `text()` / `base64()` fetch an attachment's content on demand, so a CSV
+  `text()` / `base64()` / `bytes()` fetch an attachment's content on demand, so a CSV
   or a PDF in the mail is usable). Delivery is deduped, so a webhook retry
   can't double-fire.
   Every delivery leaves a receipt — the message that ran, the one skipped

@@ -362,6 +362,11 @@ work.
   the sandbox is exactly the globals installed there (`console`, `fetch`,
   `sleep`, `btoa`/`atob`, `db`, `$storage`) — nothing else, and no filesystem
   ever. Every run is bounded (wall-clock timeout, response size, log size).
+  `fetch` (`doFetch`, shared with dashboards) is binary-safe both ways: a
+  request body is a string or bytes (an `ArrayBuffer` or a view over one,
+  `binaryBody`), and a response reads as `text()`, `json()`, `bytes()` (a
+  `Uint8Array`) or `base64()`. There is no `FormData`, `Blob` or
+  `TextEncoder` — bytes are `Uint8Array`, and that is the whole binary model.
   A script is `main(event)`; what it returns is captured on the run
   (`script_runs.result`, migration 029) and shown beside the log, so a script
   can surface a count or a summary without printing it.
@@ -437,8 +442,8 @@ work.
   `get_email`. The script page lists, under the email trigger, only the receipts whose run is not already in its Runs list, and
   shows the envelope on each email run. `main(event)` receives
   `{type:"email", from, to, subject, text, html, attachments}` — attachments
-  carry `filename`, `contentType`, `size` and two async methods, `text()`
-  and `base64()`, that fetch the content on demand — once, cached — through
+  carry `filename`, `contentType`, `size` and three async methods, `text()`,
+  `base64()` and `bytes()`, that fetch the content on demand — once, cached — through
   `fetchReceivedAttachment` (Resend answers with a signed `download_url`;
   10 MB cap, `inboundAttachmentMax`); a synthetic event's attachments have
   no content unless `run_script` was given `text`. A body fetch that fails

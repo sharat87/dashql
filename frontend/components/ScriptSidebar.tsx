@@ -275,8 +275,11 @@ function SandboxDocs() {
 					<code>event.type</code> is <code>"schedule"</code>,{" "}
 					<code>"manual"</code>, or <code>"email"</code>; an <code>email</code>{" "}
 					event adds <code>from</code>, <code>to</code>, <code>subject</code>,{" "}
-					<code>text</code>, <code>html</code>, and <code>attachments</code>.
-					The return value is ignored.
+					<code>text</code>, <code>html</code>, and <code>attachments</code>{" "}
+					(each with <code>filename</code>, <code>contentType</code>,{" "}
+					<code>size</code> and <code>await a.text()</code> /{" "}
+					<code>a.base64()</code> / <code>a.bytes()</code>). The return value is
+					ignored.
 				</dd>
 				<dt>
 					<code>
@@ -285,8 +288,12 @@ function SandboxDocs() {
 				</dt>
 				<dd>
 					→ <code>{"{status, ok, statusText, url, headers}"}</code> with{" "}
-					<code>await res.text()</code> / <code>await res.json()</code>. Body
-					must be a string. 60s per request, 10 MB response cap.
+					<code>await res.text()</code> / <code>await res.json()</code>, or{" "}
+					<code>await res.bytes()</code> (a <code>Uint8Array</code>) /{" "}
+					<code>await res.base64()</code> for a binary response. Body is a
+					string, or bytes (a <code>Uint8Array</code> or{" "}
+					<code>ArrayBuffer</code>) sent as they are. 60s per request, 10 MB
+					response cap.
 				</dd>
 				<dt>
 					<code>console.log/info/warn/error(...)</code>
