@@ -208,7 +208,7 @@ func TestThreadArgsStrings(t *testing.T) {
 	}
 }
 
-// --- getTableSchemaTool -------------------------------------------------------
+// --- get_table_schema's declaration -------------------------------------------------------
 
 type toolParamsSchema struct {
 	Properties map[string]json.RawMessage `json:"properties"`
@@ -216,7 +216,12 @@ type toolParamsSchema struct {
 }
 
 func TestGetTableSchemaTool(t *testing.T) {
-	tool := getTableSchemaTool()
+	var tool chatTool
+	for _, c := range threadTools() {
+		if c.Function.Name == toolGetTableSchema {
+			tool = c
+		}
+	}
 	var p toolParamsSchema
 	if err := json.Unmarshal(tool.Function.Parameters, &p); err != nil {
 		t.Fatal(err)

@@ -181,26 +181,11 @@ func (d *schemaDump) tableDDL(names []string) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// --- the agents' view --------------------------------------------------------
+// --- the agent's view ---------------------------------------------------------
 
 // toolGetTableSchema is the schema-detail tool. It reads
 // nothing but catalog and changes nothing, so it needs no approval.
 const toolGetTableSchema = "get_table_schema"
-
-// getTableSchemaTool declares the tool: the database's title and the tables.
-func getTableSchemaTool() chatTool {
-	props := `"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},` +
-		`"tables":{"type":"array","items":{"type":"string"},"description":"Table names exactly as they appear in the schema index (schema-qualified when the index shows them that way)."}`
-	required := `["database","tables"]`
-	return chatTool{Type: "function", Function: chatToolFunc{
-		Name: toolGetTableSchema,
-		Description: "Show the full CREATE TABLE of the named tables — column types, nullability, defaults, " +
-			"constraints, indexes and triggers. The schema index you already have lists every table's columns " +
-			"and foreign keys; call this when you need types (before binding $params, casting or doing " +
-			"arithmetic on a column) or constraints. Name every table you need in one call.",
-		Parameters: rawJSON(`{"type":"object","properties":{` + props + `},"required":` + required + `}`),
-	}}
-}
 
 // getTableSchemaResult runs the tool against database id for the user: the
 // tool's result string, "error: ..." when the schema can't be read.

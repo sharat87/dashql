@@ -159,8 +159,6 @@ type chatToolFunc struct {
 	Parameters  json.RawMessage `json:"parameters"`
 }
 
-func rawJSON(s string) json.RawMessage { return json.RawMessage(s) }
-
 // userQueryError turns an error from executing a user's SQL into the message
 // to surface back to the model. A Postgres error is the query's own fault — a
 // missing table, a bad column, a typo — so its message is surfaced verbatim.
@@ -294,14 +292,16 @@ func (e permanentUpstreamError) Unwrap() error { return e.err }
 // isn't permanent is retried after each of agentChatRetryDelays — an LLM call
 // has no side effects, so a retry is always safe. The caller owns
 // orchestration across calls.
-func (s *Server) callDeepInfra(ctx context.Context, apiKey, prompt string, tools []chatTool, messages []ChatMessage) (ChatMessage, error) {
+func callDeepInfra(ctx context.Context, prompt string, tools []chatTool, messages []ChatMessage) (ChatMessage, error) {
 	system := ChatMessage{Role: "system", Content: &prompt}
 	msgs := make([]ChatMessage, 0, len(messages)+1)
 	msgs = append(msgs, system)
 	msgs = append(msgs, messages...)
 
-	// AGENT_MODEL is required at boot, so it is always set here; reading it
-	// per call (like the API key) means a restart is enough to switch models.
+	// AGENT_MODEL and DEEPINFRA_API_KEY are required at boot, so they are
+	// always set here; reading them per call means a restart is enough to
+	// switch models or rotate the key.
+	apiKey := os.Getenv("DEEPINFRA_API_KEY")
 	body := deepInfraRequest{
 		Model:      os.Getenv("AGENT_MODEL"),
 		Messages:   msgs,

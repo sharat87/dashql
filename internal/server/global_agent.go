@@ -88,9 +88,6 @@ type threadTarget struct {
 	titles map[string]string
 }
 
-func (t *threadTarget) systemPrompt() string { return threadSystemPrompt() }
-func (t *threadTarget) tools() []chatTool    { return threadTools() }
-
 // noteCreated records a creation for the focus rule.
 func (t *threadTarget) noteCreated(kind string, id int64) {
 	if t.created == nil {
@@ -103,7 +100,7 @@ func (t *threadTarget) noteCreated(kind string, id int64) {
 
 // needsApproval: anything that runs user-visible code or SQL, and anything
 // that can't be undone by another tool call.
-func (t *threadTarget) needsApproval(tool string) bool {
+func needsApproval(tool string) bool {
 	switch tool {
 	case toolExecuteSQL, toolRunScript, toolSetScriptStorage,
 		"delete_dashboard", "delete_script", "delete_api", "delete_database":
@@ -337,7 +334,7 @@ func threadSystemPrompt() string {
 // --- tools ------------------------------------------------------------------
 
 func threadTool(name, desc, params string) chatTool {
-	return chatTool{Type: "function", Function: chatToolFunc{Name: name, Description: desc, Parameters: rawJSON(params)}}
+	return chatTool{Type: "function", Function: chatToolFunc{Name: name, Description: desc, Parameters: json.RawMessage(params)}}
 }
 
 const threadIDParam = `"id":{"type":"integer","description":"The entity's id, as listed under # WORKSPACE."}`
@@ -372,7 +369,8 @@ func threadTools() []chatTool {
 			`{"type":"object","properties":{"kind":{"type":"string","enum":["dashboard","script","api"]},`+threadIDParam+`},"required":["kind","id"]}`),
 		threadTool("get_code_version", "Read one saved version of an entity's code (a dashboard's or script's JavaScript, an API's SQL), by version id from get_code_history.",
 			`{"type":"object","properties":{"kind":{"type":"string","enum":["dashboard","script","api"]},`+threadIDParam+`,"version":{"type":"integer","description":"The version id."}},"required":["kind","id","version"]}`),
-		getTableSchemaTool(),
+		threadTool(toolGetTableSchema, "Show the full CREATE TABLE of the named tables — column types, nullability, defaults, constraints, indexes and triggers. The schema index you already have lists every table's columns and foreign keys; call this when you need types (before binding $params, casting or doing arithmetic on a column) or constraints. Name every table you need in one call.",
+			`{"type":"object","properties":{"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},"tables":{"type":"array","items":{"type":"string"},"description":"Table names exactly as they appear in the schema index (schema-qualified when the index shows them that way)."}},"required":["database","tables"]}`),
 
 		threadTool("create_dashboard", "Create a dashboard from complete JavaScript code. The code is run and every table's SQL verified before the dashboard is saved; on failure nothing is created and the error is reported.",
 			`{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string","description":"One or two sentences on what the dashboard shows."},"code":{"type":"string","description":"The complete dashboard JavaScript source."}},"required":["title","code"]}`),
@@ -875,7 +873,7 @@ func (t *threadTarget) execute(ctx context.Context, call ChatToolCall) string {
 	case toolReplaceInCode:
 		return t.executeBatch(ctx, []ChatToolCall{call})[0]
 	default:
-		if t.needsApproval(call.Function.Name) {
+		if needsApproval(call.Function.Name) {
 			// Never run here — the loop pauses before reaching execute and
 			// the only resolution is an explicit user approval.
 			return "error: this tool requires user approval and cannot run autonomously"
@@ -2019,6 +2017,15 @@ func (t *threadTarget) describeCall(call ChatToolCall) string {
 		return "Deleting " + t.entityLabel("database", id)
 	}
 	return ""
+}
+
+// callLabel is describeCall with the tool's own name as the fallback: what a
+// running turn shows as its current step.
+func (t *threadTarget) callLabel(call ChatToolCall) string {
+	if l := t.describeCall(call); l != "" {
+		return l
+	}
+	return call.Function.Name
 }
 
 // callLabels labels every tool call in a transcript (see describeCall), for

@@ -627,8 +627,8 @@ work.
   console. `/databases/new` stays the plain form. The agent never edits a
   connection, so that form really is the only editor.
 - The loop (`internal/server/agent_loop.go`) drives the one target,
-  `threadTarget` (prompt, tools, ephemeral context, `needsApproval(tool)`,
-  how a call applies); consecutive `replace_in_code` calls apply as a
+  `threadTarget` (ephemeral context, how a call applies), with the prompt,
+  the tools and `needsApproval(tool)` beside it in `global_agent.go`; consecutive `replace_in_code` calls apply as a
   batch. Consent-gated tools never run without an approval
   on a resume request. `runAgentTurn` runs one turn and reports progress
   (an LLM call in flight, a tool about to run — labelled by the target's

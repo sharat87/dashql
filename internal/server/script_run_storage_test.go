@@ -110,7 +110,7 @@ func TestThreadTargetScriptStorage(t *testing.T) {
 		t.Fatalf("empty storage: %q", r)
 	}
 
-	if !tg.needsApproval(toolSetScriptStorage) {
+	if !needsApproval(toolSetScriptStorage) {
 		t.Fatal("set_script_storage must need approval")
 	}
 	if r := tg.execute(ctx, threadCall("3", toolSetScriptStorage, map[string]any{"id": id, "values": map[string]any{"apiKey": "abc"}})); !strings.Contains(r, "approval") {

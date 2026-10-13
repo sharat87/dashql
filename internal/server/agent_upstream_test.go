@@ -111,7 +111,7 @@ func TestCallDeepInfraRetriesTransientFailures(t *testing.T) {
 			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 		}
 	})
-	msg, err := (&Server{}).callDeepInfra(context.Background(), "key", "prompt", nil, nil)
+	msg, err := callDeepInfra(context.Background(), "prompt", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestCallDeepInfraGivesUpAfterRetries(t *testing.T) {
 	calls := fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 	})
-	if _, err := (&Server{}).callDeepInfra(context.Background(), "key", "prompt", nil, nil); err == nil {
+	if _, err := callDeepInfra(context.Background(), "prompt", nil, nil); err == nil {
 		t.Fatal("want an error")
 	}
 	if calls.Load() != 3 {
@@ -136,7 +136,7 @@ func TestCallDeepInfraDoesNotRetryClientErrors(t *testing.T) {
 	calls := fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	})
-	if _, err := (&Server{}).callDeepInfra(context.Background(), "key", "prompt", nil, nil); err == nil {
+	if _, err := callDeepInfra(context.Background(), "prompt", nil, nil); err == nil {
 		t.Fatal("want an error")
 	}
 	if calls.Load() != 1 {
@@ -157,7 +157,7 @@ func TestCallDeepInfraIdleTimeout(t *testing.T) {
 		}
 	})
 	agentChatIdleTimeout = 50 * time.Millisecond
-	_, err := (&Server{}).callDeepInfra(context.Background(), "key", "prompt", nil, nil)
+	_, err := callDeepInfra(context.Background(), "prompt", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "sent nothing for") {
 		t.Fatalf("got %v, want the idle timeout named", err)
 	}
@@ -171,7 +171,7 @@ func TestCallDeepInfraCapsStreamSize(t *testing.T) {
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	})
 	agentChatMaxStream = 1000
-	_, err := (&Server{}).callDeepInfra(context.Background(), "key", "prompt", nil, nil)
+	_, err := callDeepInfra(context.Background(), "prompt", nil, nil)
 	if !errors.Is(err, errUpstreamTooLarge) {
 		t.Fatalf("got %v, want errUpstreamTooLarge", err)
 	}

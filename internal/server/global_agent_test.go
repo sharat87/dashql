@@ -22,12 +22,12 @@ func threadCall(id, name string, args map[string]any) ChatToolCall {
 func TestThreadTargetWiring(t *testing.T) {
 	tg := &threadTarget{}
 	for _, name := range []string{toolExecuteSQL, toolRunScript, "delete_dashboard", "delete_script", "delete_api", "delete_database"} {
-		if !tg.needsApproval(name) {
+		if !needsApproval(name) {
 			t.Errorf("%s must need approval", name)
 		}
 	}
 	for _, name := range []string{"get_dashboard", "create_dashboard", "update_script", toolReplaceInCode, toolGetTableSchema} {
-		if tg.needsApproval(name) {
+		if needsApproval(name) {
 			t.Errorf("%s must not need approval", name)
 		}
 	}
@@ -604,14 +604,14 @@ func TestCloseOutInterrupted(t *testing.T) {
 		}},
 		{Role: "tool", ToolCallID: "a", Name: "get_dashboard", Content: &content},
 	}
-	out := closeOutInterrupted(tg, tr, "stopped")
+	out := closeOutInterrupted(tr, "stopped")
 	if len(out) != 4 || out[3].ToolCallID != "c" || *out[3].Content != "error: stopped" {
 		t.Fatalf("close-out: %+v", out)
 	}
-	if p := pendingFor(tg, out); len(p) != 1 || p[0].ToolCallID != "b" {
+	if p := pendingApprovals(tg, out); len(p) != 1 || p[0].ToolCallID != "b" {
 		t.Fatalf("the consent-gated call must stay pending: %+v", p)
 	}
-	if again := closeOutInterrupted(tg, out, "stopped"); len(again) != len(out) {
+	if again := closeOutInterrupted(out, "stopped"); len(again) != len(out) {
 		t.Fatal("closing out twice must change nothing")
 	}
 }
