@@ -1,14 +1,9 @@
 import type { ComponentChildren } from "preact"
-import { useEffect, useState } from "preact/hooks"
+import { useState } from "preact/hooks"
 import type { AgentThread, ThreadFocus, User } from "../types"
-import {
-	CHANGED_EVENT,
-	listApis,
-	listDashboards,
-	listScripts,
-	logout,
-} from "./lib/api"
+import { listApis, listDashboards, listScripts, logout } from "./lib/api"
 import { detailRoute } from "./lib/slug"
+import { useLoad } from "./lib/useLoad"
 
 interface SidebarProps {
 	path: string
@@ -223,31 +218,8 @@ export function Sidebar({
 // "Loading…" forever — the sidebar is navigation, not the place to surface
 // an error (the list pages do that).
 function useList<T>(fetch: () => Promise<T[]>) {
-	const [items, setItems] = useState<T[]>([])
-	const [loaded, setLoaded] = useState(false)
-	const [version, setVersion] = useState(0)
-	useEffect(() => {
-		const bump = () => setVersion((v) => v + 1)
-		window.addEventListener(CHANGED_EVENT, bump)
-		return () => window.removeEventListener(CHANGED_EVENT, bump)
-	}, [])
-	useEffect(() => {
-		let cancelled = false
-		fetch()
-			.then((xs) => {
-				if (cancelled) return
-				setItems(xs)
-				setLoaded(true)
-			})
-			.catch(() => {
-				if (cancelled) return
-				setLoaded(true)
-			})
-		return () => {
-			cancelled = true
-		}
-	}, [fetch, version])
-	return { items, loaded }
+	const { data, loaded } = useLoad(fetch, "")
+	return { items: data ?? [], loaded }
 }
 
 // A nav row. Rows are simple <a href>s per AGENTS.md. Styling is plain

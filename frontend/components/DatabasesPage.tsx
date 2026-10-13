@@ -1,7 +1,6 @@
-import { useEffect, useState } from "preact/hooks"
-import type { Database } from "../types"
 import { listDatabases } from "./lib/api"
 import { usePageTitle } from "./lib/title"
+import { useLoad } from "./lib/useLoad"
 
 // The Databases page: a table of configured Postgres connections.
 // Each row links to an edit form; rows also show how many dashboards and APIs
@@ -9,24 +8,10 @@ import { usePageTitle } from "./lib/title"
 // row can only be removed after its references are resolved.
 export function DatabasesPage() {
 	usePageTitle("Databases")
-	const [databases, setDatabases] = useState<Database[]>([])
-	const [loaded, setLoaded] = useState(false)
-	const [error, setError] = useState("")
-
-	useEffect(() => {
-		load()
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [])
-
-	async function load() {
-		try {
-			const ds = await listDatabases()
-			setDatabases(ds)
-			setLoaded(true)
-		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to load databases")
-		}
-	}
+	const list = useLoad(listDatabases, "Failed to load databases")
+	const databases = list.data ?? []
+	const { loaded } = list
+	const error = list.error || list.stale
 
 	return (
 		<div class="container px-4 py-4 vstack gap-3">

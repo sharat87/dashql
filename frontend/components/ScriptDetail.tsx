@@ -3,12 +3,14 @@ import { useEffect, useRef, useState } from "preact/hooks"
 import type { InboundEmail, Script, ScriptRun } from "../types"
 import {
 	EditToggle,
+	EntityLoadError,
+	EntityLoading,
 	NewEntityNotice,
 	SidebarPage,
+	StaleNotice,
 	useConfirmDiscard,
 } from "./EditSidebar"
 import {
-	CHANGED_EVENT,
 	announceChanged,
 	deleteScript,
 	getScript,
@@ -22,6 +24,7 @@ import {
 import { navigate } from "./lib/router"
 import { formatDateTime, formatDuration, relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
+import { useLoad } from "./lib/useLoad"
 import { takeQuery } from "./lib/urlState"
 import { ScriptSidebar } from "./ScriptSidebar"
 
@@ -39,22 +42,30 @@ const POLL_MS = 2000
 // retained runs with their logs. A plain scrolling document — the run list
 // is the content, not a control surface. While editing, the sidebar sits
 // beside it (EditSidebar.tsx).
-// A background refresh that failed: the page still shows what it last
-// loaded, and says so rather than passing stale data off as current.
-function staleNotice(err: unknown): string {
-	const why = err instanceof Error ? err.message : "the request failed"
-	return `Couldn't refresh this page (${why}). It may be out of date.`
-}
-
 export function ScriptDetail({ id, editing }: ScriptDetailProps) {
-	const [script, setScript] = useState<Script | null>(null)
-	const [runs, setRuns] = useState<ScriptRun[] | null>(null)
-	const [emails, setEmails] = useState<InboundEmail[] | null>(null)
-	const [storage, setStorage] = useState<Record<string, unknown> | null>(null)
-	const [error, setError] = useState("")
-	// Set when a background refresh (the poll, the after-agent refetch)
-	// failed, cleared by the next one that works.
-	const [stale, setStale] = useState("")
+	// Everything the page shows, fetched together so runs, their receipts and
+	// storage never disagree — by the one loader the first load, the poll and
+	// the after-agent refetch all go through (useLoad).
+	const { data, loaded, error, stale, reload, setData } = useLoad(
+		id === undefined
+			? null
+			: () =>
+					Promise.all([
+						getScript(id),
+						listScriptRuns(id),
+						listScriptEmails(id),
+						getScriptStorage(id),
+					]).then(([script, runs, emails, storage]) => ({
+						script,
+						runs,
+						emails,
+						storage,
+					})),
+		"Failed to load script",
+		id ?? "",
+	)
+	const script = data?.script ?? null
+	const runs = data?.runs ?? null
 	const [starting, setStarting] = useState(false)
 	const [regenerating, setRegenerating] = useState(false)
 	const [setFormDirty, confirmClose] = useConfirmDiscard()
@@ -64,76 +75,17 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 	// Why a ?fix={runId} link (the failure email's) couldn't be honoured.
 	const [fixError, setFixError] = useState("")
 
-	// Everything the page shows, fetched together so runs, their receipts and
-	// storage never disagree.
-	const load = () => {
-		const sid = id as number
-		return Promise.all([
-			getScript(sid),
-			listScriptRuns(sid),
-			listScriptEmails(sid),
-			getScriptStorage(sid),
-		])
-	}
-	const refetch = () =>
-		load().then(([s, rs, es, st]) => {
-			setScript(s)
-			setRuns(rs)
-			setEmails(es)
-			setStorage(st)
-			setStale("")
-		})
-
-	useEffect(() => {
-		if (id === undefined) return
-		let cancelled = false
-		setScript(null)
-		setRuns(null)
-		setEmails(null)
-		setStorage(null)
-		setError("")
-		setStale("")
-		load()
-			.then(([s, rs, es, st]) => {
-				if (cancelled) return
-				setScript(s)
-				setRuns(rs)
-				setEmails(es)
-				setStorage(st)
-			})
-			.catch((err: unknown) => {
-				if (cancelled) return
-				setError(err instanceof Error ? err.message : "Failed to load script")
-			})
-		return () => {
-			cancelled = true
-		}
-	}, [id])
-
 	// Poll while any run is in flight so the row flips from running → ok/error
 	// on its own. Also refetches the script so nextRunAt stays current, and
 	// the emails alongside the runs so the two stay in step.
 	const running = runs?.some((r) => r.status === "running") ?? false
 	useEffect(() => {
 		if (!running) return
-		const t = window.setInterval(() => {
-			// The next tick retries; until one works the page says it is
-			// showing what it last loaded.
-			refetch().catch((err: unknown) => setStale(staleNotice(err)))
-		}, POLL_MS)
+		// A tick that fails leaves the page saying it shows what it last
+		// loaded; the next one retries.
+		const t = window.setInterval(reload, POLL_MS)
 		return () => window.clearInterval(t)
 	}, [running, id])
-
-	// Also refetch after the global agent finishes a turn — it may have run
-	// this script, toggled it, or otherwise changed things out from under us.
-	useEffect(() => {
-		if (id === undefined) return
-		const onChanged = () => {
-			refetch().catch((err: unknown) => setStale(staleNotice(err)))
-		}
-		window.addEventListener(CHANGED_EVENT, onChanged)
-		return () => window.removeEventListener(CHANGED_EVENT, onChanged)
-	}, [id])
 
 	// ?fix={runId} — the failure email's "send this run to the agent" link —
 	// does what the run's own "Send to agent" does, once the runs are in. The
@@ -158,7 +110,7 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 		setStarting(true)
 		try {
 			const run = await runScript(script.id)
-			setRuns((prev) => [run, ...(prev ?? [])])
+			setData((d) => ({ ...d, runs: [run, ...d.runs] }))
 		} catch (err) {
 			window.alert(err instanceof Error ? err.message : "Run failed to start")
 		} finally {
@@ -180,7 +132,7 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 		try {
 			// The new address replaces the old in place.
 			const emailAddress = await regenerateEmailToken(script.id)
-			setScript((s) => (s ? { ...s, emailAddress } : s))
+			setData((d) => ({ ...d, script: { ...d.script, emailAddress } }))
 		} catch (err) {
 			window.alert(err instanceof Error ? err.message : "Regenerate failed")
 		} finally {
@@ -188,21 +140,6 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 		}
 	}
 
-	if (error) {
-		return (
-			<div class="container py-5 vstack gap-3">
-				<div class="alert alert-danger py-2 mb-0">{error}</div>
-				<a
-					role="button"
-					class="btn-outline-secondary align-self-start"
-					href="/scripts"
-				>
-					<i class="bi bi-arrow-left" />
-					Back to scripts
-				</a>
-			</div>
-		)
-	}
 	if (id === undefined) {
 		return (
 			<SidebarPage
@@ -219,11 +156,14 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 			/>
 		)
 	}
-	if (!script || !runs) {
+	if (!loaded) return <EntityLoading />
+	if (!data || !script || !runs) {
 		return (
-			<div class="container py-4">
-				<p class="text-body-tertiary small mb-0">Loading…</p>
-			</div>
+			<EntityLoadError
+				error={error}
+				backHref="/scripts"
+				backLabel="Back to scripts"
+			/>
 		)
 	}
 
@@ -234,15 +174,13 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 			onClose={confirmClose}
 			main={
 				<>
-					{stale && (
-						<div class="alert alert-warning py-2 small m-3 mb-0">{stale}</div>
-					)}
+					<StaleNotice stale={stale} class="m-3" />
 					<ScriptPage
 						script={script}
 						runs={runs}
-						emails={emails}
-						storage={storage}
-						setStorage={setStorage}
+						emails={data.emails}
+						storage={data.storage}
+						setStorage={(storage) => setData((d) => ({ ...d, storage }))}
 						starting={starting}
 						running={running}
 						regenerating={regenerating}

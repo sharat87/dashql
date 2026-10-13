@@ -1,9 +1,8 @@
-import { useEffect, useState } from "preact/hooks"
-import type { Dashboard } from "../types"
 import { listDashboards } from "./lib/api"
 import { detailRoute } from "./lib/slug"
 import { formatDateTime, relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
+import { useLoad } from "./lib/useLoad"
 
 // The Dashboards page: every saved dashboard in one table, same shape as the
 // Scripts and APIs pages. Rows link to the dashboard itself; creation and
@@ -14,29 +13,10 @@ import { usePageTitle } from "./lib/title"
 // is needed here.
 export function DashboardsPage() {
 	usePageTitle("Dashboards")
-	const [dashboards, setDashboards] = useState<Dashboard[]>([])
-	const [loaded, setLoaded] = useState(false)
-	const [error, setError] = useState("")
-
-	useEffect(() => {
-		let cancelled = false
-		listDashboards()
-			.then((ds) => {
-				if (cancelled) return
-				setDashboards(ds)
-				setLoaded(true)
-			})
-			.catch((err: unknown) => {
-				if (cancelled) return
-				setError(
-					err instanceof Error ? err.message : "Failed to load dashboards",
-				)
-				setLoaded(true)
-			})
-		return () => {
-			cancelled = true
-		}
-	}, [])
+	const list = useLoad(listDashboards, "Failed to load dashboards")
+	const dashboards = list.data ?? []
+	const { loaded } = list
+	const error = list.error || list.stale
 
 	return (
 		<div class="container px-4 py-4 vstack gap-3">

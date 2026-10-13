@@ -1,10 +1,10 @@
 import type { ComponentChildren } from "preact"
-import { useEffect, useState } from "preact/hooks"
-import type { Dashboard, Script } from "../types"
-import { CHANGED_EVENT, listDashboards, listScripts } from "./lib/api"
+import type { Script } from "../types"
+import { listDashboards, listScripts } from "./lib/api"
 import { detailRoute } from "./lib/slug"
 import { formatDateTime, relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
+import { useLoad } from "./lib/useLoad"
 import { RunStatus } from "./ScriptDetail"
 
 // The home page, where a login lands: what the owner usually came for.
@@ -18,39 +18,13 @@ import { RunStatus } from "./ScriptDetail"
 //
 // One loader for the first load and every refresh (an agent turn ending
 // raises CHANGED_EVENT). A refresh that fails keeps the lists but says so.
+const loadHome = () => Promise.all([listDashboards(), listScripts()])
+
 export function HomePage() {
 	usePageTitle("Home")
-	const [dashboards, setDashboards] = useState<Dashboard[]>([])
-	const [scripts, setScripts] = useState<Script[]>([])
-	const [loaded, setLoaded] = useState(false)
-	const [error, setError] = useState("")
-	const [version, setVersion] = useState(0)
-
-	useEffect(() => {
-		const bump = () => setVersion((v) => v + 1)
-		window.addEventListener(CHANGED_EVENT, bump)
-		return () => window.removeEventListener(CHANGED_EVENT, bump)
-	}, [])
-
-	useEffect(() => {
-		let cancelled = false
-		Promise.all([listDashboards(), listScripts()])
-			.then(([ds, ss]) => {
-				if (cancelled) return
-				setDashboards(ds)
-				setScripts(ss)
-				setError("")
-				setLoaded(true)
-			})
-			.catch((err: unknown) => {
-				if (cancelled) return
-				setError(err instanceof Error ? err.message : "Failed to load")
-				setLoaded(true)
-			})
-		return () => {
-			cancelled = true
-		}
-	}, [version])
+	const { data, loaded, ...load } = useLoad(loadHome, "Failed to load")
+	const [dashboards, scripts] = data ?? [[], []]
+	const error = load.error || load.stale
 
 	const failing = scripts.filter(
 		(s) => s.enabled && s.lastRun?.status === "error",

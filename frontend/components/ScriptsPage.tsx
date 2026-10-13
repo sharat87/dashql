@@ -1,8 +1,7 @@
-import { useEffect, useState } from "preact/hooks"
-import type { Script } from "../types"
 import { listScripts } from "./lib/api"
 import { formatDateTime, formatDuration, relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
+import { useLoad } from "./lib/useLoad"
 import { RunStatus } from "./ScriptDetail"
 
 // The Scripts page: every scheduled script with its schedule, next fire time
@@ -10,27 +9,10 @@ import { RunStatus } from "./ScriptDetail"
 // (runs + logs); creation and editing happen on the form pages.
 export function ScriptsPage() {
 	usePageTitle("Scripts")
-	const [scripts, setScripts] = useState<Script[]>([])
-	const [loaded, setLoaded] = useState(false)
-	const [error, setError] = useState("")
-
-	useEffect(() => {
-		let cancelled = false
-		listScripts()
-			.then((ss) => {
-				if (cancelled) return
-				setScripts(ss)
-				setLoaded(true)
-			})
-			.catch((err: unknown) => {
-				if (cancelled) return
-				setError(err instanceof Error ? err.message : "Failed to load scripts")
-				setLoaded(true)
-			})
-		return () => {
-			cancelled = true
-		}
-	}, [])
+	const list = useLoad(listScripts, "Failed to load scripts")
+	const scripts = list.data ?? []
+	const { loaded } = list
+	const error = list.error || list.stale
 
 	return (
 		<div class="container px-4 py-4 vstack gap-3">

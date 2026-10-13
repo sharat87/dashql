@@ -1,34 +1,16 @@
-import { useEffect, useState } from "preact/hooks"
-import type { Api } from "../types"
 import { listApis } from "./lib/api"
 import { usePageTitle } from "./lib/title"
+import { useLoad } from "./lib/useLoad"
 
 // The APIs page: every endpoint (read or write) in one table, same shape as the
 // Databases page. Rows link to the API detail page (endpoint, key, params),
 // which is also where deletion lives.
 export function ApisPage() {
 	usePageTitle("APIs")
-	const [apis, setApis] = useState<Api[]>([])
-	const [loaded, setLoaded] = useState(false)
-	const [error, setError] = useState("")
-
-	useEffect(() => {
-		let cancelled = false
-		listApis()
-			.then((qs) => {
-				if (cancelled) return
-				setApis(qs)
-				setLoaded(true)
-			})
-			.catch((err: unknown) => {
-				if (cancelled) return
-				setError(err instanceof Error ? err.message : "Failed to load APIs")
-				setLoaded(true)
-			})
-		return () => {
-			cancelled = true
-		}
-	}, [])
+	const list = useLoad(listApis, "Failed to load APIs")
+	const apis = list.data ?? []
+	const { loaded } = list
+	const error = list.error || list.stale
 
 	return (
 		<div class="container px-4 py-4 vstack gap-3">

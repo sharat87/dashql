@@ -1,14 +1,16 @@
-import { useEffect, useState } from "preact/hooks"
+import { useState } from "preact/hooks"
 import type { Api, ApiCall, Param } from "../types"
 import { ApiSidebar } from "./ApiSidebar"
 import {
 	EditToggle,
+	EntityLoadError,
+	EntityLoading,
 	NewEntityNotice,
 	SidebarPage,
+	StaleNotice,
 	useConfirmDiscard,
 } from "./EditSidebar"
 import {
-	CHANGED_EVENT,
 	announceChanged,
 	deleteApi,
 	getApi,
@@ -18,6 +20,7 @@ import {
 import { navigate } from "./lib/router"
 import { formatDateTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
+import { useLoad } from "./lib/useLoad"
 
 interface ApiDetailProps {
 	// Absent on /apis/new, where there is nothing to show yet.
@@ -31,90 +34,31 @@ interface ApiDetailProps {
 // declared parameters table, and the calls it has answered. No live controls
 // to pin. While editing, the sidebar sits beside it (EditSidebar.tsx).
 export function ApiDetail({ id, editing }: ApiDetailProps) {
-	const [api, setApi] = useState<Api | null>(null)
-	const [calls, setCalls] = useState<ApiCall[] | null>(null)
-	const [loading, setLoading] = useState(id !== undefined)
-	const [error, setError] = useState("")
-	// Set when the after-agent refetch failed, cleared by one that works.
-	const [stale, setStale] = useState("")
+	// Both fetched together so the page never shows one without the other.
+	const { data, loaded, error, stale } = useLoad(
+		id === undefined
+			? null
+			: () =>
+					Promise.all([getApi(id), listApiCalls(id)]).then(([api, calls]) => ({
+						api,
+						calls,
+					})),
+		"Failed to load API",
+		id ?? "",
+	)
+	const api = data?.api ?? null
 	const [setFormDirty, confirmClose] = useConfirmDiscard()
 	usePageTitle(id === undefined ? "New API" : (api?.title ?? null))
 
-	// Both fetched together so the page never shows one without the other.
-	const load = () =>
-		Promise.all([getApi(id as number), listApiCalls(id as number)])
+	if (!loaded) return <EntityLoading />
 
-	useEffect(() => {
-		if (id === undefined) return
-		let cancelled = false
-		setApi(null)
-		setCalls(null)
-		setLoading(true)
-		setError("")
-		setStale("")
-		load()
-			.then(([a, cs]) => {
-				if (cancelled) return
-				setApi(a)
-				setCalls(cs)
-				setLoading(false)
-			})
-			.catch((err: unknown) => {
-				if (cancelled) return
-				setError(err instanceof Error ? err.message : "Failed to load API")
-				setLoading(false)
-			})
-		return () => {
-			cancelled = true
-		}
-	}, [id])
-
-	// Refetch after the global agent finishes a turn — it may have edited
-	// this API or run something against it.
-	useEffect(() => {
-		if (id === undefined) return
-		const onChanged = () => {
-			load()
-				.then(([a, cs]) => {
-					setApi(a)
-					setCalls(cs)
-					setStale("")
-				})
-				.catch((err: unknown) => {
-					// The page keeps what it last loaded, and says so.
-					const why = err instanceof Error ? err.message : "the request failed"
-					setStale(
-						`Couldn't refresh this page (${why}). It may be out of date.`,
-					)
-				})
-		}
-		window.addEventListener(CHANGED_EVENT, onChanged)
-		return () => window.removeEventListener(CHANGED_EVENT, onChanged)
-	}, [id])
-
-	if (loading) {
+	if (id !== undefined && !api) {
 		return (
-			<div class="h-100 d-flex align-items-center justify-content-center bg-body">
-				<div class="spinner-border text-primary" role="status" />
-			</div>
-		)
-	}
-
-	if (id !== undefined && (error || !api)) {
-		return (
-			<div class="h-100 overflow-auto">
-				<div class="container py-5 vstack gap-3">
-					<div class="alert alert-danger py-2 mb-0">{error}</div>
-					<a
-						role="button"
-						class="btn-outline-secondary align-self-start"
-						href="/apis"
-					>
-						<i class="bi bi-arrow-left" />
-						Back to APIs
-					</a>
-				</div>
-			</div>
+			<EntityLoadError
+				error={error}
+				backHref="/apis"
+				backLabel="Back to APIs"
+			/>
 		)
 	}
 
@@ -129,12 +73,10 @@ export function ApiDetail({ id, editing }: ApiDetailProps) {
 						class="container py-4 vstack gap-3"
 						style={{ maxWidth: "48rem" }}
 					>
-						{stale && (
-							<div class="alert alert-warning py-2 small mb-0">{stale}</div>
-						)}
+						<StaleNotice stale={stale} />
 						<Header api={api} editing={editing} onClose={confirmClose} />
 						<EndpointDetail api={api} />
-						<CallsSection calls={calls} />
+						<CallsSection calls={data?.calls ?? null} />
 					</div>
 				) : (
 					<NewEntityNotice title="New API">

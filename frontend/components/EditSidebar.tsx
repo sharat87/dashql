@@ -235,3 +235,53 @@ export function NewEntityNotice({
 		</div>
 	)
 }
+
+// EntityLoading is an entity page before its first load has answered.
+export function EntityLoading() {
+	return (
+		<div class="h-100 d-flex align-items-center justify-content-center bg-body">
+			<div class="spinner-border text-primary" role="status" />
+		</div>
+	)
+}
+
+// EntityLoadError is an entity page whose first load failed: the reason and
+// the way back to the list.
+export function EntityLoadError({
+	error,
+	backHref,
+	backLabel,
+}: {
+	error: string
+	backHref: string
+	backLabel: string
+}) {
+	return (
+		<div class="h-100 overflow-auto">
+			<div class="container py-5 vstack gap-3">
+				<div class="alert alert-danger py-2 mb-0">{error}</div>
+				<a
+					role="button"
+					class="btn-outline-secondary align-self-start"
+					href={backHref}
+				>
+					<i class="bi bi-arrow-left" />
+					{backLabel}
+				</a>
+			</div>
+		</div>
+	)
+}
+
+// StaleNotice says a background refresh failed (useLoad's `stale`), so the
+// page is showing what it last loaded.
+export function StaleNotice({
+	stale,
+	class: cls = "",
+}: {
+	stale: string
+	class?: string
+}) {
+	if (!stale) return null
+	return <div class={`alert alert-warning py-2 small mb-0 ${cls}`}>{stale}</div>
+}

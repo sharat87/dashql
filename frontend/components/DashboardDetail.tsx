@@ -1,16 +1,20 @@
-import { useEffect, useRef, useState } from "preact/hooks"
+import { useEffect, useRef } from "preact/hooks"
 import type { Dashboard } from "../types"
 import { DashboardSidebar } from "./DashboardSidebar"
 import { DashboardView, defaultValues, useDashboardRun } from "./DashboardView"
 import {
 	EditToggle,
+	EntityLoadError,
+	EntityLoading,
 	NewEntityNotice,
 	SidebarPage,
+	StaleNotice,
 	useConfirmDiscard,
 } from "./EditSidebar"
-import { CHANGED_EVENT, getDashboard } from "./lib/api"
+import { getDashboard } from "./lib/api"
 import { detailRoute, editRoute } from "./lib/slug"
 import { usePageTitle } from "./lib/title"
+import { useLoad } from "./lib/useLoad"
 
 interface DashboardDetailProps {
 	// Absent on /d/new, where there is nothing to view yet.
@@ -22,7 +26,7 @@ interface DashboardDetailProps {
 
 // The dashboard page: the live, saved dashboard, and — while editing — the
 // sidebar beside it (EditSidebar.tsx has the shape). The row is reloaded on
-// every CHANGED_EVENT (an agent turn, a save from the Form tab) and the view
+// every CHANGED_EVENT (an agent turn, a save from the Form tab — useLoad) and the view
 // shows the new version — or, when the row is the same, re-runs its tables
 // as they stand, since a turn may have changed the data instead (`loads`).
 // It stays mounted when the sidebar opens or closes,
@@ -30,67 +34,29 @@ interface DashboardDetailProps {
 // table's sort and page — is also in the URL (see useDashboardRun), so a
 // reload or a shared link shows the same thing.
 export function DashboardDetail({ id, editing }: DashboardDetailProps) {
-	const [dashboard, setDashboard] = useState<Dashboard | null>(null)
-	const [loading, setLoading] = useState(id !== undefined)
-	const [error, setError] = useState("")
-	const [version, setVersion] = useState(0)
-	// Counts completed loads of the row, so the view can react to each one.
-	const [loads, setLoads] = useState(0)
+	const {
+		data: dashboard,
+		loaded,
+		error,
+		stale,
+		loads,
+	} = useLoad(
+		id === undefined ? null : () => getDashboard(id),
+		"Failed to load dashboard",
+		id ?? "",
+	)
 	const [setFormDirty, confirmClose] = useConfirmDiscard()
 	usePageTitle(id === undefined ? "New dashboard" : (dashboard?.title ?? null))
 
-	useEffect(() => {
-		const bump = () => setVersion((v) => v + 1)
-		window.addEventListener(CHANGED_EVENT, bump)
-		return () => window.removeEventListener(CHANGED_EVENT, bump)
-	}, [])
-
-	useEffect(() => {
-		if (id === undefined) return
-		let cancelled = false
-		getDashboard(id)
-			.then((d) => {
-				if (cancelled) return
-				setDashboard(d)
-				setLoads((n) => n + 1)
-				setError("")
-				setLoading(false)
-			})
-			.catch((err: unknown) => {
-				if (cancelled) return
-				setError(
-					err instanceof Error ? err.message : "Failed to load dashboard",
-				)
-				setLoading(false)
-			})
-		return () => {
-			cancelled = true
-		}
-	}, [id, version])
-
-	if (loading) {
-		return (
-			<div class="h-100 d-flex align-items-center justify-content-center bg-body">
-				<div class="spinner-border text-primary" role="status" />
-			</div>
-		)
-	}
+	if (!loaded) return <EntityLoading />
 
 	if (id !== undefined && !dashboard) {
 		return (
-			<div class="h-100 overflow-auto">
-				<div class="container py-5 vstack gap-3">
-					<div class="alert alert-danger py-2 mb-0">{error}</div>
-					<a
-						role="button"
-						class="btn-outline-secondary align-self-start"
-						href="/dashboards"
-					>
-						<i class="bi bi-arrow-left" />
-						Back to dashboards
-					</a>
-				</div>
-			</div>
+			<EntityLoadError
+				error={error}
+				backHref="/dashboards"
+				backLabel="Back to dashboards"
+			/>
 		)
 	}
 
@@ -103,7 +69,7 @@ export function DashboardDetail({ id, editing }: DashboardDetailProps) {
 			onClose={confirmClose}
 			main={
 				<>
-					{error && <div class="alert alert-danger py-2 m-3 mb-0">{error}</div>}
+					<StaleNotice stale={stale} class="m-3" />
 					{dashboard ? (
 						<LiveDashboard
 							dashboard={dashboard}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks"
 import type { Database, SchemaTable } from "../types"
 import { getSchema, listDatabases } from "./lib/api"
+import { useLoad } from "./lib/useLoad"
 
 interface SchemaPaneProps {
 	hasDatabase: boolean
@@ -62,31 +63,13 @@ export function SchemaPane({
 	)
 }
 
-// useDatabases loads the configured databases once, for a picker.
+// useDatabases loads the configured databases for a picker.
 export function useDatabases() {
-	const [databases, setDatabases] = useState<Database[]>([])
-	const [loaded, setLoaded] = useState(false)
-	const [error, setError] = useState("")
-	useEffect(() => {
-		let cancelled = false
-		listDatabases()
-			.then((ds) => {
-				if (cancelled) return
-				setDatabases(ds)
-				setLoaded(true)
-			})
-			.catch((err: unknown) => {
-				if (cancelled) return
-				setError(
-					err instanceof Error ? err.message : "Failed to load databases",
-				)
-				setLoaded(true)
-			})
-		return () => {
-			cancelled = true
-		}
-	}, [])
-	return { databases, loaded, error }
+	const { data, loaded, error } = useLoad(
+		listDatabases,
+		"Failed to load databases",
+	)
+	return { databases: data ?? [], loaded, error }
 }
 
 // SchemaBrowser is a sidebar's Schema tab: any configured database's schema,
