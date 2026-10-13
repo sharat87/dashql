@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,8 +83,8 @@ type threadTarget struct {
 	// created records the first entity of each kind created this turn, so
 	// a create-page thread can adopt it as its focus.
 	created map[string]int64
-	// titles caches "kind#id" → title from the last catalog render, for
-	// progress labels ("Updating dashboard “Sales”") — labels are best
+	// titles caches "kind#id" → title (loadTitles, and each create/update),
+	// for progress labels ("Updating dashboard “Sales”") — labels are best
 	// effort, so a miss falls back to the id.
 	titles map[string]string
 }
@@ -337,6 +338,13 @@ func threadTool(name, desc, params string) chatTool {
 	return chatTool{Type: "function", Function: chatToolFunc{Name: name, Description: desc, Parameters: json.RawMessage(params)}}
 }
 
+// connectionProviderEnum is connectionProviderIDs as a JSON array, for the
+// request_connection schema.
+func connectionProviderEnum() string {
+	bs, _ := json.Marshal(connectionProviderIDs())
+	return string(bs)
+}
+
 const threadIDParam = `"id":{"type":"integer","description":"The entity's id, as listed under # WORKSPACE."}`
 
 func threadTools() []chatTool {
@@ -354,7 +362,7 @@ func threadTools() []chatTool {
 		threadTool(toolSetScriptStorage, "Write keys into a script's $storage (any JSON value; null clears a key; other keys are untouched). For a script's cursors and counters — a credential belongs in a connection, not here. Never runs without the user's approval.",
 			`{"type":"object","properties":{`+threadIDParam+`,"values":{"type":"object","description":"Keys to set, e.g. {\"apiKey\": \"…\", \"cursor\": null}.","additionalProperties":true}},"required":["id","values"]}`),
 		threadTool("request_connection", "Show the user a card, right here in the chat, that sets up a connection the code needs: a Connect button for an OAuth provider, or a field for an API key that goes straight to the server (you never see it). Call it once per missing connection, after writing the code that names it. It does not wait: the result says whether the card is shown, and the user connects when they choose.",
-			`{"type":"object","properties":{"title":{"type":"string","description":"The connection's title, exactly as the code names it in connection`+"`Title`"+`."},"provider":{"type":"string","enum":["key","dropbox","google"],"description":"\"key\" for a service that takes an API key; else the OAuth provider."}},"required":["title","provider"]}`),
+			`{"type":"object","properties":{"title":{"type":"string","description":"The connection's title, exactly as the code names it in connection`+"`Title`"+`."},"provider":{"type":"string","enum":`+connectionProviderEnum()+`,"description":"\"key\" for a service that takes an API key; else the OAuth provider."}},"required":["title","provider"]}`),
 		threadTool("get_inbound_emails", "List inbound mail receipts, newest first. With `script`: every message that reached that script's address, each with the run it started or why it was skipped (script disabled). Without `script`: mail that matched no script at all — a stale or mistyped address — so a missing message can be found.",
 			`{"type":"object","properties":{"script":{"type":"integer","description":"A script id (see # WORKSPACE); omit for mail no script owns."},"limit":{"type":"integer","description":"How many (default 5, at most 20)."}},"required":[]}`),
 		threadTool("get_email", "Fetch an inbound email in full from Resend: from, to, subject, when it arrived, its text and html bodies (each cut at 20000 characters) and attachment names. Only emails that ran one of the user's scripts can be read; the id comes from get_script_runs or get_script.",
@@ -414,14 +422,6 @@ func threadTools() []chatTool {
 
 // --- workspace context ------------------------------------------------------
 
-// catalogEntry is one row of the workspace listing, enough to reference an
-// entity and to label a tool call on it.
-type catalogEntry struct {
-	ID    int64
-	Title string
-	Line  string
-}
-
 func (t *threadTarget) remember(kind string, id int64, title string) {
 	if t.titles == nil {
 		t.titles = map[string]string{}
@@ -466,6 +466,7 @@ func clip(s string, max int) string {
 // schema index, and one line per dashboard, script and API. It also
 // refreshes the title cache the progress labels use.
 func (t *threadTarget) ephemeral(ctx context.Context) string {
+	t.loadTitles(ctx)
 	var b strings.Builder
 	b.WriteString("\n\n# WORKSPACE\n")
 	b.WriteString("Live, as of this message: everything your earlier tool calls did is already reflected. ")
@@ -493,7 +494,6 @@ func (t *threadTarget) ephemeral(ctx context.Context) string {
 		b.WriteString("Each with its schema index. Code names one with db`Title` exactly as headed; tools take the title. ")
 		b.WriteString(schemaIndexGuide)
 		for _, db := range dbs {
-			t.remember("database", db.ID, db.Title)
 			fmt.Fprintf(&b, "\n### db`%s` (id %d, path /databases/%d/edit)\n", db.Title, db.ID, db.ID)
 			b.WriteString(t.s.schemaIndexText(ctx, t.userID, db.ID))
 		}
@@ -523,16 +523,16 @@ func (t *threadTarget) ephemeral(ctx context.Context) string {
 		}
 	}
 
-	section := func(title string, entries []catalogEntry, err error) {
+	section := func(title string, lines []string, err error) {
 		b.WriteString("\n## " + title + "\n")
 		switch {
 		case err != nil:
 			b.WriteString("(lookup failed: " + err.Error() + ")\n")
-		case len(entries) == 0:
+		case len(lines) == 0:
 			b.WriteString("(none)\n")
 		default:
-			for _, e := range entries {
-				b.WriteString(e.Line + "\n")
+			for _, line := range lines {
+				b.WriteString(line + "\n")
 			}
 		}
 	}
@@ -554,56 +554,56 @@ func (t *threadTarget) focusContext(ctx context.Context) string {
 	if t.focusID == 0 {
 		return fmt.Sprintf("The user is on the new-%s page: the %s does not exist yet. Create it with create_%s once you know enough; from then on it is the focus.\n", kind, kind, kind)
 	}
-	args := threadArgs{"id": float64(t.focusID)}
 	var body string
+	var err error
 	switch kind {
 	case "dashboard":
-		body = t.getDashboard(ctx, args)
+		body, err = jsonOf(t.dashboardForAgent(ctx, t.focusID))
 	case "script":
-		body = t.getScript(ctx, args)
+		body, err = jsonOf(t.scriptForAgent(ctx, t.focusID))
 	case "api":
-		body = t.getApi(ctx, args)
+		body, err = jsonOf(t.apiForAgent(ctx, t.focusID))
 	case "database":
-		row, err := t.s.fetchDatabase(ctx, t.userID, t.focusID)
-		if err != nil {
-			body = notFoundOr(err, "database")
-		} else {
+		var row *databaseRow
+		if row, err = t.s.fetchDatabase(ctx, t.userID, t.focusID); err == nil {
 			body = fmt.Sprintf("db`%s` (id %d) — %s@%s:%d/%s; its schema index is under # WORKSPACE.\n"+
 				"This page has a SQL console where the user runs SQL themselves. When they want a query to run "+
 				"or keep there, give it in a sql code block for them to paste; execute_sql only what they ask you to run.",
 				row.Title, row.ID, row.User, row.Host, row.Port, row.Database.Database)
 		}
 	}
-	if strings.HasPrefix(body, "error: no ") {
+	switch {
+	case errors.Is(err, errNotFound):
 		return fmt.Sprintf("The user is on the page of %s %d, which no longer exists (it was deleted). Say so if they refer to it.\n", kind, t.focusID)
+	case err != nil:
+		body = "error: " + err.Error()
 	}
 	return fmt.Sprintf("The user is on the page of this %s; \"this %s\" and \"it\" mean it. Its current state (already reflecting your earlier tool calls):\n%s\n", kind, kind, body)
 }
 
-func (t *threadTarget) catalogDashboards(ctx context.Context) ([]catalogEntry, error) {
+func (t *threadTarget) catalogDashboards(ctx context.Context) ([]string, error) {
 	rows, err := t.s.db.Query(ctx, `SELECT id, title, description FROM dashboards WHERE user_id = $1 ORDER BY title`, t.userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []catalogEntry
+	var out []string
 	for rows.Next() {
-		var e catalogEntry
-		var desc string
-		if err := rows.Scan(&e.ID, &e.Title, &desc); err != nil {
+		var id int64
+		var title, desc string
+		if err := rows.Scan(&id, &title, &desc); err != nil {
 			return nil, err
 		}
-		t.remember("dashboard", e.ID, e.Title)
-		e.Line = fmt.Sprintf("- %d %q", e.ID, e.Title)
+		line := fmt.Sprintf("- %d %q", id, title)
 		if d := clip(desc, threadDescriptionMax); d != "" {
-			e.Line += " — " + d
+			line += " — " + d
 		}
-		out = append(out, e)
+		out = append(out, line)
 	}
 	return out, rows.Err()
 }
 
-func (t *threadTarget) catalogScripts(ctx context.Context) ([]catalogEntry, error) {
+func (t *threadTarget) catalogScripts(ctx context.Context) ([]string, error) {
 	rows, err := t.s.db.Query(ctx, `
 		SELECT sc.id, sc.title, sc.description, sc.schedule, sc.enabled, lr.status, lr.started_at
 		FROM scripts sc
@@ -616,19 +616,18 @@ func (t *threadTarget) catalogScripts(ctx context.Context) ([]catalogEntry, erro
 		return nil, err
 	}
 	defer rows.Close()
-	var out []catalogEntry
+	var out []string
 	for rows.Next() {
-		var e catalogEntry
-		var desc, schedule string
+		var id int64
+		var title, desc, schedule string
 		var enabled bool
 		var status *string
 		var started *time.Time
-		if err := rows.Scan(&e.ID, &e.Title, &desc, &schedule, &enabled, &status, &started); err != nil {
+		if err := rows.Scan(&id, &title, &desc, &schedule, &enabled, &status, &started); err != nil {
 			return nil, err
 		}
-		t.remember("script", e.ID, e.Title)
 		var sb strings.Builder
-		fmt.Fprintf(&sb, "- %d %q", e.ID, e.Title)
+		fmt.Fprintf(&sb, "- %d %q", id, title)
 		if schedule == "" {
 			sb.WriteString(" — manual only")
 		} else {
@@ -645,13 +644,12 @@ func (t *threadTarget) catalogScripts(ctx context.Context) ([]catalogEntry, erro
 		if d := clip(desc, threadDescriptionMax); d != "" {
 			sb.WriteString(" — " + d)
 		}
-		e.Line = sb.String()
-		out = append(out, e)
+		out = append(out, sb.String())
 	}
 	return out, rows.Err()
 }
 
-func (t *threadTarget) catalogApis(ctx context.Context) ([]catalogEntry, error) {
+func (t *threadTarget) catalogApis(ctx context.Context) ([]string, error) {
 	rows, err := t.s.db.Query(ctx, `
 		SELECT a.id, a.name, a.title, a.description, a.sql, coalesce(db.title, ''), lc.status, lc.called_at
 		FROM apis a LEFT JOIN databases db ON db.id = a.database_id
@@ -662,24 +660,23 @@ func (t *threadTarget) catalogApis(ctx context.Context) ([]catalogEntry, error) 
 		return nil, err
 	}
 	defer rows.Close()
-	var out []catalogEntry
+	var out []string
 	for rows.Next() {
-		var e catalogEntry
-		var name, desc, sql, dbTitle string
+		var id int64
+		var name, title, desc, sql, dbTitle string
 		var lastStatus *int
 		var lastAt *time.Time
-		if err := rows.Scan(&e.ID, &name, &e.Title, &desc, &sql, &dbTitle, &lastStatus, &lastAt); err != nil {
+		if err := rows.Scan(&id, &name, &title, &desc, &sql, &dbTitle, &lastStatus, &lastAt); err != nil {
 			return nil, err
 		}
-		t.remember("api", e.ID, e.Title)
-		e.Line = fmt.Sprintf("- %d %q name %s, %s, on db`%s`", e.ID, e.Title, name, apiSQLKind(sql), dbTitle)
+		line := fmt.Sprintf("- %d %q name %s, %s, on db`%s`", id, title, name, apiSQLKind(sql), dbTitle)
 		if lastStatus != nil && lastAt != nil {
-			e.Line += fmt.Sprintf("; last call %d at %s", *lastStatus, lastAt.UTC().Format(time.RFC3339))
+			line += fmt.Sprintf("; last call %d at %s", *lastStatus, lastAt.UTC().Format(time.RFC3339))
 		}
 		if d := clip(desc, threadDescriptionMax); d != "" {
-			e.Line += " — " + d
+			line += " — " + d
 		}
-		out = append(out, e)
+		out = append(out, line)
 	}
 	return out, rows.Err()
 }
@@ -792,16 +789,14 @@ func (a threadArgs) text(key string) string {
 	return v
 }
 
-// number is an integer argument, 0 when absent.
-func (a threadArgs) number(key string) int64 {
-	n, _ := a.integer(key)
-	return n
-}
-
-// entityID is the id argument, 0 when absent or not positive.
-func (a threadArgs) entityID() int64 {
-	id, _ := a.id()
-	return id
+// limit reads the optional `limit` argument of a listing tool: threadRunsDefault
+// when absent or not positive, never more than max.
+func (a threadArgs) limit(max int) int {
+	n, ok := a.integer("limit")
+	if !ok || n <= 0 {
+		return threadRunsDefault
+	}
+	return int(min(n, int64(max)))
 }
 
 // strings reads a string-array argument, dropping non-strings and blanks.
@@ -894,6 +889,15 @@ func jsonResult(v any) string {
 	return string(bs)
 }
 
+// jsonOf renders a fetched entity as the JSON the model reads, passing a
+// fetch error through.
+func jsonOf(v map[string]any, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	return jsonResult(v), nil
+}
+
 func notFoundOr(err error, kind string) string {
 	if errors.Is(err, errNotFound) {
 		return "error: no " + kind + " with that id (see # WORKSPACE)"
@@ -903,41 +907,55 @@ func notFoundOr(err error, kind string) string {
 
 // --- reads --
 
+// dashboardForAgent is a dashboard as the model reads it: what get_dashboard
+// answers and what # FOCUS carries.
+func (t *threadTarget) dashboardForAgent(ctx context.Context, id int64) (map[string]any, error) {
+	d, err := t.s.fetchDashboard(ctx, t.userID, id)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"id": d.ID, "title": d.Title, "description": d.Description, "code": d.Code,
+		"params": d.Params, "databases": d.Databases, "path": fmt.Sprintf("/d/%d", d.ID),
+	}, nil
+}
+
 func (t *threadTarget) getDashboard(ctx context.Context, args threadArgs) string {
 	id, ok := args.id()
 	if !ok {
 		return "error: missing id"
 	}
-	d, err := t.s.fetchDashboard(ctx, t.userID, id)
+	out, err := jsonOf(t.dashboardForAgent(ctx, id))
 	if err != nil {
 		return notFoundOr(err, "dashboard")
 	}
-	return jsonResult(map[string]any{
-		"id": d.ID, "title": d.Title, "description": d.Description, "code": d.Code,
-		"params": d.Params, "databases": d.Databases, "path": fmt.Sprintf("/d/%d", d.ID),
-	})
+	return out
 }
 
-func (t *threadTarget) getScript(ctx context.Context, args threadArgs) string {
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+// scriptForAgent is a script as the model reads it, with a summary of its
+// last run.
+func (t *threadTarget) scriptForAgent(ctx context.Context, id int64) (map[string]any, error) {
 	sc, err := t.s.fetchScript(ctx, t.userID, id)
 	if err != nil {
-		return notFoundOr(err, "script")
+		return nil, err
 	}
 	databases := []string{}
-	if rows, err := t.s.db.Query(ctx, `
+	rows, err := t.s.db.Query(ctx, `
 		SELECT db.title FROM script_databases sd JOIN databases db ON db.id = sd.database_id
-		WHERE sd.script_id = $1 ORDER BY db.title`, sc.ID); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var title string
-			if err := rows.Scan(&title); err == nil {
-				databases = append(databases, title)
-			}
+		WHERE sd.script_id = $1 ORDER BY db.title`, sc.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var title string
+		if err := rows.Scan(&title); err != nil {
+			return nil, err
 		}
+		databases = append(databases, title)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	out := map[string]any{
 		"id": sc.ID, "title": sc.Title, "description": sc.Description,
@@ -955,18 +973,45 @@ func (t *threadTarget) getScript(ctx context.Context, args threadArgs) string {
 	}
 	last, err := scanScriptRun(t.s.db.QueryRow(ctx,
 		`SELECT `+scriptRunColumns+` FROM script_runs WHERE script_id = $1 ORDER BY id DESC LIMIT 1`, sc.ID))
-	if err == nil {
+	switch {
+	case errors.Is(err, errNotFound): // never run
+	case err != nil:
+		return nil, err
+	default:
 		summary := runSummary(last, threadRunLogMax)
-		emails, err := t.s.inboundEmailsForRuns(ctx, []int64{last.ID})
-		if err != nil {
-			return "error: " + err.Error()
-		}
-		if email, ok := emails[last.ID]; ok {
-			summary["email"] = receiptSummary(email)
+		if err := t.attachReceipts(ctx, []int64{last.ID}, []map[string]any{summary}); err != nil {
+			return nil, err
 		}
 		out["lastRun"] = summary
 	}
-	return jsonResult(out)
+	return out, nil
+}
+
+func (t *threadTarget) getScript(ctx context.Context, args threadArgs) string {
+	id, ok := args.id()
+	if !ok {
+		return "error: missing id"
+	}
+	out, err := jsonOf(t.scriptForAgent(ctx, id))
+	if err != nil {
+		return notFoundOr(err, "script")
+	}
+	return out
+}
+
+// attachReceipts puts the inbound email behind each email-triggered run on
+// its summary: runs[i] is the summary of run ids[i].
+func (t *threadTarget) attachReceipts(ctx context.Context, ids []int64, runs []map[string]any) error {
+	emails, err := t.s.inboundEmailsForRuns(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i, id := range ids {
+		if email, ok := emails[id]; ok {
+			runs[i]["email"] = receiptSummary(email)
+		}
+	}
+	return nil
 }
 
 func runSummary(run *ScriptRun, logMax int) map[string]any {
@@ -997,15 +1042,8 @@ func (t *threadTarget) getScriptRuns(ctx context.Context, args threadArgs) strin
 	if _, err := t.s.fetchScript(ctx, t.userID, id); err != nil {
 		return notFoundOr(err, "script")
 	}
-	limit, ok := args.integer("limit")
-	if !ok || limit <= 0 {
-		limit = threadRunsDefault
-	}
-	if limit > threadRunsMax {
-		limit = threadRunsMax
-	}
 	rows, err := t.s.db.Query(ctx,
-		`SELECT `+scriptRunColumns+` FROM script_runs WHERE script_id = $1 ORDER BY id DESC LIMIT $2`, id, limit)
+		`SELECT `+scriptRunColumns+` FROM script_runs WHERE script_id = $1 ORDER BY id DESC LIMIT $2`, id, args.limit(threadRunsMax))
 	if err != nil {
 		return "error: " + err.Error()
 	}
@@ -1026,14 +1064,8 @@ func (t *threadTarget) getScriptRuns(ctx context.Context, args threadArgs) strin
 	if len(runs) == 0 {
 		return "no runs yet"
 	}
-	emails, err := t.s.inboundEmailsForRuns(ctx, ids)
-	if err != nil {
+	if err := t.attachReceipts(ctx, ids, runs); err != nil {
 		return "error: " + err.Error()
-	}
-	for i, id := range ids {
-		if email, ok := emails[id]; ok {
-			runs[i]["email"] = receiptSummary(email)
-		}
 	}
 	return jsonResult(runs)
 }
@@ -1059,13 +1091,6 @@ func receiptSummary(e *InboundEmail) map[string]any {
 // getInboundEmails lists a script's receipts, or — without a script — the
 // mail that matched no script at all (a stale or mistyped address).
 func (t *threadTarget) getInboundEmails(ctx context.Context, args threadArgs) string {
-	limit, ok := args.integer("limit")
-	if !ok || limit <= 0 {
-		limit = threadRunsDefault
-	}
-	if limit > threadRunsMax {
-		limit = threadRunsMax
-	}
 	var scriptID *int64
 	if id, ok := args.integer("script"); ok && id > 0 {
 		if _, err := t.s.fetchScript(ctx, t.userID, id); err != nil {
@@ -1073,7 +1098,7 @@ func (t *threadTarget) getInboundEmails(ctx context.Context, args threadArgs) st
 		}
 		scriptID = &id
 	}
-	emails, err := t.s.listInboundEmails(ctx, scriptID, int(limit))
+	emails, err := t.s.listInboundEmails(ctx, scriptID, args.limit(threadRunsMax))
 	if err != nil {
 		return "error: " + err.Error()
 	}
@@ -1120,12 +1145,8 @@ func (t *threadTarget) getScriptRun(ctx context.Context, args threadArgs) string
 	if len(run.Result) > 0 {
 		out["result"] = headString(string(run.Result), threadRunFullLogMax)
 	}
-	emails, err := t.s.inboundEmailsForRuns(ctx, []int64{run.ID})
-	if err != nil {
+	if err := t.attachReceipts(ctx, []int64{run.ID}, []map[string]any{out}); err != nil {
 		return "error: " + err.Error()
-	}
-	if email, ok := emails[run.ID]; ok {
-		out["email"] = receiptSummary(email)
 	}
 	return jsonResult(out)
 }
@@ -1166,10 +1187,11 @@ func (t *threadTarget) setScriptStorage(ctx context.Context, args threadArgs) st
 	if err := (scriptStorageProvider{s: t.s, scriptID: id}).Set(ctx, values); err != nil {
 		return "error: " + err.Error()
 	}
-	return "ok: set " + storageKeysOf(values)
+	return "ok: set " + storageKeys(values)
 }
 
-func storageKeysOf(values map[string]any) string {
+// storageKeys names the keys of a $storage write, sorted.
+func storageKeys(values map[string]any) string {
 	keys := make([]string, 0, len(values))
 	for k := range values {
 		keys = append(keys, k)
@@ -1178,7 +1200,6 @@ func storageKeysOf(values map[string]any) string {
 	return strings.Join(keys, ", ")
 }
 
-// getApiCalls reads an API's receipts.
 // requestConnection is the tool behind the chat's connect card. It writes
 // nothing: the card is the client's rendering of this very call (by title
 // and provider, against the live connections list), so all the tool has to
@@ -1194,7 +1215,7 @@ func (t *threadTarget) requestConnection(ctx context.Context, args threadArgs) s
 	if provider != "key" {
 		p := oauthProviderByID(provider)
 		if p == nil {
-			return `error: provider must be "key", "dropbox" or "google"`
+			return "error: provider must be one of " + strings.Join(connectionProviderIDs(), ", ")
 		}
 		if !p.configured() {
 			return fmt.Sprintf("error: %s is not configured on this server, so no card was shown. Tell the user it needs %s_CLIENT_ID and %s_CLIENT_SECRET set on the server.", p.Name, p.env, p.env)
@@ -1213,6 +1234,17 @@ func (t *threadTarget) requestConnection(ctx context.Context, args threadArgs) s
 	return fmt.Sprintf("A card to set up connection`%s` (%s) is now shown to the user in the chat. It is NOT connected yet and you cannot wait for it: finish your reply, saying in one line that the code will work once they use the card.", title, name)
 }
 
+// connectionProviderIDs is what request_connection's provider may be: "key",
+// or an OAuth provider's id.
+func connectionProviderIDs() []string {
+	ids := []string{"key"}
+	for _, p := range oauthProviders {
+		ids = append(ids, p.ID)
+	}
+	return ids
+}
+
+// getApiCalls reads an API's receipts.
 func (t *threadTarget) getApiCalls(ctx context.Context, args threadArgs) string {
 	id, ok := args.id()
 	if !ok {
@@ -1221,14 +1253,7 @@ func (t *threadTarget) getApiCalls(ctx context.Context, args threadArgs) string 
 	if _, err := t.s.fetchApi(ctx, t.userID, id); err != nil {
 		return notFoundOr(err, "api")
 	}
-	limit, ok := args.integer("limit")
-	if !ok || limit <= 0 {
-		limit = threadRunsDefault
-	}
-	if limit > apiCallsRetained {
-		limit = apiCallsRetained
-	}
-	calls, err := t.s.listApiCalls(ctx, id, int(limit))
+	calls, err := t.s.listApiCalls(ctx, id, args.limit(apiCallsRetained))
 	if err != nil {
 		return "error: " + err.Error()
 	}
@@ -1442,24 +1467,33 @@ func (t *threadTarget) getEmail(ctx context.Context, args threadArgs) string {
 	return jsonResult(out)
 }
 
+// apiForAgent is an API as the model reads it. The key is left out.
+func (t *threadTarget) apiForAgent(ctx context.Context, id int64) (map[string]any, error) {
+	a, err := t.s.fetchApi(ctx, t.userID, id)
+	if err != nil {
+		return nil, err
+	}
+	db, err := t.s.fetchDatabase(ctx, t.userID, a.DatabaseID)
+	if err != nil {
+		return nil, fmt.Errorf("the API's database: %w", err)
+	}
+	return map[string]any{
+		"id": a.ID, "name": a.Name, "endpoint": "POST /api/q/" + a.Name,
+		"title": a.Title, "description": a.Description, "kind": a.Kind, "sql": a.SQL, "params": a.Params,
+		"database": db.Title, "path": fmt.Sprintf("/apis/%d", a.ID),
+	}, nil
+}
+
 func (t *threadTarget) getApi(ctx context.Context, args threadArgs) string {
 	id, ok := args.id()
 	if !ok {
 		return "error: missing id"
 	}
-	a, err := t.s.fetchApi(ctx, t.userID, id)
+	out, err := jsonOf(t.apiForAgent(ctx, id))
 	if err != nil {
 		return notFoundOr(err, "api")
 	}
-	out := map[string]any{
-		"id": a.ID, "name": a.Name, "endpoint": "POST /api/q/" + a.Name,
-		"title": a.Title, "description": a.Description, "kind": a.Kind, "sql": a.SQL, "params": a.Params,
-		"path": fmt.Sprintf("/apis/%d", a.ID),
-	}
-	if row, err := t.s.fetchDatabase(ctx, t.userID, a.DatabaseID); err == nil {
-		out["database"] = row.Title
-	}
-	return jsonResult(out)
+	return out
 }
 
 // --- dashboards --
@@ -1879,10 +1913,8 @@ func (t *threadTarget) runApproved(ctx context.Context, call ChatToolCall) strin
 	case "delete_api":
 		return t.deleteRow(ctx, args, "api", "apis")
 	case "delete_database":
-		id, ok := args.id()
-		if !ok {
-			return "error: missing id"
-		}
+		// A missing id falls through to deleteRow, which reports it.
+		id, _ := args.id()
 		n, err := t.s.databaseInUse(ctx, t.userID, id)
 		if err != nil {
 			return "error: " + err.Error()
@@ -1920,7 +1952,8 @@ func (t *threadTarget) describePending(call ChatToolCall) agentPendingQuery {
 	case toolExecuteSQL:
 		return agentPendingQuery{ToolCallID: call.ID, SQL: args.text("sql"), Database: args.text("database")}
 	case toolRunScript:
-		label := "Run " + t.entityLabel("script", args.entityID())
+		id, _ := args.id()
+		label := "Run " + t.entityLabel("script", id)
 		if ev, err := args.event(); err == nil && ev.Type == "email" {
 			label += " with an email event"
 			if ev.EmailSubject != "" {
@@ -1933,27 +1966,12 @@ func (t *threadTarget) describePending(call ChatToolCall) agentPendingQuery {
 	}
 }
 
-// storageKeys names the keys a set_script_storage call writes, for its label.
-func storageKeys(call ChatToolCall) string {
-	args, ok := parseThreadArgs(call)
-	if !ok {
-		return ""
-	}
-	values, _ := args["values"].(map[string]any)
-	keys := make([]string, 0, len(values))
-	for k := range values {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return strings.Join(keys, ", ")
-}
-
 // describeCall labels a tool call for the progress stream and the rendered
 // transcript, naming the entity when the title is known.
 func (t *threadTarget) describeCall(call ChatToolCall) string {
 	name := call.Function.Name
 	args, _ := parseThreadArgs(call)
-	id := args.entityID()
+	id, _ := args.id()
 	switch name {
 	case "get_dashboard":
 		return "Reading " + t.entityLabel("dashboard", id)
@@ -1969,13 +1987,15 @@ func (t *threadTarget) describeCall(call ChatToolCall) string {
 	case "get_email":
 		return "Reading inbound email " + args.text("id")
 	case "get_script_run":
-		return "Reading run #" + strconv.FormatInt(args.number("run"), 10)
+		run, _ := args.integer("run")
+		return "Reading run #" + strconv.FormatInt(run, 10)
 	case "get_script_storage":
 		return "Reading storage of " + t.entityLabel("script", id)
 	case "request_connection":
 		return "Asking you to set up the connection “" + args.text("title") + "”"
 	case toolSetScriptStorage:
-		return "Setting storage keys " + storageKeys(call) + " on " + t.entityLabel("script", id)
+		values, _ := args["values"].(map[string]any)
+		return "Setting storage keys " + storageKeys(values) + " on " + t.entityLabel("script", id)
 	case "get_api_calls":
 		return "Reading calls of " + t.entityLabel("api", id)
 	case "run_dashboard":
@@ -2029,8 +2049,7 @@ func (t *threadTarget) callLabel(call ChatToolCall) string {
 }
 
 // callLabels labels every tool call in a transcript (see describeCall), for
-// the client to show against the assistant's messages. The title cache is
-// filled from the catalog first so labels can name entities.
+// the client to show against the assistant's messages.
 func (t *threadTarget) callLabels(ctx context.Context, transcript []ChatMessage) map[string]string {
 	t.loadTitles(ctx)
 	labels := map[string]string{}
@@ -2047,17 +2066,32 @@ func (t *threadTarget) callLabels(ctx context.Context, transcript []ChatMessage)
 	return labels
 }
 
-// loadTitles fills the title cache from the catalog (what ephemeral does as
-// a side effect), for labelling outside a turn.
+// loadTitles fills the title cache with every entity's title, in one query.
+// Labels are best effort — a title that can't be read falls back to the id —
+// so a failure is logged, not returned.
 func (t *threadTarget) loadTitles(ctx context.Context) {
-	if dbs, err := t.s.databaseTitles(ctx, t.userID); err == nil {
-		for _, db := range dbs {
-			t.remember("database", db.ID, db.Title)
-		}
+	rows, err := t.s.db.Query(ctx, `
+		SELECT 'database', id, title FROM databases WHERE user_id = $1
+		UNION ALL SELECT 'dashboard', id, title FROM dashboards WHERE user_id = $1
+		UNION ALL SELECT 'script', id, title FROM scripts WHERE user_id = $1
+		UNION ALL SELECT 'api', id, title FROM apis WHERE user_id = $1`, t.userID)
+	if err != nil {
+		log.Printf("agent: reading titles for labels: %v", err)
+		return
 	}
-	t.catalogDashboards(ctx)
-	t.catalogScripts(ctx)
-	t.catalogApis(ctx)
+	defer rows.Close()
+	for rows.Next() {
+		var kind, title string
+		var id int64
+		if err := rows.Scan(&kind, &id, &title); err != nil {
+			log.Printf("agent: reading titles for labels: %v", err)
+			return
+		}
+		t.remember(kind, id, title)
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("agent: reading titles for labels: %v", err)
+	}
 }
 
 // --- script runs --------------------------------------------------------------

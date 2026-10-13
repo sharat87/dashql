@@ -600,7 +600,8 @@ work.
   — never its secret — so listing questions need no tool. A thread's *focus* (`focus_kind`,
   `focus_id`, set when opened from an entity's page) adds `# FOCUS` with
   that entity's full contents, so "this dashboard" means the one on
-  screen. A create page opens a thread with focus id 0; the first entity
+  screen. A create page (a dashboard's, script's or API's — a database
+  focus with id 0 is a `400`) opens a thread with focus id 0; the first entity
   the agent creates of that kind becomes the focus and the page moves to
   it. Every turn's end raises `dashql:changed`, and the pages refetch.
 - Dashboards, scripts and APIs have no separate edit page. `/{entity}/{id}/edit`

@@ -421,6 +421,8 @@ func TestThreadHandlers(t *testing.T) {
 		{`{"threadId":` + jsonNumber(id) + `,"message":"x","approvals":[{"toolCallId":"c1","approved":true}]}`, 400},
 		{`{"threadId":999999999,"message":"x"}`, 404},
 		{`{"approvals":[{"toolCallId":"c1","approved":true}]}`, 400},
+		// The agent creates no database, so a database has no create-page focus.
+		{`{"message":"x","focus":{"kind":"database","id":0}}`, 400},
 	} {
 		t.Setenv("DEEPINFRA_API_KEY", "test")
 		rec = do(http.MethodPost, "/api/agent/threads/chat", tc.body)
@@ -557,6 +559,14 @@ func TestThreadFocus(t *testing.T) {
 	}
 	if snap := (&threadTarget{s: s, userID: uid}).ephemeral(ctx); strings.Contains(snap, "# FOCUS") {
 		t.Fatal("no focus, no section")
+	}
+	// Labels name an entity by its title outside a turn too, with nothing
+	// rendered first.
+	labels := (&threadTarget{s: s, userID: uid}).callLabels(ctx, []ChatMessage{{
+		Role: "assistant", ToolCalls: []ChatToolCall{threadCall("c1", "get_dashboard", map[string]any{"id": dashID})},
+	}})
+	if labels["c1"] != "Reading dashboard “Agent test”" {
+		t.Fatalf("label: %q", labels["c1"])
 	}
 
 	do := func(method, path, body string) *httptest.ResponseRecorder {

@@ -401,7 +401,9 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 		var kind *string
 		var focusID *int64
 		if req.Focus != nil {
-			if !validFocusKind(req.Focus.Kind) || req.Focus.ID < 0 {
+			// A database has no create page with an agent: the agent never
+			// creates one, so there is nothing for focus id 0 to become.
+			if !validFocusKind(req.Focus.Kind) || req.Focus.ID < 0 || (req.Focus.Kind == "database" && req.Focus.ID == 0) {
 				writeJSONError(w, http.StatusBadRequest, "invalid focus")
 				return
 			}
