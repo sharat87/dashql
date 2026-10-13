@@ -82,7 +82,7 @@ func TestSessionTokenStoredHashed(t *testing.T) {
 		t.Error("the plaintext cookie value must never be stored")
 	}
 	if err := pool.QueryRow(context.Background(),
-		`SELECT count(*) FROM sessions WHERE user_id = $1 AND token_hash = $2`, userID, sessionTokenHash(cookie.Value),
+		`SELECT count(*) FROM sessions WHERE user_id = $1 AND token_hash = $2`, userID, tokenHash(cookie.Value),
 	).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}

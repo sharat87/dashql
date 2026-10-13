@@ -95,13 +95,13 @@ func TestBindParamsOmitsMissing(t *testing.T) {
 }
 
 // Keys are stored as issued, so the only property left to hold is that
-// newApiKey never repeats itself.
+// newSecretToken (which mints them) never repeats itself.
 func TestNewApiKeyIsUnique(t *testing.T) {
 	seen := map[string]bool{}
 	for range 100 {
-		k, err := newApiKey()
+		k, err := newSecretToken()
 		if err != nil {
-			t.Fatalf("newApiKey: %v", err)
+			t.Fatalf("newSecretToken: %v", err)
 		}
 		if k == "" || seen[k] {
 			t.Fatalf("key %q repeated or empty", k)

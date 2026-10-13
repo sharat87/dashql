@@ -70,17 +70,10 @@ type receivedEmail struct {
 }
 
 type receivedEmailData struct {
-	EmailID     string               `json:"email_id"`
-	From        string               `json:"from"`
-	To          []string             `json:"to"`
-	Subject     string               `json:"subject"`
-	Attachments []receivedAttachment `json:"attachments"`
-}
-
-type receivedAttachment struct {
-	ID          string `json:"id"`
-	Filename    string `json:"filename"`
-	ContentType string `json:"content_type"`
+	EmailID string   `json:"email_id"`
+	From    string   `json:"from"`
+	To      []string `json:"to"`
+	Subject string   `json:"subject"`
 }
 
 // inboundEmailHandler handles POST /api/inbound/email. Order matters and is
@@ -435,11 +428,9 @@ var resendReceivingURL = "https://api.resend.com/emails/receiving/"
 // stored message. Only the fields the run and the agent use are decoded;
 // Resend also returns cc/bcc/reply_to, headers and a raw download link.
 type receivedEmailMessage struct {
-	ID          string                      `json:"id"`
 	From        string                      `json:"from"`
 	To          []string                    `json:"to"`
 	Subject     string                      `json:"subject"`
-	CreatedAt   string                      `json:"created_at"`
 	Text        string                      `json:"text"` // null in the API when the message has no plain-text part
 	HTML        string                      `json:"html"`
 	Attachments []receivedMessageAttachment `json:"attachments"`

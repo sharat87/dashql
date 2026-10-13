@@ -54,14 +54,10 @@ func (d *databaseSpec) dsn() string {
 	if host == "" {
 		host = "localhost"
 	}
-	port := d.Port
-	if port == 0 {
-		port = 5432
-	}
 	u := &url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword(d.User, d.Password),
-		Host:   net.JoinHostPort(host, strconv.Itoa(port)),
+		Host:   net.JoinHostPort(host, strconv.Itoa(d.Port)),
 		Path:   "/" + d.Database,
 	}
 	return u.String()
@@ -89,25 +85,48 @@ func validateDatabaseSpec(d *databaseSpec) error {
 	return nil
 }
 
-// ping attempts a live connection to verify credentials fail loudly at config
-// time rather than on first query. It returns the DSN on success.
-func (s *Server) pingDatabase(ctx context.Context, d *databaseSpec) (string, error) {
-	dsn := d.dsn()
-	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		return "", fmt.Errorf("invalid connection string: %w", err)
+// connect opens a connection to this database — the one place a target
+// database is dialled. title names it in the error ("" while it is still
+// being configured). A short connect timeout makes a bad host fail fast
+// instead of hanging. The caller closes the connection.
+func (d *databaseSpec) connect(ctx context.Context, title string) (*pgx.Conn, error) {
+	var forDB, toDB string
+	if title != "" {
+		forDB, toDB = fmt.Sprintf(" for %q", title), fmt.Sprintf(" to %q", title)
 	}
-	// A short connect timeout so a bad host fails fast instead of hanging.
+	cfg, err := pgx.ParseConfig(d.dsn())
+	if err != nil {
+		return nil, fmt.Errorf("invalid connection string%s: %w", forDB, err)
+	}
 	cfg.ConnectTimeout = 5 * time.Second
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
-		return "", fmt.Errorf("could not connect: %w", err)
+		return nil, fmt.Errorf("could not connect%s: %w", toDB, err)
+	}
+	return conn, nil
+}
+
+// pingDatabase attempts a live connection so credentials fail loudly at
+// config time rather than on first query.
+func pingDatabase(ctx context.Context, d *databaseSpec) error {
+	conn, err := d.connect(ctx, "")
+	if err != nil {
+		return err
 	}
 	defer conn.Close(ctx)
 	if err := conn.Ping(ctx); err != nil {
-		return "", fmt.Errorf("could not ping: %w", err)
+		return fmt.Errorf("could not ping: %w", err)
 	}
-	return dsn, nil
+	return nil
+}
+
+// saved is the response for a create or update: the spec as stored, under
+// its id. The password is never part of it.
+func (d *databaseSpec) saved(id int64) Database {
+	return Database{
+		ID: id, Title: d.Title, Host: normHost(d.Host), Port: d.Port,
+		Database: d.Database, User: d.User,
+	}
 }
 
 // --- persistence -----------------------------------------------------------
@@ -183,7 +202,7 @@ func (s *Server) routeDatabaseDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	uid := currentUser(r).ID
 	rows, err := s.db.Query(r.Context(), `
-		SELECT d.id, d.title, d.host, d.port, d.database, d."user", d.password,
+		SELECT d.id, d.title, d.host, d.port, d.database, d."user",
 		       (SELECT count(*) FROM dashboard_databases dd WHERE dd.database_id = d.id)::int AS dashboard_count,
 		       count(DISTINCT api.id)::int AS api_count,
 		       (SELECT count(*) FROM script_databases sd WHERE sd.database_id = d.id)::int AS script_count
@@ -201,20 +220,15 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 
 	list := []Database{}
 	for rows.Next() {
-		var r databaseRow
-		var dashboardCount, apiCount, scriptCount int
+		var d Database
 		if err := rows.Scan(
-			&r.ID, &r.Title, &r.Host, &r.Port, &r.Database.Database,
-			&r.User, &r.Password,
-			&dashboardCount, &apiCount, &scriptCount,
+			&d.ID, &d.Title, &d.Host, &d.Port, &d.Database, &d.User,
+			&d.DashboardCount, &d.ApiCount, &d.ScriptCount,
 		); err != nil {
 			writeErr(w, err)
 			return
 		}
-		r.DashboardCount = dashboardCount
-		r.ApiCount = apiCount
-		r.ScriptCount = scriptCount
-		list = append(list, r.Database)
+		list = append(list, d)
 	}
 	if err := rows.Err(); err != nil {
 		writeErr(w, err)
@@ -235,20 +249,20 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := s.pingDatabase(r.Context(), &spec); err != nil {
+	if err := pingDatabase(r.Context(), &spec); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	uid := currentUser(r).ID
-	var d Database
+	var id int64
 	err := s.db.QueryRow(r.Context(), `
 		INSERT INTO databases (title, host, port, database, "user", password, user_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING id
-	`, spec.Title, normHost(spec.Host), normPort(spec.Port),
+	`, spec.Title, normHost(spec.Host), spec.Port,
 		spec.Database, spec.User, spec.Password, uid,
-	).Scan(&d.ID)
+	).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			writeJSONError(w, http.StatusConflict, "a database with this title already exists")
@@ -257,10 +271,7 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	d.Title = spec.Title
-	d.Host, d.Port = normHost(spec.Host), normPort(spec.Port)
-	d.Database, d.User = spec.Database, spec.User
-	writeJSON(w, http.StatusOK, map[string]any{"database": d})
+	writeJSON(w, http.StatusOK, map[string]any{"database": spec.saved(id)})
 }
 
 // getDatabase handles GET /api/databases/{id}.
@@ -310,7 +321,7 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 	if spec.Password == "" {
 		spec.Password = existing.Password
 	}
-	if _, err := s.pingDatabase(r.Context(), &spec); err != nil {
+	if err := pingDatabase(r.Context(), &spec); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -322,15 +333,14 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 
-	var d Database
 	err = tx.QueryRow(r.Context(), `
 		UPDATE databases
 		SET title = $1, host = $2, port = $3, database = $4, "user" = $5, password = $6
 		WHERE id = $7 AND user_id = $8
 		RETURNING id
-	`, spec.Title, normHost(spec.Host), normPort(spec.Port), spec.Database,
+	`, spec.Title, normHost(spec.Host), spec.Port, spec.Database,
 		spec.User, spec.Password, id, uid,
-	).Scan(&d.ID)
+	).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			writeJSONError(w, http.StatusConflict, "a database with this title already exists")
@@ -349,10 +359,7 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	d.Title = spec.Title
-	d.Host, d.Port = normHost(spec.Host), normPort(spec.Port)
-	d.Database, d.User = spec.Database, spec.User
-	writeJSON(w, http.StatusOK, map[string]any{"database": d})
+	writeJSON(w, http.StatusOK, map[string]any{"database": spec.saved(id)})
 }
 
 // deleteDatabase handles DELETE /api/databases/{id}. Deleting a database that
@@ -407,12 +414,6 @@ func normHost(h string) string {
 	}
 	return h
 }
-func normPort(p int) int {
-	if p == 0 {
-		return 5432
-	}
-	return p
-}
 
 // databaseTitle is one of a user's databases by id and title, for listings
 // that name databases the way code does.
@@ -453,15 +454,5 @@ func (s *Server) connectDatabase(ctx context.Context, userID, id int64) (*pgx.Co
 		Host: row.Host, Port: row.Port, Database: row.Database.Database,
 		User: row.User, Password: row.Password,
 	}
-	dsn := spec.dsn()
-	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		return nil, fmt.Errorf("invalid connection string for %q: %w", row.Title, err)
-	}
-	cfg.ConnectTimeout = 5 * time.Second
-	conn, err := pgx.ConnectConfig(ctx, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("could not connect to %q: %w", row.Title, err)
-	}
-	return conn, nil
+	return spec.connect(ctx, row.Title)
 }

@@ -404,8 +404,8 @@ work.
 - Only the last 20 runs per script are kept.
 - A failed run nobody watched mails the owner
   (`internal/server/script_failure_email.go`, called from `recordScriptRun`,
-  which every trigger finishes through). The rule, in `shouldEmailFailure`:
-  status `error`, trigger `schedule` or `email` (never `manual` — whoever ran
+  which every trigger finishes through, for a run whose status is `error`).
+  The rule, in `shouldEmailFailure`: trigger `schedule` or `email` (never `manual` — whoever ran
   it is looking), and only the first failure of a streak — the script's
   previous finished non-manual run was `ok`, or there is none. A schedule
   failing every minute mails once; the next failure after a success mails

@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -40,17 +38,7 @@ const queryNamePattern = `^[a-z0-9][a-z0-9-]*$`
 
 var apiNameRe = regexp.MustCompile(queryNamePattern)
 
-var apiKeyHeader = "Authorization"
-
 // --- helpers ---------------------------------------------------------------
-
-func newApiKey() (string, error) {
-	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b[:]), nil
-}
 
 func bearerKey(authHeader string) string {
 	const prefix = "Bearer "
@@ -69,8 +57,14 @@ func validateApiSpec(a *Api) error {
 	if !apiNameRe.MatchString(a.Name) {
 		return fmt.Errorf("name must match %s (lowercase, hyphens, no underscores)", queryNamePattern)
 	}
-	if err := validateBoundSQL(a.Title, a.SQL, a.DatabaseID); err != nil {
-		return err
+	if strings.TrimSpace(a.Title) == "" {
+		return fmt.Errorf("title is required")
+	}
+	if strings.TrimSpace(a.SQL) == "" {
+		return fmt.Errorf("sql is required")
+	}
+	if a.DatabaseID <= 0 {
+		return fmt.Errorf("a database is required")
 	}
 	if apiSQLKind(a.SQL) == "" {
 		return fmt.Errorf("%s", apiSQLKindError)
@@ -93,32 +87,22 @@ func validateDashboardSpec(d *Dashboard) error {
 	return nil
 }
 
-// validateBoundSQL validates the parts dashboards and APIs share: a non-empty
-// title, a non-empty SQL body, and a required database. It deliberately does
-// NOT validate a bind-param spec: params are a pure function of the SQL's
-// $placeholders (see parseParamNames), so there is no client-authored list to
-// check. Inferred names are valid identifiers by construction, so no
-// param-level validation is needed here.
-func validateBoundSQL(title, sql string, databaseID *int64) error {
-	title = strings.TrimSpace(title)
-	if title == "" {
-		return fmt.Errorf("title is required")
+// firstKeyword returns the SQL's first word, upper-cased: the run of letters
+// after any leading whitespace ("" when it starts with anything else). It is
+// the one first-keyword classifier, behind isWriteStatement and apiSQLKind —
+// a guardrail, not a security boundary: params are always bound via pgx args.
+func firstKeyword(sql string) string {
+	s := strings.TrimLeft(sql, " \t\r\n")
+	end := 0
+	for end < len(s) && ((s[end] >= 'a' && s[end] <= 'z') || (s[end] >= 'A' && s[end] <= 'Z')) {
+		end++
 	}
-	if strings.TrimSpace(sql) == "" {
-		return fmt.Errorf("sql is required")
-	}
-	if databaseID == nil || *databaseID <= 0 {
-		return fmt.Errorf("a database is required")
-	}
-	return nil
+	return strings.ToUpper(s[:end])
 }
 
-// isWriteStatement does a very light, first-keyword check. It is a
-// guardrail, not a security boundary — params are always bound via pgx args.
+// isWriteStatement reports whether sql starts with INSERT, UPDATE or DELETE.
 func isWriteStatement(sql string) bool {
-	s := strings.ToUpper(strings.TrimSpace(sql))
-	first := strings.Fields(s)[0]
-	switch first {
+	switch firstKeyword(sql) {
 	case "INSERT", "UPDATE", "DELETE":
 		return true
 	}

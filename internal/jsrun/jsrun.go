@@ -147,7 +147,7 @@ type Options struct {
 // the growable JSON format a script's main(event) receives: key "type" plus
 // the per-type keys (EmailFrom, EmailTo, …). The pointer form keeps Options
 // zero-valued for plain Run calls; Event carries the fields, and the wire
-// object each concrete event becomes is assembled in Event.ToValue.
+// object each concrete event becomes is assembled in Event.toValue.
 type Event struct {
 	Type string
 
@@ -170,12 +170,12 @@ type EmailAttachment struct {
 	Content     func(ctx context.Context) ([]byte, error)
 }
 
-// ToValue flattens the event into the object handed to main(event). The
+// toValue flattens the event into the object handed to main(event). The
 // contract — a strict, discriminated union on "type" — is a floor, not a
 // wall: this is a growable JSON format, and existing scripts keep working as
 // new events (or new keys on existing events) are added. goja marshals maps
 // through encoding/json, so a map[string]any nests cleanly as JSON.
-func (e *Event) ToValue() map[string]any {
+func (e *Event) toValue() map[string]any {
 	if e == nil {
 		return nil
 	}
@@ -232,10 +232,7 @@ func Run(ctx context.Context, code string, opts Options) Result {
 	dbs := &dbSession{provider: opts.DB}
 	defer dbs.closeAll()
 	secrets := &runSecrets{}
-	installGlobals(ctx, vm, logBuf, client, lim, dbs, opts.Storage, opts.Event)
-	vm.Set("connection", func(call goja.FunctionCall) goja.Value {
-		return connectionObject(ctx, vm, opts.Connections, secrets, call)
-	})
+	installGlobals(ctx, vm, logBuf, client, lim, dbs, opts, secrets)
 
 	// Interrupt the VM when the deadline passes. stop() makes the watcher
 	// goroutine exit as soon as the run is over.
@@ -290,23 +287,28 @@ func RunScript(ctx context.Context, code string, opts Options) Result {
 // applies before accepting an edit. Same wrapper as Run, so what passes here
 // runs.
 func Check(code string) error {
-	_, err := goja.Compile("script.js", "(async () => {"+code+"\n})()", false)
+	_, err := compile(code)
+	return err
+}
+
+// compile wraps code as Run does and compiles it. The wrapper is on the
+// script's first line so its own line numbers are preserved in error stacks;
+// the trailing newline guards against a final `//` comment swallowing the
+// closing brace.
+func compile(code string) (*goja.Program, error) {
+	prog, err := goja.Compile("script.js", "(async () => {"+code+"\n})()", false)
 	if err != nil {
-		return fmt.Errorf("syntax error: %s", cleanCompileError(err))
+		return nil, fmt.Errorf("syntax error: %s", cleanCompileError(err))
 	}
-	return nil
+	return prog, nil
 }
 
 // run compiles and executes the wrapped script, returning the JS error (if
 // any) as a Go error with the goja stack included.
 func run(vm *goja.Runtime, code string) (any, error) {
-	// Same-line wrapper so the script's own line numbers are preserved in
-	// error stacks; the trailing newline guards against a final `//` comment
-	// swallowing the closing brace.
-	src := "(async () => {" + code + "\n})()"
-	prog, err := goja.Compile("script.js", src, false)
+	prog, err := compile(code)
 	if err != nil {
-		return nil, fmt.Errorf("syntax error: %s", cleanCompileError(err))
+		return nil, err
 	}
 	v, err := vm.RunProgram(prog)
 	if err != nil {
@@ -320,7 +322,7 @@ func run(vm *goja.Runtime, code string) (any, error) {
 	case goja.PromiseStateFulfilled:
 		return p.Result().Export(), nil
 	case goja.PromiseStateRejected:
-		return nil, errors.New(formatThrown(vm, p.Result()))
+		return nil, errors.New(formatThrown(p.Result()))
 	default:
 		// Only possible if a promise was left dangling — none of the host
 		// functions can do that, but a user can construct one by hand.
@@ -342,7 +344,7 @@ func jsError(err error) error {
 
 // formatThrown renders a rejected value the way a console would: Error
 // objects show their stack, anything else its string form.
-func formatThrown(vm *goja.Runtime, v goja.Value) string {
+func formatThrown(v goja.Value) string {
 	if obj, ok := v.(*goja.Object); ok {
 		if stack := obj.Get("stack"); stack != nil && !goja.IsUndefined(stack) {
 			return stack.String()
@@ -362,7 +364,11 @@ func cleanCompileError(err error) string {
 
 // --- host globals ------------------------------------------------------------
 
-func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, client *http.Client, lim Limits, dbs *dbSession, storage StorageProvider, event *Event) {
+func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, client *http.Client, lim Limits, dbs *dbSession, opts Options, secrets *runSecrets) {
+	storage, event := opts.Storage, opts.Event
+	vm.Set("connection", func(call goja.FunctionCall) goja.Value {
+		return connectionObject(ctx, vm, opts.Connections, secrets, call)
+	})
 	console := vm.NewObject()
 	for _, level := range []string{"log", "info", "debug", "warn", "error"} {
 		level := level
@@ -426,12 +432,12 @@ func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, cl
 	})
 }
 
-// eventObject is the event as main(event) sees it: ToValue's plain data,
+// eventObject is the event as main(event) sees it: toValue's plain data,
 // plus `text()`, `base64()` and `bytes()` on every email attachment, each a
 // promise of the content fetched through EmailAttachment.Content (once, then
 // cached).
 func eventObject(ctx context.Context, vm *goja.Runtime, event *Event) goja.Value {
-	obj := vm.ToValue(event.ToValue()).(*goja.Object)
+	obj := vm.ToValue(event.toValue()).(*goja.Object)
 	if event.Type != "email" {
 		return obj
 	}
@@ -714,17 +720,17 @@ func (s *dbSession) closeAll() {
 	s.handles = nil
 }
 
-// DBTagUsage is the error a wrong call shape gets. The literal-title rule is
+// dbTagUsage is the error a wrong call shape gets. The literal-title rule is
 // not stylistic: the server scans script and dashboard source for db`Title` to record which
 // databases a script uses, and an interpolated title would be invisible to it.
-const DBTagUsage = "db must be used as db`Title` with a literal title (no ${} interpolation), " +
+const dbTagUsage = "db must be used as db`Title` with a literal title (no ${} interpolation), " +
 	"so the code that uses a database can be found"
 
-// DBTagTitle enforces the tag shape: exactly one string piece, no
+// tagTitle enforces the tag shape: exactly one string piece, no
 // interpolations. A template tag is called with (stringsArray, ...values),
 // where the array carries a `raw` property — that is what distinguishes
 // db`Local` from db("Local").
-func DBTagTitle(call goja.FunctionCall) (string, bool) {
+func tagTitle(call goja.FunctionCall) (string, bool) {
 	if len(call.Arguments) != 1 {
 		return "", false
 	}
@@ -758,9 +764,9 @@ func dbHandleObject(ctx context.Context, vm *goja.Runtime, dbs *dbSession, call 
 	if dbs.provider == nil {
 		panic(newError(vm, "database access is not available here"))
 	}
-	title, ok := DBTagTitle(call)
+	title, ok := tagTitle(call)
 	if !ok {
-		panic(newError(vm, DBTagUsage))
+		panic(newError(vm, dbTagUsage))
 	}
 	obj := vm.NewObject()
 	obj.Set("title", title)
@@ -803,8 +809,8 @@ func dbHandleObject(ctx context.Context, vm *goja.Runtime, dbs *dbSession, call 
 
 // --- connections -------------------------------------------------------------
 
-// ConnectionTagUsage is the error for any call that is not the tag form.
-const ConnectionTagUsage = "connection must be used as connection`Title` with a literal title (no ${} interpolation), " +
+// connectionTagUsage is the error for any call that is not the tag form.
+const connectionTagUsage = "connection must be used as connection`Title` with a literal title (no ${} interpolation), " +
 	"so the code that uses a connection can be found"
 
 // connectionObject implements the connection tag: {title, token()}. Nothing
@@ -814,9 +820,9 @@ func connectionObject(ctx context.Context, vm *goja.Runtime, p ConnectionProvide
 	if p == nil {
 		panic(newError(vm, "connections are not available here"))
 	}
-	title, ok := DBTagTitle(call)
+	title, ok := tagTitle(call)
 	if !ok {
-		panic(newError(vm, ConnectionTagUsage))
+		panic(newError(vm, connectionTagUsage))
 	}
 	obj := vm.NewObject()
 	obj.Set("title", title)
@@ -948,7 +954,7 @@ func storageObject(ctx context.Context, vm *goja.Runtime, p StorageProvider) goj
 			if p == nil {
 				return nil, errors.New("storage is not available here")
 			}
-			values, err := storageSetArgs(vm, call)
+			values, err := storageSetArgs(call)
 			if err != nil {
 				return nil, err
 			}
@@ -981,7 +987,7 @@ func storageObject(ctx context.Context, vm *goja.Runtime, p StorageProvider) goj
 // Exactly one argument, which must be a plain object; an array/function/
 // string is rejected. null/undefined values become Go nil (→ JSON null, the
 // "cleared" state); every other value is exported through goja.
-func storageSetArgs(vm *goja.Runtime, call goja.FunctionCall) (map[string]any, error) {
+func storageSetArgs(call goja.FunctionCall) (map[string]any, error) {
 	if len(call.Arguments) != 1 {
 		return nil, errors.New("$storage.set({key: value, …}): pass one object of {key: value}")
 	}

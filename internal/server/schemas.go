@@ -3,11 +3,9 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -16,22 +14,6 @@ import (
 // database whose stored connection (password included) is dumped.
 type schemaRequest struct {
 	DatabaseID int64 `json:"databaseId"`
-}
-
-// resolveSchemaSpec resolves the stored connection for a schema request,
-// scoped to the owning user.
-func (s *Server) resolveSchemaSpec(ctx context.Context, userID int64, req *schemaRequest) (*databaseSpec, error) {
-	row, err := s.fetchDatabase(ctx, userID, req.DatabaseID)
-	if err != nil {
-		return nil, err
-	}
-	return &databaseSpec{
-		Host:     row.Host,
-		Port:     row.Port,
-		Database: row.Database.Database,
-		User:     row.User,
-		Password: row.Password,
-	}, nil
 }
 
 // schemaTable is one entry of the schema dump: a table's reconstructed DDL
@@ -342,26 +324,9 @@ func (s *Server) handleSchema(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	spec, err := s.resolveSchemaSpec(r.Context(), currentUser(r).ID, &req)
+	conn, err := s.connectDatabase(r.Context(), currentUser(r).ID, req.DatabaseID)
 	if err != nil {
-		if err == errNotFound {
-			writeJSONError(w, http.StatusNotFound, "not found")
-			return
-		}
-		writeErr(w, err)
-		return
-	}
-
-	dsn := spec.dsn()
-	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, fmt.Errorf("invalid connection string").Error())
-		return
-	}
-	cfg.ConnectTimeout = 5 * time.Second
-	conn, err := pgx.ConnectConfig(r.Context(), cfg)
-	if err != nil {
-		writeRunErr(w, fmt.Errorf("could not connect: %w", err))
+		writeInferErr(w, err)
 		return
 	}
 	defer conn.Close(r.Context())

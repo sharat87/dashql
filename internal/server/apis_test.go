@@ -11,7 +11,7 @@ func TestValidateApiSpecName(t *testing.T) {
 	base := func(name string) *Api {
 		return &Api{
 			Name: name, Title: "T", SQL: "INSERT INTO t (x) VALUES (1)",
-			DatabaseID: &dbID,
+			DatabaseID: dbID,
 		}
 	}
 	if err := validateApiSpec(base("users-api")); err != nil {
@@ -55,13 +55,13 @@ func TestValidateApiSpecSQLKind(t *testing.T) {
 		"VALUES (1), (2)",
 	}
 	for _, sql := range valid {
-		a := &Api{Name: "u", Title: "T", SQL: sql, DatabaseID: &dbID}
+		a := &Api{Name: "u", Title: "T", SQL: sql, DatabaseID: dbID}
 		if err := validateApiSpec(a); err != nil {
 			t.Errorf("sql %q rejected: %v", sql, err)
 		}
 	}
 	for _, sql := range []string{"CREATE TABLE t (id int)", "DROP TABLE t", "TRUNCATE t", "selectx"} {
-		a := &Api{Name: "u", Title: "T", SQL: sql, DatabaseID: &dbID}
+		a := &Api{Name: "u", Title: "T", SQL: sql, DatabaseID: dbID}
 		if err := validateApiSpec(a); err == nil {
 			t.Errorf("sql %q should be rejected for an api", sql)
 		}
@@ -95,7 +95,7 @@ func TestApiSQLKind(t *testing.T) {
 // TestValidateApiSpecMissingName ensures an API requires a name.
 func TestValidateApiSpecMissingName(t *testing.T) {
 	dbID := int64(1)
-	a := &Api{Title: "T", SQL: "INSERT INTO t (x) VALUES (1)", DatabaseID: &dbID}
+	a := &Api{Title: "T", SQL: "INSERT INTO t (x) VALUES (1)", DatabaseID: dbID}
 	if err := validateApiSpec(a); err == nil || !strings.Contains(err.Error(), "name") {
 		t.Errorf("expected a name error, got %v", err)
 	}
@@ -118,6 +118,10 @@ func TestOnlyIsWrite(t *testing.T) {
 		"SELECT * FROM t",
 		"WITH x AS (SELECT 1) SELECT * FROM x",
 		"CREATE TABLE t (id int)",
+		// Nothing to classify: these used to index an empty slice and panic.
+		"",
+		"   ",
+		"\n\t",
 	}
 	for _, sql := range nonWrite {
 		if isWriteStatement(sql) {

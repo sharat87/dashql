@@ -1465,10 +1465,8 @@ func (t *threadTarget) getApi(ctx context.Context, args threadArgs) string {
 		"title": a.Title, "description": a.Description, "kind": a.Kind, "sql": a.SQL, "params": a.Params,
 		"path": fmt.Sprintf("/apis/%d", a.ID),
 	}
-	if a.DatabaseID != nil {
-		if row, err := t.s.fetchDatabase(ctx, t.userID, *a.DatabaseID); err == nil {
-			out["database"] = row.Title
-		}
+	if row, err := t.s.fetchDatabase(ctx, t.userID, a.DatabaseID); err == nil {
+		out["database"] = row.Title
 	}
 	return jsonResult(out)
 }
@@ -1678,7 +1676,7 @@ func (t *threadTarget) createApi(ctx context.Context, args threadArgs) string {
 	if msg != "" {
 		return "error: verification failed: " + msg
 	}
-	a := &Api{Name: name, Title: strings.TrimSpace(title), Description: strings.TrimSpace(desc), SQL: sql, Params: params, DatabaseID: &dbID}
+	a := &Api{Name: name, Title: strings.TrimSpace(title), Description: strings.TrimSpace(desc), SQL: sql, Params: params, DatabaseID: dbID}
 	if err := t.s.insertApiRow(ctx, t.userID, a); err != nil {
 		if isUniqueViolation(err) {
 			return "error: an api with this name already exists"
@@ -1724,7 +1722,7 @@ func (t *threadTarget) updateApi(ctx context.Context, args threadArgs) string {
 		if err != nil {
 			return "error: " + err.Error()
 		}
-		a.DatabaseID = &dbID
+		a.DatabaseID = dbID
 		changed = true
 	}
 	sql := a.SQL
@@ -1735,11 +1733,8 @@ func (t *threadTarget) updateApi(ctx context.Context, args threadArgs) string {
 	if !changed {
 		return "error: nothing to change (give name, title, description, database and/or sql)"
 	}
-	if a.DatabaseID == nil {
-		return "error: the api has no database; give one"
-	}
 	// The SQL is re-verified whenever it or the database changed.
-	params, msg := t.verifyApiSQL(ctx, *a.DatabaseID, sql)
+	params, msg := t.verifyApiSQL(ctx, a.DatabaseID, sql)
 	if msg != "" {
 		return "error: verification failed: " + msg
 	}
@@ -1835,14 +1830,11 @@ func (t *threadTarget) replaceIn(ctx context.Context, kind string, id int64, cal
 		if err != nil {
 			return sameResult(len(calls), notFoundOr(err, "api"))
 		}
-		if a.DatabaseID == nil {
-			return sameResult(len(calls), "error: the api has no database")
-		}
 		work, failures, ok := applyReplacements(a.SQL, calls)
 		if !ok {
 			return failures
 		}
-		params, msg := t.verifyApiSQL(ctx, *a.DatabaseID, work)
+		params, msg := t.verifyApiSQL(ctx, a.DatabaseID, work)
 		if msg != "" {
 			return sameResult(len(calls), "error: verification failed: "+msg)
 		}

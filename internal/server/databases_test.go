@@ -27,8 +27,9 @@ func TestDatabaseDSN(t *testing.T) {
 }
 
 func TestDatabaseDSNDefaults(t *testing.T) {
-	// Empty host/port fall back to localhost:5432.
-	d := &databaseSpec{Database: "app", User: "u"}
+	// An empty host falls back to localhost; a port is always set by then
+	// (validateDatabaseSpec refuses none).
+	d := &databaseSpec{Database: "app", User: "u", Port: 5432}
 	got := d.dsn()
 	if !strings.HasPrefix(got, "postgres://u:@localhost:5432/app") {
 		t.Errorf("dsn = %q, want default host/port", got)
@@ -58,18 +59,12 @@ func TestValidateDatabaseSpec(t *testing.T) {
 	}
 }
 
-func TestNormHostPort(t *testing.T) {
+func TestNormHost(t *testing.T) {
 	if normHost("") != "localhost" {
 		t.Error("normHost should default empty to localhost")
 	}
 	if normHost("db") != "db" {
 		t.Error("normHost should keep non-empty host")
-	}
-	if normPort(0) != 5432 {
-		t.Error("normPort should default 0 to 5432")
-	}
-	if normPort(6000) != 6000 {
-		t.Error("normPort should keep non-zero port")
 	}
 }
 

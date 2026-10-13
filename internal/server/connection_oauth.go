@@ -290,7 +290,7 @@ func (s *Server) startConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.db.Exec(ctx, `
 		INSERT INTO connection_oauth_states (state_hash, user_id, provider, title, connection_id, return_to, expires_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		emailTokenHash(state), uid, p.ID, title, connectionID, req.ReturnTo, time.Now().Add(oauthStateTTL)); err != nil {
+		tokenHash(state), uid, p.ID, title, connectionID, req.ReturnTo, time.Now().Add(oauthStateTTL)); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -335,7 +335,7 @@ func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 		DELETE FROM connection_oauth_states
 		WHERE state_hash = $1 AND user_id = $2 AND expires_at > NOW()
 		RETURNING provider, title, connection_id, return_to`,
-		emailTokenHash(r.URL.Query().Get("state")), uid,
+		tokenHash(r.URL.Query().Get("state")), uid,
 	).Scan(&providerID, &title, &connectionID, &returnTo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		fail("That connection attempt has expired or was already used. Start it again.")

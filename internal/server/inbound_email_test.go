@@ -180,7 +180,7 @@ func TestInboundEmailHandlerRecordsReceipt(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(receivedEmailMessage{
-			ID: emailID, From: "buyer@example.com", To: []string{recipient}, Subject: "Order 42",
+			From: "buyer@example.com", To: []string{recipient}, Subject: "Order 42",
 			Text: "hello body", HTML: "<p>hello</p>",
 		})
 	}))
@@ -354,7 +354,7 @@ func TestInboundEmailHandlerSkipsDisabled(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		atomic.AddInt32(&fetches, 1)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(receivedEmailMessage{ID: "unused"})
+		_ = json.NewEncoder(w).Encode(receivedEmailMessage{})
 	}))
 	t.Cleanup(srv.Close)
 	oldURL := resendReceivingURL
@@ -417,7 +417,7 @@ func TestInboundEmailHandlerRecordsUnownedMail(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		atomic.AddInt32(&fetches, 1)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(receivedEmailMessage{ID: "unused"})
+		_ = json.NewEncoder(w).Encode(receivedEmailMessage{})
 	}))
 	t.Cleanup(srv.Close)
 	oldURL := resendReceivingURL
@@ -524,7 +524,7 @@ func TestInboundEmailFetchFailureReceipt(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(receivedEmailMessage{
-			ID: emailID, From: "buyer@example.com", To: []string{recipient}, Subject: "Order 1", Text: "hi",
+			From: "buyer@example.com", To: []string{recipient}, Subject: "Order 1", Text: "hi",
 		})
 	}))
 	t.Cleanup(srv.Close)
@@ -658,7 +658,7 @@ func TestInboundEmailAttachmentsReachScript(t *testing.T) {
 		case "/" + emailID:
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(receivedEmailMessage{
-				ID: emailID, From: "buyer@example.com", To: []string{recipient}, Subject: "Report", Text: "see attached",
+				From: "buyer@example.com", To: []string{recipient}, Subject: "Report", Text: "see attached",
 				Attachments: []receivedMessageAttachment{{ID: "att_1", Filename: "report.csv", ContentType: "text/csv", Size: int64(len(csv))}},
 			})
 		default:

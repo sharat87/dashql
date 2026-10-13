@@ -19,18 +19,18 @@ func TestEmailTokenHash(t *testing.T) {
 		{"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
 	}
 	for _, c := range cases {
-		got := emailTokenHash(c.token)
+		got := tokenHash(c.token)
 		if got != c.want {
-			t.Errorf("emailTokenHash(%q) = %q, want %q", c.token, got, c.want)
+			t.Errorf("tokenHash(%q) = %q, want %q", c.token, got, c.want)
 		}
 		if !hexSHA256.MatchString(got) {
-			t.Errorf("emailTokenHash(%q) = %q is not sha256 hex", c.token, got)
+			t.Errorf("tokenHash(%q) = %q is not sha256 hex", c.token, got)
 		}
-		if again := emailTokenHash(c.token); again != got {
-			t.Errorf("emailTokenHash(%q) not deterministic: %q then %q", c.token, got, again)
+		if again := tokenHash(c.token); again != got {
+			t.Errorf("tokenHash(%q) not deterministic: %q then %q", c.token, got, again)
 		}
 	}
-	if emailTokenHash("a") == emailTokenHash("b") {
+	if tokenHash("a") == tokenHash("b") {
 		t.Error("different tokens must not hash alike")
 	}
 }

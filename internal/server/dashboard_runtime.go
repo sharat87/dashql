@@ -119,19 +119,6 @@ func writeWidgetErr(w http.ResponseWriter, err error) {
 	writeJSONError(w, http.StatusBadRequest, err.Error())
 }
 
-// tableWidget returns the widget at index i, which must be a table — how
-// the agent's run_dashboard names one (it evaluates and runs in one call, so
-// a position cannot go stale).
-func (r dashboardScriptResult) tableWidget(i int) (dashboardWidget, error) {
-	if i < 0 || i >= len(r.Widgets) {
-		return dashboardWidget{}, fmt.Errorf("widget %d does not exist (the dashboard has %d)", i, len(r.Widgets))
-	}
-	if r.Widgets[i].Type != "table" {
-		return dashboardWidget{}, fmt.Errorf("widget %d is a %s, not a table", i, r.Widgets[i].Type)
-	}
-	return r.Widgets[i], nil
-}
-
 // tableSQLs returns the SQL of every table widget, in order.
 func (r dashboardScriptResult) tableSQLs() []string {
 	var out []string

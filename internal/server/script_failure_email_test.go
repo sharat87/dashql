@@ -9,23 +9,20 @@ import (
 
 func TestShouldEmailFailure(t *testing.T) {
 	cases := []struct {
-		trigger, status, prev string
-		want                  bool
+		trigger, prev string
+		want          bool
 	}{
-		{"schedule", "error", "", true},       // first ever run failed
-		{"schedule", "error", "ok", true},     // a streak starts
-		{"schedule", "error", "error", false}, // still failing: already told
-		{"email", "error", "ok", true},
-		{"email", "error", "error", false},
-		{"manual", "error", "ok", false}, // whoever ran it is watching
-		{"manual", "error", "", false},
-		{"schedule", "ok", "error", false},
-		{"email", "ok", "", false},
-		{"schedule", "running", "", false},
+		{"schedule", "", true},       // first ever run failed
+		{"schedule", "ok", true},     // a streak starts
+		{"schedule", "error", false}, // still failing: already told
+		{"email", "ok", true},
+		{"email", "error", false},
+		{"manual", "ok", false}, // whoever ran it is watching
+		{"manual", "", false},
 	}
 	for _, c := range cases {
-		if got := shouldEmailFailure(c.trigger, c.status, c.prev); got != c.want {
-			t.Errorf("shouldEmailFailure(%q, %q, %q) = %v, want %v", c.trigger, c.status, c.prev, got, c.want)
+		if got := shouldEmailFailure(c.trigger, c.prev); got != c.want {
+			t.Errorf("shouldEmailFailure(%q, %q) = %v, want %v", c.trigger, c.prev, got, c.want)
 		}
 	}
 }
@@ -36,7 +33,8 @@ func TestFailureEmail(t *testing.T) {
 		StartedAt: time.Date(2026, 10, 8, 19, 0, 5, 0, time.FixedZone("IST", 5*3600+1800)),
 	}
 	long := strings.Repeat("x", 5000) + "THE END"
-	subject, body := failureEmail("https://dash.example", "Nightly sync", run, "TypeError: boom", long)
+	t.Setenv("BASE_URL", "https://dash.example/")
+	subject, body := failureEmail("Nightly sync", run, "TypeError: boom", long)
 	if subject != "Script “Nightly sync” failed" {
 		t.Errorf("subject = %q", subject)
 	}
@@ -55,7 +53,7 @@ func TestFailureEmail(t *testing.T) {
 	if strings.Count(body, "x") > failureEmailLogMax {
 		t.Errorf("log not cut to its last %d bytes", failureEmailLogMax)
 	}
-	if _, body := failureEmail("https://d", "T", run, "e", ""); !strings.Contains(body, "Log: (empty)") {
+	if _, body := failureEmail("T", run, "e", ""); !strings.Contains(body, "Log: (empty)") {
 		t.Errorf("empty log not called out:\n%s", body)
 	}
 }

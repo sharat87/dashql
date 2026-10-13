@@ -737,7 +737,7 @@ func TestThreadTargetGetEmail(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(receivedEmailMessage{
-			ID: emailID, From: "sender@example.com", To: []string{"token@in.sharats.me"}, Subject: "Order 42",
+			From: "sender@example.com", To: []string{"token@in.sharats.me"}, Subject: "Order 42",
 			Text: "hello", HTML: html,
 			Attachments: []receivedMessageAttachment{{ID: "att_1", Filename: "report.csv", ContentType: "text/csv", Size: 15}},
 		})

@@ -25,7 +25,7 @@ type Api struct {
 	Name        string `json:"name"`
 	Title       string `json:"title"`
 	Description string `json:"description"`
-	DatabaseID  *int64 `json:"databaseId,omitempty"`
+	DatabaseID  int64  `json:"databaseId,omitempty"`
 	// DatabaseTitle is the owning database's title, populated on single-api
 	// responses so the view page can name the database this endpoint writes to.
 	DatabaseTitle string      `json:"databaseTitle,omitempty"`
@@ -48,24 +48,20 @@ type apiListRow struct {
 	Name        string `json:"name"`
 	Title       string `json:"title"`
 	Description string `json:"description"`
-	DatabaseID  *int64 `json:"databaseId,omitempty"`
 	HasApiKey   bool   `json:"hasApiKey,omitempty"`
 	Kind        string `json:"kind"`
 }
 
 // --- persistence -----------------------------------------------------------
 
-// fetchApi loads an api row, scoped to the owning user. A row that exists but
-// belongs to another user is indistinguishable from a missing one (errNotFound).
-func (s *Server) fetchApi(ctx context.Context, userID, id int64) (*Api, error) {
+// apiColumns is what scanApi reads.
+const apiColumns = `id, name, title, description, sql, params, database_id, COALESCE(api_key, ''), user_id`
+
+// scanApi reads one apis row (apiColumns), mapping no-row to errNotFound.
+func scanApi(row pgx.Row) (*Api, error) {
 	var a Api
 	var stored qParamsJSON
-	err := s.db.QueryRow(ctx, `
-		SELECT id, name, title, description, sql, params, database_id,
-		       COALESCE(api_key, ''),
-		       user_id
-		FROM apis WHERE id = $1 AND user_id = $2
-	`, id, userID).Scan(
+	err := row.Scan(
 		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
 		&stored, &a.DatabaseID, &a.ApiKey, &a.UserID,
 	)
@@ -81,36 +77,23 @@ func (s *Server) fetchApi(ctx context.Context, userID, id int64) (*Api, error) {
 	return &a, nil
 }
 
-// fetchApiByKey is the unscoped public lookup by API key — the public write
-// API (/api/q/{name}) is authorized by its Bearer key, not a session, so the
+// fetchApi loads an api row, scoped to the owning user. A row that exists but
+// belongs to another user is indistinguishable from a missing one (errNotFound).
+func (s *Server) fetchApi(ctx context.Context, userID, id int64) (*Api, error) {
+	return scanApi(s.db.QueryRow(ctx,
+		`SELECT `+apiColumns+` FROM apis WHERE id = $1 AND user_id = $2`, id, userID))
+}
+
+// fetchApiByKey is the unscoped public lookup by API key — the public API
+// (/api/q/{name}) is authorized by its Bearer key, not a session, so the
 // key is the identity and the row is found by it regardless of owner. It
 // returns the owner's user_id so the caller can connect to the api's database
 // as that owner. Keys are 256-bit random, so one matches at most one row in
 // practice; an empty key never matches (a row without one is unreachable,
 // and the query refuses it anyway).
 func (s *Server) fetchApiByKey(ctx context.Context, key string) (*Api, error) {
-	var a Api
-	var stored qParamsJSON
-	err := s.db.QueryRow(ctx, `
-		SELECT id, name, title, description, sql, params, database_id,
-		       COALESCE(api_key, ''),
-		       user_id
-		FROM apis WHERE api_key = $1 AND api_key <> ''
-		ORDER BY id LIMIT 1
-	`, key).Scan(
-		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
-		&stored, &a.DatabaseID, &a.ApiKey, &a.UserID,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	// Names are pure f(SQL); types are the cached inference joined by name.
-	a.Params = joinParamTypes(a.SQL, []BindParam(stored))
-	a.Kind = apiSQLKind(a.SQL)
-	return &a, nil
+	return scanApi(s.db.QueryRow(ctx,
+		`SELECT `+apiColumns+` FROM apis WHERE api_key = $1 AND api_key <> '' ORDER BY id LIMIT 1`, key))
 }
 
 // --- admin handlers --------------------------------------------------------
@@ -152,7 +135,7 @@ func (s *Server) routeApiDetail(w http.ResponseWriter, r *http.Request) {
 // listApis handles GET /api/apis.
 func (s *Server) listApis(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
-		SELECT id, name, title, description, database_id,
+		SELECT id, name, title, description,
 		       (api_key IS NOT NULL AND api_key <> '') AS has_api_key, sql
 		FROM apis WHERE user_id = $1 ORDER BY title
 	`, currentUser(r).ID)
@@ -166,7 +149,7 @@ func (s *Server) listApis(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var a apiListRow
 		var sql string
-		if err := rows.Scan(&a.ID, &a.Name, &a.Title, &a.Description, &a.DatabaseID, &a.HasApiKey, &sql); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Title, &a.Description, &a.HasApiKey, &sql); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -189,7 +172,7 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 		Title       string `json:"title"`
 		Description string `json:"description"`
 		SQL         string `json:"sql"`
-		DatabaseID  *int64 `json:"databaseId"`
+		DatabaseID  int64  `json:"databaseId"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -205,7 +188,7 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 	// schema. The inference (Parse) IS the verification — a syntax/column/
 	// table error fails the save here with the Postgres message. It also
 	// verifies the selected database belongs to the user.
-	params, err := s.inferApiParams(r.Context(), uid, *a.DatabaseID, a.SQL)
+	params, err := s.inferApiParams(r.Context(), uid, a.DatabaseID, a.SQL)
 	if err != nil {
 		writeInferErr(w, err)
 		return
@@ -228,7 +211,7 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 // inferred), minting its key. It fills in a.ID and a.ApiKey.
 // A duplicate name surfaces as the unique violation for the caller to map.
 func (s *Server) insertApiRow(ctx context.Context, userID int64, a *Api) error {
-	key, err := newApiKey()
+	key, err := newSecretToken()
 	if err != nil {
 		return err
 	}
@@ -277,10 +260,8 @@ func (s *Server) getApi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Name the database this endpoint runs against, for the view page.
-	if a.DatabaseID != nil {
-		if row, err := s.fetchDatabase(r.Context(), currentUser(r).ID, *a.DatabaseID); err == nil {
-			a.DatabaseTitle = row.Title
-		}
+	if row, err := s.fetchDatabase(r.Context(), currentUser(r).ID, a.DatabaseID); err == nil {
+		a.DatabaseTitle = row.Title
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"api": a})
 }
@@ -318,7 +299,7 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 	// DB's schema. The inference (Parse) IS the verification — a syntax/
 	// column/table error fails the save here with the Postgres message. It
 	// also re-verifies the selected database belongs to the user.
-	params, err := s.inferApiParams(r.Context(), uid, *a.DatabaseID, a.SQL)
+	params, err := s.inferApiParams(r.Context(), uid, a.DatabaseID, a.SQL)
 	if err != nil {
 		writeInferErr(w, err)
 		return
@@ -368,7 +349,7 @@ func (s *Server) regenerateApiKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	key, err := newApiKey()
+	key, err := newSecretToken()
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -398,7 +379,7 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	key := bearerKey(r.Header.Get(apiKeyHeader))
+	key := bearerKey(r.Header.Get("Authorization"))
 	if key == "" {
 		writeJSONError(w, http.StatusUnauthorized, "missing API key")
 		return
@@ -443,14 +424,10 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 		params = map[string]any{}
 	}
 	binds := bindParams(a.Params, params)
-	if a.DatabaseID == nil {
-		fail(http.StatusBadRequest, "this api has no database")
-		return
-	}
 	// No session here — the Bearer key authorized the call. Connect to the
 	// api's database as its owner (the api row carries user_id), so the
 	// scoped fetchDatabase inside connectDatabase finds the row.
-	conn, err := s.connectDatabase(r.Context(), a.UserID, *a.DatabaseID)
+	conn, err := s.connectDatabase(r.Context(), a.UserID, a.DatabaseID)
 	if err != nil {
 		fail(http.StatusBadRequest, err.Error())
 		return
@@ -507,25 +484,16 @@ const (
 
 const apiSQLKindError = "api SQL must be one SELECT (or WITH … SELECT, VALUES, TABLE) to read, or one INSERT, UPDATE or DELETE to write"
 
-// apiSQLKind classifies an API's SQL by its first keyword: INSERT/UPDATE/
-// DELETE (isWriteStatement) is a write; SELECT, WITH, VALUES or TABLE is a
+// apiSQLKind classifies an API's SQL by its first keyword (firstKeyword):
+// INSERT/UPDATE/DELETE is a write; SELECT, WITH, VALUES or TABLE is a
 // read; anything else ("") is not an API. Like isWriteStatement it is a
 // guardrail, not the boundary: a read runs wrapped as a derived table in a
 // READ ONLY transaction (runApiRead), so a WITH … INSERT — which classifies
 // as a read — can never write, and inferApiParams refuses it at save time.
 func apiSQLKind(sql string) string {
-	s := strings.TrimLeft(sql, "( \t\r\n")
-	if s == "" {
-		return ""
-	}
-	if isWriteStatement(s) {
+	switch firstKeyword(strings.TrimLeft(sql, "( \t\r\n")) {
+	case "INSERT", "UPDATE", "DELETE":
 		return apiKindWrite
-	}
-	end := 0
-	for end < len(s) && ((s[end] >= 'a' && s[end] <= 'z') || (s[end] >= 'A' && s[end] <= 'Z')) {
-		end++
-	}
-	switch strings.ToUpper(s[:end]) {
 	case "SELECT", "WITH", "VALUES", "TABLE":
 		return apiKindRead
 	}

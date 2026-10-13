@@ -29,10 +29,11 @@ const (
 	minPasswordLength = 4
 )
 
-// sessionTokenHash is the stored form of a session token: sha256 hex, like
-// email tokens and API keys. The cookie carries the plaintext; the sessions
-// row holds only the hash, so a leaked table is not a set of usable logins.
-func sessionTokenHash(token string) string {
+// tokenHash is the stored form of a secret token the server only ever has to
+// recognise: sha256 hex. A session cookie, an emailed verify or reset token
+// and an OAuth state are all kept this way — the plaintext is with whoever
+// was handed it, so a leaked table is not a set of usable logins or links.
+func tokenHash(token string) string {
 	h := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(h[:])
 }
@@ -73,7 +74,7 @@ func (s *Server) loadSession(r *http.Request) (*User, error) {
 	if err != nil || c.Value == "" {
 		return nil, nil
 	}
-	hash := sessionTokenHash(c.Value)
+	hash := tokenHash(c.Value)
 	var u User
 	var expiresAt time.Time
 	err = s.db.QueryRow(r.Context(), `
@@ -314,7 +315,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, userID in
 	}
 	if _, err := s.db.Exec(r.Context(),
 		`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)`,
-		sessionTokenHash(token), userID, time.Now().Add(sessionTTL),
+		tokenHash(token), userID, time.Now().Add(sessionTTL),
 	); err != nil {
 		return err
 	}
@@ -324,7 +325,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, userID in
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
-		if _, err := s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, sessionTokenHash(c.Value)); err != nil {
+		if _, err := s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, tokenHash(c.Value)); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -333,13 +334,10 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// me handles GET /api/auth/me. Like every non-public path it is only reached
+// with a session: signed out, ServeHTTP has already answered the 401.
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	u := currentUser(r)
-	if u == nil {
-		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": u})
+	writeJSON(w, http.StatusOK, map[string]any{"user": currentUser(r)})
 }
 
 // hashPassword bcrypt-hashes a new password, mapping an over-long input to a
@@ -368,10 +366,6 @@ func hashPassword(password string) (string, error) {
 // password's. The current session is left valid; the user stays logged in.
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	if u == nil {
-		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
 	var req struct {
 		CurrentPassword string `json:"currentPassword"`
 		NewPassword     string `json:"newPassword"`

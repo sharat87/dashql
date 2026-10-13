@@ -244,35 +244,6 @@ func TestEvalDashboardScriptHandBuiltTableMissingSQL(t *testing.T) {
 	}
 }
 
-// TestTableWidgetIndexing verifies tableWidget(i): it returns the table at i,
-// errors "is a markdown, not a table" for a non-table index, and errors "does
-// not exist" for an out-of-range index.
-func TestTableWidgetIndexing(t *testing.T) {
-	code := "function main() {\n" +
-		"  return [markdown(\"x\"), sqlToTable(db`A`, \"select 1\")]\n" +
-		"}"
-	res, err := evalDashboardScript(code)
-	if err != nil {
-		t.Fatalf("evalDashboardScript: %v", err)
-	}
-
-	if _, err := res.tableWidget(0); err == nil || !strings.Contains(err.Error(), "is a markdown, not a table") {
-		t.Fatalf("tableWidget(0) = %v, want a markdown-not-table error", err)
-	}
-
-	w, err := res.tableWidget(1)
-	if err != nil {
-		t.Fatalf("tableWidget(1): %v", err)
-	}
-	if w.Type != "table" || w.DB != "A" || w.SQL != "select 1" {
-		t.Fatalf("tableWidget(1) = %#v", w)
-	}
-
-	if _, err := res.tableWidget(5); err == nil || !strings.Contains(err.Error(), "does not exist") {
-		t.Fatalf("tableWidget(5) = %v, want a does-not-exist error", err)
-	}
-}
-
 // --- rowsToTable -------------------------------------------------------------
 
 // TestEvalDashboardRowsToTable verifies rowsToTable([{a:1,b:"x"},{b:"y",c:null}])

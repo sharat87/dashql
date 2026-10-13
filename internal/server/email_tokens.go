@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,14 +32,6 @@ var emailTokenTTL = map[string]time.Duration{
 // all look the same to the caller, and to the client.
 var errBadToken = errors.New("this link is invalid or has expired")
 
-// emailTokenHash is the stored form of a token: sha256 hex, like
-// sessionTokenHash.
-// A leaked email_tokens row is then useless without the emailed plaintext.
-func emailTokenHash(token string) string {
-	h := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(h[:])
-}
-
 // issueEmailToken creates a new token for (user, purpose), replacing any
 // outstanding one so only the latest emailed link works, and returns the
 // plaintext to put in the link. Only its hash is stored.
@@ -61,7 +51,7 @@ func (s *Server) issueEmailToken(ctx context.Context, userID int64, purpose stri
 	}
 	if _, err := s.db.Exec(ctx,
 		`INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) VALUES ($1, $2, $3, $4)`,
-		emailTokenHash(token), userID, purpose, time.Now().Add(ttl),
+		tokenHash(token), userID, purpose, time.Now().Add(ttl),
 	); err != nil {
 		return "", err
 	}
@@ -78,7 +68,7 @@ func consumeEmailToken(ctx context.Context, q pgxQueryer, token, purpose string)
 		DELETE FROM email_tokens
 		WHERE token_hash = $1 AND purpose = $2 AND expires_at > NOW()
 		RETURNING user_id
-	`, emailTokenHash(token), purpose).Scan(&userID)
+	`, tokenHash(token), purpose).Scan(&userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, errBadToken
 	}
@@ -135,10 +125,6 @@ func (s *Server) verifyEmail(w http.ResponseWriter, r *http.Request) {
 // — an unverified user is exactly who needs it.
 func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	if u == nil {
-		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
 	if u.EmailVerified {
 		writeJSONError(w, http.StatusBadRequest, "email is already verified")
 		return

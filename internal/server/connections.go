@@ -25,14 +25,13 @@ import (
 
 // Connection is a connection as the API shows it — never its secret.
 type Connection struct {
-	ID             int64     `json:"id"`
-	Title          string    `json:"title"`
-	Kind           string    `json:"kind"`
-	Provider       string    `json:"provider"`
-	Account        string    `json:"account"`
-	ScriptCount    int       `json:"scriptCount"`
-	DashboardCount int       `json:"dashboardCount"`
-	CreatedAt      time.Time `json:"createdAt"`
+	ID             int64  `json:"id"`
+	Title          string `json:"title"`
+	Kind           string `json:"kind"`
+	Provider       string `json:"provider"`
+	Account        string `json:"account"`
+	ScriptCount    int    `json:"scriptCount"`
+	DashboardCount int    `json:"dashboardCount"`
 }
 
 // connectionKeyMin is the shortest key accepted. It is what keeps scrubbing
@@ -106,14 +105,14 @@ func (s *Server) routeConnectionDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 const connectionSelect = `
-	SELECT c.id, c.title, c.kind, c.provider, c.account, c.created_at,
+	SELECT c.id, c.title, c.kind, c.provider, c.account,
 	       (SELECT count(*) FROM script_connections sc WHERE sc.connection_id = c.id)::int,
 	       (SELECT count(*) FROM dashboard_connections dc WHERE dc.connection_id = c.id)::int
 	FROM connections c`
 
 func scanConnection(row pgx.Row) (*Connection, error) {
 	var c Connection
-	err := row.Scan(&c.ID, &c.Title, &c.Kind, &c.Provider, &c.Account, &c.CreatedAt, &c.ScriptCount, &c.DashboardCount)
+	err := row.Scan(&c.ID, &c.Title, &c.Kind, &c.Provider, &c.Account, &c.ScriptCount, &c.DashboardCount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}

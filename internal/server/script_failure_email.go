@@ -12,16 +12,16 @@ import (
 // carries — the end, where the error usually is.
 const failureEmailLogMax = 2000
 
-// shouldEmailFailure decides whether a finished run mails the script's owner.
-// Only a failed run that nobody watched: trigger schedule or email, never
+// shouldEmailFailure decides whether a failed run mails the script's owner.
+// Only a failure that nobody watched: trigger schedule or email, never
 // manual (whoever ran it by hand is looking at the result). And only the
 // first failure of a streak: prevStatus is the status of the script's
 // previous finished non-manual run ("" when there is none), and a failure
 // that follows another failure stays quiet, so a schedule broken every
 // minute mails once, not 1440 times a day. The next failure after an ok run
 // mails again.
-func shouldEmailFailure(trigger, status, prevStatus string) bool {
-	if status != "error" || (trigger != "schedule" && trigger != "email") {
+func shouldEmailFailure(trigger, prevStatus string) bool {
+	if trigger != "schedule" && trigger != "email" {
 		return false
 	}
 	return prevStatus != "error"
@@ -43,9 +43,10 @@ func (s *Server) previousAutomaticStatus(ctx context.Context, scriptID, beforeRu
 }
 
 // failureEmail is the subject and plain-text body of a failed run's mail.
-// Links are built from base (BASE_URL), never a request: the script's page,
-// and the edit page with ?fix= which hands this run to the agent on load.
-func failureEmail(base, title string, run *ScriptRun, errText, logText string) (subject, body string) {
+// Links are built from BASE_URL, never a request: the script's page, and the
+// edit page with ?fix= which hands this run to the agent on load.
+func failureEmail(title string, run *ScriptRun, errText, logText string) (subject, body string) {
+	base := baseURL()
 	subject = fmt.Sprintf("Script “%s” failed", title)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Your script “%s” failed.\n\n", title)
@@ -64,7 +65,8 @@ func failureEmail(base, title string, run *ScriptRun, errText, logText string) (
 	return subject, b.String()
 }
 
-// notifyRunFailure mails the owner about a failed run when
+// notifyRunFailure mails the owner about a failed run (the caller's premise:
+// recordScriptRun calls it only for status error) when
 // shouldEmailFailure says so. Called by recordScriptRun after the outcome
 // has landed, so nothing here can change the run's recorded status: the run
 // is over, and a mail that can't be sent is logged loudly and dropped (there
@@ -72,7 +74,7 @@ func failureEmail(base, title string, run *ScriptRun, errText, logText string) (
 // quick query; the send itself happens in its own goroutine so the run's
 // bookkeeping (and the agent's synchronous run_script) never waits on Resend.
 func (s *Server) notifyRunFailure(ctx context.Context, run *ScriptRun, errText, logText string) {
-	if !shouldEmailFailure(run.Trigger, "error", "") {
+	if !shouldEmailFailure(run.Trigger, "") {
 		return // not a trigger that mails at all; skip the query
 	}
 	prev, err := s.previousAutomaticStatus(ctx, run.ScriptID, run.ID)
@@ -80,7 +82,7 @@ func (s *Server) notifyRunFailure(ctx context.Context, run *ScriptRun, errText, 
 		log.Printf("script %d run %d: FAILURE EMAIL NOT SENT: read previous run: %v", run.ScriptID, run.ID, err)
 		return
 	}
-	if !shouldEmailFailure(run.Trigger, "error", prev) {
+	if !shouldEmailFailure(run.Trigger, prev) {
 		return
 	}
 	var title, to string
@@ -90,7 +92,7 @@ func (s *Server) notifyRunFailure(ctx context.Context, run *ScriptRun, errText, 
 		log.Printf("script %d run %d: FAILURE EMAIL NOT SENT: read script owner: %v", run.ScriptID, run.ID, err)
 		return
 	}
-	subject, body := failureEmail(baseURL(), title, run, errText, logText)
+	subject, body := failureEmail(title, run, errText, logText)
 	go func() {
 		// Its own context: the run's may already be cancelled (shutdown), and
 		// sendEmail's client timeout bounds the call anyway.
