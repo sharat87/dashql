@@ -228,6 +228,8 @@ work.
     newline-delimited JSON events: `thread` first, then `thinking` / `tool`
     (`text` is the label) as the turn progresses, and `done` (the thread,
     transcript, `awaitingApproval`, `pendingQueries`, `labels`) or `error`
+    (the message, plus the thread, transcript, `pendingQueries` and `labels`
+    as saved — a turn that fails after its approvals ran has none pending)
     last, plus `POST /api/agent/threads/{id}/stop`. A turn runs detached
     from the request (10 min cap), is serialised per thread (a second
     message while one runs is a `409`), marks the thread `running`

@@ -186,7 +186,15 @@ export function useThread(opts: UseThreadOptions) {
 								current = ev.thread
 								setThread(ev.thread)
 							}
-							if (ev.messages) setMessages(ev.messages)
+							if (ev.messages) {
+								setMessages(ev.messages)
+								// An approval that ran before the failure is
+								// no longer pending; keeping its card would
+								// lock the prompt behind a dead button.
+								setPendingApproval(
+									ev.pendingQueries?.length ? ev.pendingQueries : null,
+								)
+							}
 							if (ev.labels) setLabels(ev.labels)
 							setError(ev.error)
 							break

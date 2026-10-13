@@ -361,7 +361,7 @@ func (s *Server) deleteThread(w http.ResponseWriter, r *http.Request, id int64) 
 //	{"type":"thinking"}                       an LLM call is in flight
 //	{"type":"tool","text":"Creating …"}       a tool call is about to run
 //	{"type":"done","thread":{...},"messages":[...],"stopped":bool,"awaitingApproval":bool,"interrupted":bool,"pendingQueries":[...],"labels":{...}}
-//	{"type":"error","error":"...","thread":{...},"messages":[...]}
+//	{"type":"error","error":"...","thread":{...},"messages":[...],"pendingQueries":[...]}
 //
 // done and error are terminal and carry the transcript as saved and the
 // thread again (a create-page thread's focus is set by the turn that
@@ -530,7 +530,7 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 	// clear the running mark (which bumps the thread's updated_at).
 	if err := s.saveChat(saveCtx, th.ID, res.Transcript); err != nil {
 		log.Printf("thread %d: saving transcript: %v", th.ID, err)
-		emit(map[string]any{"type": "error", "error": "failed to save the conversation: " + err.Error(), "messages": res.Transcript})
+		emit(map[string]any{"type": "error", "error": "failed to save the conversation: " + err.Error(), "messages": res.Transcript, "pendingQueries": pendingFor(target, res.Transcript)})
 		return
 	}
 	th.Running = false
@@ -556,7 +556,10 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if turnErr != nil {
-		emit(map[string]any{"type": "error", "error": turnErr.Error(), "thread": th, "messages": res.Transcript, "labels": target.callLabels(saveCtx, res.Transcript)})
+		// What is still awaiting approval travels with the error: a failure
+		// after the verdicts ran leaves nothing pending, and a client still
+		// showing the old approval card would be stuck behind it.
+		emit(map[string]any{"type": "error", "error": turnErr.Error(), "thread": th, "messages": res.Transcript, "pendingQueries": pendingFor(target, res.Transcript), "labels": target.callLabels(saveCtx, res.Transcript)})
 		return
 	}
 	done := map[string]any{

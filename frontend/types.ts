@@ -328,5 +328,8 @@ export type ThreadEvent =
 			error: string
 			thread?: AgentThread
 			messages?: ChatMessage[]
+			// What still awaits approval in `messages` — none once the
+			// verdicts ran, even though the turn then failed.
+			pendingQueries?: AgentPendingQuery[]
 			labels?: Record<string, string>
 	  }
