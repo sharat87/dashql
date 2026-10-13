@@ -226,6 +226,12 @@ const res = await fetch("https://api.dropboxapi.com/2/files/list_folder", {
   the server keeps the refresh token and hands code a current access token.
   Either way `token()` is just the string to authenticate with — DashQL does
   not wrap the service's API; the code calls it with `fetch`.
+- One provider can hold several accounts — yours and a partner's Dropbox,
+  each its own connection. Connecting always asks which account to grant,
+  even when your browser is already signed in to one. The Connections page
+  flags two connections granted by the same account, and a Reconnect that
+  comes back as a different account goes through but says so, since
+  everything using that connection now reaches the new account.
 - The secret is **never shown again** once saved, and the agent sees
   connection names only. It is stored as itself in DashQL's database (the
   server has to present it), like an API's key.

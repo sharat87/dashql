@@ -41,12 +41,17 @@ type oauthProvider struct {
 // Google is granted the whole of Drive: the narrower drive.file reaches only
 // files the app itself created, which cannot put a file in a folder the
 // owner made by hand, and the Drive scope is also what the Sheets API takes.
+//
+// Both always ask which account to grant (Dropbox's force_reauthentication,
+// Google's select_account): a workspace can hold one connection per account
+// — yours and a partner's — and a browser already signed in to one would
+// otherwise grant that one again without asking.
 var oauthProviders = []*oauthProvider{
 	{
 		ID: "dropbox", Name: "Dropbox", env: "DROPBOX",
 		AuthURL:    "https://www.dropbox.com/oauth2/authorize",
 		TokenURL:   "https://api.dropboxapi.com/oauth2/token",
-		AuthParams: map[string]string{"token_access_type": "offline"},
+		AuthParams: map[string]string{"token_access_type": "offline", "force_reauthentication": "true"},
 		account:    dropboxAccount,
 	},
 	{
@@ -54,7 +59,7 @@ var oauthProviders = []*oauthProvider{
 		AuthURL:    "https://accounts.google.com/o/oauth2/v2/auth",
 		TokenURL:   "https://oauth2.googleapis.com/token",
 		Scopes:     []string{"openid", "email", "https://www.googleapis.com/auth/drive"},
-		AuthParams: map[string]string{"access_type": "offline", "prompt": "consent"},
+		AuthParams: map[string]string{"access_type": "offline", "prompt": "consent select_account"},
 		account:    googleAccount,
 	},
 }
@@ -372,11 +377,23 @@ func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A reconnect may come back as a different account than the one it
+	// replaces. That is allowed — it may be the point — but every script
+	// and dashboard naming the connection now reaches the new account, so
+	// it is said, never done quietly: on the Connections page, where a
+	// reconnect is started.
+	var previous string
 	if connectionID != nil {
-		_, err = s.db.Exec(ctx, `
-			UPDATE connections SET secret = $1, access_token = $2, access_expires_at = $3, account = $4
-			WHERE id = $5 AND user_id = $6`,
-			tok.RefreshToken, tok.AccessToken, tok.expiresAt(), account, *connectionID, uid)
+		err = s.db.QueryRow(ctx, `
+			WITH old AS (SELECT account FROM connections WHERE id = $5 AND user_id = $6 FOR UPDATE)
+			UPDATE connections c SET secret = $1, access_token = $2, access_expires_at = $3, account = $4
+			FROM old WHERE c.id = $5
+			RETURNING old.account, c.title`,
+			tok.RefreshToken, tok.AccessToken, tok.expiresAt(), account, *connectionID, uid).Scan(&previous, &title)
+		if errors.Is(err, pgx.ErrNoRows) {
+			fail("That connection was deleted while it was being reconnected.")
+			return
+		}
 	} else {
 		_, err = s.db.Exec(ctx, `
 			INSERT INTO connections (user_id, title, kind, provider, secret, access_token, access_expires_at, account)
@@ -393,6 +410,11 @@ func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	if returnTo == "" {
 		returnTo = "/connections"
+	}
+	if previous != "" && !strings.EqualFold(previous, account) {
+		returnTo = "/connections?warning=" + url.QueryEscape(fmt.Sprintf(
+			"%s now reaches %s, not %s as before: everything that uses it reaches the new account.",
+			title, account, previous))
 	}
 	http.Redirect(w, r, returnTo, http.StatusFound)
 }

@@ -8,6 +8,7 @@ import {
 	listConnections,
 	startConnectionOAuth,
 } from "./lib/api"
+import { SharedAccount, sharedAccount } from "./lib/connections"
 
 // ConnectCard is what the agent's request_connection call looks like in the
 // chat: the way to set up the one connection it named. Nothing about it is
@@ -68,9 +69,12 @@ export function ConnectCard({
 	const existing = list.connections.find((c) => c.title === title)
 	if (existing) {
 		return frame(
-			<div class="small text-success d-flex align-items-center gap-1">
-				<i class="bi bi-check-circle" />
-				Connected{existing.account ? ` as ${existing.account}` : ""}
+			<div class="small">
+				<div class="text-success d-flex align-items-center gap-1">
+					<i class="bi bi-check-circle" />
+					Connected{existing.account ? ` as ${existing.account}` : ""}
+				</div>
+				<SharedAccount others={sharedAccount(list.connections, existing)} />
 			</div>,
 		)
 	}

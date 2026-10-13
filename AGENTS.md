@@ -513,7 +513,14 @@ work.
   answers the consent URL; the callback spends the state, exchanges the
   code, requires a refresh token, names the account (Dropbox's
   `get_current_account`; the email in Google's `id_token`) and writes the
-  connection. The redirect URI is `{BASE_URL}/api/connections/oauth/callback`
+  connection. Consent always asks which account to grant (Dropbox's
+  `force_reauthentication`, Google's `select_account`), because a workspace
+  may hold several accounts of one provider and a signed-in browser would
+  otherwise grant the same one again. Neither duplicate is refused: the
+  page flags connections sharing an account (`sharedAccount`,
+  `lib/connections.tsx`, also on the chat's card), and a reconnect whose
+  account changed lands on `/connections?warning=` saying from what to
+  what. The redirect URI is `{BASE_URL}/api/connections/oauth/callback`
   and must be registered in each provider's app. `token()` hands out the
   cached access token while it has more than 2 minutes left
   (`accessTokenSlack`) and otherwise refreshes under the row's lock, so

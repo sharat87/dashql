@@ -147,7 +147,10 @@ func TestOAuthConnection(t *testing.T) {
 	t.Setenv("GOOGLE_CLIENT_ID", "cid")
 	t.Setenv("GOOGLE_CLIENT_SECRET", "csecret")
 
-	idToken := "h." + base64.RawURLEncoding.EncodeToString([]byte(`{"email":"me@example.com"}`)) + ".s"
+	idTokenFor := func(email string) string {
+		return "h." + base64.RawURLEncoding.EncodeToString([]byte(`{"email":"`+email+`"}`)) + ".s"
+	}
+	idToken := idTokenFor("me@example.com")
 	var refreshes int
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.ParseForm()
@@ -190,6 +193,7 @@ func TestOAuthConnection(t *testing.T) {
 		json.Unmarshal(rec.Body.Bytes(), &out)
 		u, err := url.Parse(out.URL)
 		if err != nil || u.Host != "accounts.google.com" || u.Query().Get("access_type") != "offline" ||
+			u.Query().Get("prompt") != "consent select_account" ||
 			u.Query().Get("redirect_uri") != "https://dash.example/api/connections/oauth/callback" {
 			t.Fatalf("consent url = %q", out.URL)
 		}
@@ -274,6 +278,29 @@ func TestOAuthConnection(t *testing.T) {
 	if refreshes != 1 {
 		t.Fatalf("refreshed %d times, want 1", refreshes)
 	}
+	// A reconnect that comes back as the same account says nothing; one
+	// that comes back as another account goes through, and says so.
+	reconnect := func() string {
+		t.Helper()
+		rec := doConn(t, s, uid, http.MethodPost, "/api/connections/oauth/start", map[string]any{"provider": "google", "connectionId": list[0].ID})
+		var out struct{ URL string }
+		json.Unmarshal(rec.Body.Bytes(), &out)
+		u, _ := url.Parse(out.URL)
+		return callback(uid, "code=the-code&state="+u.Query().Get("state"))
+	}
+	if loc := reconnect(); loc != "/connections" {
+		t.Fatalf("same-account reconnect went to %q", loc)
+	}
+	idToken = idTokenFor("partner@example.com")
+	loc := reconnect()
+	lu, _ := url.Parse(loc)
+	if lu.Path != "/connections" || !strings.Contains(lu.Query().Get("warning"), "Drive now reaches partner@example.com, not me@example.com") {
+		t.Fatalf("account-changing reconnect went to %q", loc)
+	}
+	if list, _ = s.userConnections(ctx, uid); list[0].Account != "partner@example.com" {
+		t.Fatalf("reconnected account = %q", list[0].Account)
+	}
+
 	// The key cannot be replaced by hand on an OAuth connection.
 	if rec := doConn(t, s, uid, http.MethodPut, "/api/connections/"+jsonNumber(list[0].ID), map[string]string{"title": "Drive", "secret": "0123456789"}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("secret on oauth: want 400, got %d", rec.Code)
