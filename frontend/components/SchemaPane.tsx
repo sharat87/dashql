@@ -11,10 +11,10 @@ interface SchemaPaneProps {
 
 // The schema of the selected database, for reference while writing SQL or
 // briefing the agent. Shared by the API, dashboard and database forms' Schema
-// tab. `kind` distinguishes tables (whose ddl may include CREATE INDEX /
-// CREATE TRIGGER statements after the CREATE TABLE) from trigger functions
+// tab. An entry is a table (whose ddl may include CREATE INDEX /
+// CREATE TRIGGER statements after the CREATE TABLE) or a trigger function
 // (a full CREATE OR REPLACE FUNCTION body) — the qualified name in the header
-// is enough to tell them apart, so kind isn't shown separately.
+// is enough to tell them apart.
 export function SchemaPane({
 	hasDatabase,
 	loading,

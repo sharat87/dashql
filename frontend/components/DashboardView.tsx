@@ -22,7 +22,7 @@ const PAGE_SIZE = 100
 // `WHERE ($p IS NULL OR col = $p)` idiom. (The server stringifies and
 // Postgres coerces at bind, so the type only picks the widget; it never gates
 // correctness.)
-export function paramsBody(
+function paramsBody(
 	params: Param[],
 	values: Record<string, string>,
 ): Record<string, unknown> {

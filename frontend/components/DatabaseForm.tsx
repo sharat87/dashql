@@ -1,11 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { SchemaTable } from "../types"
 import { DatabaseConsole } from "./DatabaseConsole"
-import {
-	AgentSplitPane,
-	EntityAgentPane,
-	useAgentPane,
-} from "./EntityAgentPane"
+import { EntityAgentPane, useAgentPane } from "./EntityAgentPane"
 import {
 	createDatabase,
 	type DatabaseSpec,
@@ -20,7 +16,7 @@ import { SchemaPane } from "./SchemaPane"
 import { Tabs } from "./Tabs"
 
 interface DatabaseFormProps {
-	mode: "create" | "edit"
+	// The database being edited; absent on /databases/new.
 	editId?: string
 }
 
@@ -87,18 +83,19 @@ function parseUrlSpec(raw: string): Omit<DatabaseSpec, "title"> {
 // live schema itself (run only after approval); the Schema tab shows it and
 // refetches after every agent turn and console run, since either may have
 // changed it.
-export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
+export function DatabaseForm({ editId }: DatabaseFormProps) {
+	const creating = editId === undefined
 	const [title, setTitle] = useState("")
 	// The saved title, for the tab — not the field, which changes as you type.
 	const [savedTitle, setSavedTitle] = useState<string | null>(null)
-	usePageTitle(mode === "create" ? "New database" : savedTitle)
+	usePageTitle(creating ? "New database" : savedTitle)
 	const [host, setHost] = useState("localhost")
 	const [port, setPort] = useState("5432")
 	const [database, setDatabase] = useState("")
 	const [user, setUser] = useState("")
 	const [password, setPassword] = useState("")
 
-	const [loading, setLoading] = useState(mode === "edit")
+	const [loading, setLoading] = useState(!creating)
 	const [saving, setSaving] = useState(false)
 	const [deleting, setDeleting] = useState(false)
 	const [error, setError] = useState("")
@@ -126,13 +123,13 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 	// existing database, when its Connection tab is opened (the console
 	// focuses its own editor).
 	useEffect(() => {
-		if (!loading && (mode === "create" || leftTab === "connection"))
+		if (!loading && (creating || leftTab === "connection"))
 			titleRef.current?.focus()
-	}, [loading, mode, leftTab])
+	}, [loading, creating, leftTab])
 
 	// Load the existing database when editing.
 	useEffect(() => {
-		if (mode !== "edit" || !editId) return
+		if (!editId) return
 		let cancelled = false
 		getDatabase(editId)
 			.then((d) => {
@@ -154,12 +151,12 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 		return () => {
 			cancelled = true
 		}
-	}, [mode, editId])
+	}, [editId])
 
 	// Fetch the schema for the Schema tab in edit mode — on mount, and again
 	// whenever the agent may have changed it (schemaVersion bumps).
 	useEffect(() => {
-		if (mode !== "edit" || !editId) return
+		if (!editId) return
 		let cancelled = false
 		setSchemaLoading(true)
 		setSchemaError("")
@@ -182,7 +179,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 		return () => {
 			cancelled = true
 		}
-	}, [mode, editId, schemaVersion])
+	}, [editId, schemaVersion])
 
 	function openUrlModal() {
 		setUrlInput("")
@@ -229,13 +226,9 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 		}
 		setSaving(true)
 		try {
-			if (mode === "create") {
-				await createDatabase(spec)
-				window.location.assign("/databases")
-			} else if (editId) {
-				await updateDatabase(editId, spec)
-				window.location.assign("/databases")
-			}
+			if (editId) await updateDatabase(editId, spec)
+			else await createDatabase(spec)
+			window.location.assign("/databases")
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Failed to save database")
 		} finally {
@@ -307,7 +300,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 
 	const formSection = (
 		<>
-			{mode === "create" && <h1 class="h3 mb-4">New database</h1>}
+			{creating && <h1 class="h3 mb-4">New database</h1>}
 
 			<form onSubmit={handleSubmit} class="vstack gap-4">
 				{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
@@ -405,12 +398,10 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 						type="password"
 						class="form-control"
 						value={password}
-						placeholder={
-							mode === "edit" ? "Leave blank to keep current" : undefined
-						}
+						placeholder={creating ? undefined : "Leave blank to keep current"}
 						onInput={(e) => setPassword((e.target as HTMLInputElement).value)}
 					/>
-					{mode === "edit" && (
+					{!creating && (
 						<div class="form-text">
 							The stored password is never shown. Leave blank to keep it.
 						</div>
@@ -422,11 +413,11 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 						<i class="bi bi-check-lg" />
 						{saving
 							? "Saving…"
-							: mode === "create"
+							: creating
 								? "Verify and create database"
 								: "Save changes"}
 					</button>
-					{mode === "edit" && (
+					{!creating && (
 						<button
 							type="button"
 							class="btn btn-outline-danger ms-auto"
@@ -455,7 +446,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 		</>
 	)
 
-	if (mode === "create") {
+	if (!editId) {
 		return (
 			<div class="container py-4" style={{ maxWidth: "40rem" }}>
 				{formSection}
@@ -481,7 +472,7 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 								bodyClass: "d-flex flex-column",
 								children: (
 									<DatabaseConsole
-										databaseId={editId ?? ""}
+										databaseId={editId}
 										active={leftTab === "console"}
 										onRan={() => setSchemaVersion((v) => v + 1)}
 									/>
@@ -497,33 +488,65 @@ export function DatabaseForm({ mode, editId }: DatabaseFormProps) {
 					/>
 				</div>
 
-				<AgentSplitPane
-					shown={agentShown}
-					onToggle={toggleAgent}
-					label="Database tabs"
-					activeKey={rightTab}
-					onTabChange={(k) => setRightTab(k as "agent" | "schema")}
-					other={{
-						key: "schema",
-						label: "Schema",
-						bodyClass: "container py-4",
-						children: (
-							<SchemaPane
-								hasDatabase={true}
-								loading={schemaLoading}
-								error={schemaError}
-								schema={schema}
+				{/* Right: the agent and the schema, hidden behind a bubble when
+				    closed (useAgentPane remembers which). */}
+				{agentShown ? (
+					<>
+						<div class="query-form-divider" aria-hidden="true" />
+						<div class="query-form-pane d-flex flex-column position-relative">
+							<button
+								type="button"
+								class="btn-close agent-pane-close"
+								aria-label="Hide the agent"
+								title="Hide the agent"
+								onClick={toggleAgent}
 							/>
-						),
-					}}
-				>
-					<EntityAgentPane
-						focus={{ kind: "database", id: Number(editId) }}
-						onChanged={() => setSchemaVersion((v) => v + 1)}
-						intro="Ask me to write a query for the console, explain this database's schema, or change it — add a column, create or drop an index, write or edit a trigger. Anything I run myself I show you first and run only after you approve."
-						placeholder="What should we look at or change?"
-					/>
-				</AgentSplitPane>
+							<Tabs
+								label="Database tabs"
+								activeKey={rightTab}
+								onTabChange={(k) => setRightTab(k as "agent" | "schema")}
+								tabs={[
+									{
+										key: "agent",
+										label: "Agent",
+										bodyClass: "d-flex flex-column",
+										children: (
+											<EntityAgentPane
+												focus={{ kind: "database", id: Number(editId) }}
+												onChanged={() => setSchemaVersion((v) => v + 1)}
+												intro="Ask me to write a query for the console, explain this database's schema, or change it — add a column, create or drop an index, write or edit a trigger. Anything I run myself I show you first and run only after you approve."
+												placeholder="What should we look at or change?"
+											/>
+										),
+									},
+									{
+										key: "schema",
+										label: "Schema",
+										bodyClass: "container py-4",
+										children: (
+											<SchemaPane
+												hasDatabase={true}
+												loading={schemaLoading}
+												error={schemaError}
+												schema={schema}
+											/>
+										),
+									},
+								]}
+							/>
+						</div>
+					</>
+				) : (
+					<button
+						type="button"
+						class="btn btn-primary agent-pane-open d-print-none"
+						aria-label="Show the agent"
+						title="Show the agent"
+						onClick={toggleAgent}
+					>
+						<i class="bi bi-chat-dots-fill" />
+					</button>
+				)}
 			</div>
 
 			{urlModal}

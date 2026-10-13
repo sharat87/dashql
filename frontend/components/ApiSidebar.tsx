@@ -4,7 +4,6 @@ import { DraftNotice, FormButtons, useDraft } from "./EditSidebar"
 import { EntityAgentPane } from "./EntityAgentPane"
 import { announceChanged, createApi, updateApi } from "./lib/api"
 import { CodeEditor } from "./lib/codeEditor"
-import { paramsFromSQL } from "./lib/params"
 import { SchemaBrowser, useDatabases } from "./SchemaPane"
 import { Tabs } from "./Tabs"
 
@@ -119,7 +118,7 @@ function ApiForm({
 
 	const nameValid = namePattern.test(name)
 	const origin = window.location.origin
-	const params = paramsFromSQL(sql)
+	const params = api?.params ?? []
 
 	useEffect(() => {
 		if (active) firstFieldRef.current?.focus()
@@ -305,13 +304,13 @@ function ApiForm({
 
 				{params.length === 0 ? (
 					<p class="text-body-secondary small mb-0">
-						No parameters yet. Write a <code>$placeholder</code> in your SQL to
+						No parameters. Write a <code>$placeholder</code> in the SQL to
 						declare one.
 					</p>
 				) : (
 					<p class="text-body-secondary small mb-0">
-						Derived from the <code>$placeholders</code> in your SQL — one per
-						placeholder, nothing to set.
+						Derived from the <code>$placeholders</code> in the saved SQL — one
+						per placeholder, nothing to set.
 					</p>
 				)}
 

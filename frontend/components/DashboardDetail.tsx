@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { Dashboard } from "../types"
 import { DashboardSidebar } from "./DashboardSidebar"
-import { DashboardView, useDashboardRun } from "./DashboardView"
+import { DashboardView, defaultValues, useDashboardRun } from "./DashboardView"
 import {
 	EditToggle,
 	NewEntityNotice,
@@ -15,19 +15,8 @@ import {
 	getDashboard,
 	runDashboard,
 } from "./lib/api"
-import { titleSlug } from "./lib/slug"
+import { detailRoute, editRoute } from "./lib/slug"
 import { usePageTitle } from "./lib/title"
-
-// A dashboard's routes: /d/{id}/{title-slug} is the view, and /edit on the end
-// is the same view with the sidebar (agent, schema, form) open beside it. The
-// id is the key; the slug is presentational.
-export function detailRoute(id: number, title: string): string {
-	return `/d/${id}/${titleSlug(title)}`
-}
-
-export function editRoute(id: number, title: string): string {
-	return `/d/${id}/${titleSlug(title)}/edit`
-}
 
 interface DashboardDetailProps {
 	// Absent on /d/new, where there is nothing to view yet.
@@ -167,15 +156,11 @@ function LiveDashboard({
 	// Params a new version declares start at their default; values already
 	// set are kept.
 	useEffect(() => {
-		setValues((prev) => {
-			let next = prev
-			for (const p of params) {
-				if (!(p.name in prev)) {
-					next = { ...next, [p.name]: p.type === "bool" ? "false" : "" }
-				}
-			}
-			return next
-		})
+		setValues((prev) =>
+			params.every((p) => p.name in prev)
+				? prev
+				: { ...defaultValues(params), ...prev },
+		)
 	}, [params])
 
 	const shown = useRef({ loads, updatedAt: dashboard.updatedAt })

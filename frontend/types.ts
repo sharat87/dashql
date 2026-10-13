@@ -47,7 +47,6 @@ export interface Connection {
 	account: string
 	scriptCount: number
 	dashboardCount: number
-	createdAt: string
 }
 
 // An OAuth provider the server knows. `configured` is false while the server
@@ -151,14 +150,12 @@ export interface Script {
 	emailAddress?: string
 	// The next few fire times (ISO, UTC) for an enabled, scheduled script.
 	nextRuns?: string[]
-	lastRun?: ScriptLastRun
+	// What the scripts list carries of the script's latest run.
+	lastRun?: Pick<
+		ScriptRun,
+		"id" | "status" | "startedAt" | "durationMs" | "error"
+	>
 }
-
-// What the scripts list carries of a script's latest run.
-export type ScriptLastRun = Pick<
-	ScriptRun,
-	"id" | "status" | "startedAt" | "durationMs" | "error"
->
 
 // One call answered by an API's public endpoint (POST /api/q/{name}), newest
 // first, capped at 20 (GET /api/apis/:id/calls). `body` is the JSON body the
@@ -189,10 +186,8 @@ export interface ScriptRun {
 	error: string
 	result?: unknown
 	email?: {
-		id: string
 		from: string
 		subject: string
-		receivedAt: string
 	}
 }
 
@@ -256,7 +251,6 @@ export interface SchemaTable {
 	schema: string
 	name: string
 	ddl: string
-	kind: "table" | "function"
 }
 
 // Chat messages of an agent thread. These mirror internal/server/agent.go —
@@ -265,7 +259,6 @@ export interface SchemaTable {
 // JSON.parses it before executing the tool.
 interface ChatToolCall {
 	id: string
-	type: "function"
 	function: {
 		name: string
 		arguments: string
@@ -279,7 +272,7 @@ export type ChatMessage =
 			content: string | null
 			tool_calls?: ChatToolCall[]
 	  }
-	| { role: "tool"; tool_call_id: string; name?: string; content: string }
+	| { role: "tool"; tool_call_id: string; content: string }
 
 // AgentPendingQuery is one consent-gated call the agent wants to run that is
 // waiting on the user's verdict. The client renders each as a checkbox in a

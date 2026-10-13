@@ -457,11 +457,11 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 	// (or between two edits) mounts a fresh component instead of reusing
 	// stale state from the previous page.
 	if (path === "/databases/new") {
-		return <DatabaseForm key="/databases/new" mode="create" />
+		return <DatabaseForm key="/databases/new" />
 	}
 	m = path.match(/^\/databases\/([^/]+)\/edit$/)
 	if (m) {
-		return <DatabaseForm key={path} mode="edit" editId={m[1]} />
+		return <DatabaseForm key={path} editId={m[1]} />
 	}
 
 	// APIs (read and write endpoints)

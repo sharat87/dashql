@@ -1,9 +1,7 @@
 import { useEffect, useState } from "preact/hooks"
-import type { ComponentChildren } from "preact"
 import type { AgentThread, ThreadFocus } from "../types"
 import { AgentChat } from "./AgentChat"
 import { listThreads } from "./lib/api"
-import { Tabs } from "./Tabs"
 import { useThread } from "./lib/useThread"
 
 interface EntityAgentPaneProps {
@@ -169,94 +167,4 @@ export function useAgentPane(): [boolean, () => void] {
 			}
 		},
 	]
-}
-
-// AgentPaneClose is the close button at the top right of an edit page's
-// agent pane; AgentPaneOpener the chat bubble pinned to the screen's top
-// right while the pane is hidden. The pane's parent is position-relative.
-function AgentPaneClose({ onClose }: { onClose: () => void }) {
-	return (
-		<button
-			type="button"
-			class="btn-close agent-pane-close"
-			aria-label="Hide the agent"
-			title="Hide the agent"
-			onClick={onClose}
-		/>
-	)
-}
-
-function AgentPaneOpener({ onOpen }: { onOpen: () => void }) {
-	return (
-		<button
-			type="button"
-			class="btn btn-primary agent-pane-open d-print-none"
-			aria-label="Show the agent"
-			title="Show the agent"
-			onClick={onOpen}
-		>
-			<i class="bi bi-chat-dots-fill" />
-		</button>
-	)
-}
-
-// AgentSplitPane is the right half of the database form (dashboards, scripts
-// and APIs use the edit sidebar instead, EditSidebar.tsx): the divider (or,
-// while the pane is hidden, the opener bubble) and the pane itself, with the
-// agent as the first tab (`children` is its EntityAgentPane) and one other
-// tab beside it (the schema). `shown`/`onToggle` come from
-// useAgentPane, which the page keeps so it can also reveal the pane itself.
-// A sibling of the form's pane inside `.query-form-split`.
-export function AgentSplitPane({
-	shown,
-	onToggle,
-	label,
-	activeKey,
-	onTabChange,
-	other,
-	children,
-}: {
-	shown: boolean
-	onToggle: () => void
-	// aria-label of the tab list.
-	label: string
-	activeKey: string
-	onTabChange: (key: string) => void
-	other: {
-		key: string
-		label: string
-		bodyClass?: string
-		children: ComponentChildren
-	}
-	children: ComponentChildren
-}) {
-	return (
-		<>
-			{shown ? (
-				<div class="query-form-divider" aria-hidden="true" />
-			) : (
-				<AgentPaneOpener onOpen={onToggle} />
-			)}
-
-			{shown && (
-				<div class="query-form-pane d-flex flex-column position-relative">
-					<AgentPaneClose onClose={onToggle} />
-					<Tabs
-						label={label}
-						activeKey={activeKey}
-						onTabChange={onTabChange}
-						tabs={[
-							{
-								key: "agent",
-								label: "Agent",
-								bodyClass: "d-flex flex-column",
-								children,
-							},
-							other,
-						]}
-					/>
-				</div>
-			)}
-		</>
-	)
 }

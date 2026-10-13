@@ -49,20 +49,8 @@ export function formatDuration(ms: number): string {
 // to have a name for it; anywhere it doesn't, Intl falls back to a GMT offset,
 // which is exactly the fallback we want anyway.
 export function localTimeZoneAbbr(): string {
-	try {
-		const parts = new Intl.DateTimeFormat(undefined, {
-			timeZoneName: "short",
-		}).formatToParts(new Date())
-		const name = parts.find((p) => p.type === "timeZoneName")?.value
-		if (name) return name
-	} catch {
-		/* ignore; fall through to the offset below */
-	}
-	// Intl unavailable or nameless: build the offset code by hand.
-	const east = -new Date().getTimezoneOffset() // minutes east of UTC now
-	const sign = east >= 0 ? "+" : "-"
-	const abs = Math.abs(east)
-	const hh = Math.floor(abs / 60)
-	const mm = abs % 60
-	return `GMT${sign}${hh}${mm ? `:${String(mm).padStart(2, "0")}` : ""}`
+	const parts = new Intl.DateTimeFormat(undefined, {
+		timeZoneName: "short",
+	}).formatToParts(new Date())
+	return parts.find((p) => p.type === "timeZoneName")?.value ?? ""
 }

@@ -2,7 +2,7 @@ import type { ComponentChildren } from "preact"
 import { useEffect, useState } from "preact/hooks"
 import type { Dashboard, Script } from "../types"
 import { CHANGED_EVENT, listDashboards, listScripts } from "./lib/api"
-import { titleSlug } from "./lib/slug"
+import { detailRoute } from "./lib/slug"
 import { formatDateTime, relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
 import { RunStatus } from "./ScriptDetail"
@@ -99,7 +99,7 @@ export function HomePage() {
 												<td style={{ maxWidth: 0, width: "100%" }}>
 													<a
 														class="text-decoration-none fw-bold d-block text-truncate"
-														href={`/d/${d.id}/${titleSlug(d.title)}`}
+														href={detailRoute(d.id, d.title)}
 													>
 														{d.title}
 													</a>

@@ -7,7 +7,7 @@ const WATCH_INTERVAL_MS = 3000
 
 // A turn was just accepted by the server (useThread raises it on the
 // stream's first event), so the watcher starts following it.
-export const TURN_STARTED_EVENT = "dashql:turn-started"
+const TURN_STARTED_EVENT = "dashql:turn-started"
 export function announceTurnStarted() {
 	window.dispatchEvent(new Event(TURN_STARTED_EVENT))
 }

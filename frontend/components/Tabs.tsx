@@ -42,13 +42,6 @@ interface TabsProps {
  */
 export function Tabs({ label, tabs, activeKey, onTabChange }: TabsProps) {
 	const baseId = useId()
-	// When the key changes to something not in the current tab set
-	// (e.g. the tab list swaps), fall back to the first tab so we don't point
-	// at a body that no longer exists.
-	const activeTab = tabs.some((t) => t.key === activeKey)
-		? activeKey
-		: tabs[0]?.key
-
 	return (
 		<>
 			<div
@@ -57,7 +50,7 @@ export function Tabs({ label, tabs, activeKey, onTabChange }: TabsProps) {
 				aria-label={label}
 			>
 				{tabs.map((tab) => {
-					const selected = tab.key === activeTab
+					const selected = tab.key === activeKey
 					return (
 						<button
 							type="button"
@@ -74,7 +67,7 @@ export function Tabs({ label, tabs, activeKey, onTabChange }: TabsProps) {
 				})}
 			</div>
 			{tabs.map((tab) => {
-				const selected = tab.key === activeTab
+				const selected = tab.key === activeKey
 				return (
 					<div
 						role="tabpanel"

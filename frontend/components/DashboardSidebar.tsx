@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { Dashboard, Database } from "../types"
-import { editRoute } from "./DashboardDetail"
 import { DraftNotice, FormButtons, useDraft } from "./EditSidebar"
 import { EntityAgentPane } from "./EntityAgentPane"
 import {
@@ -10,6 +9,7 @@ import {
 	updateDashboard,
 } from "./lib/api"
 import { CodeEditor } from "./lib/codeEditor"
+import { editRoute } from "./lib/slug"
 import { SchemaBrowser, useDatabases } from "./SchemaPane"
 import { Tabs } from "./Tabs"
 

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks"
 import type { Dashboard } from "../types"
 import { listDashboards } from "./lib/api"
-import { titleSlug } from "./lib/slug"
+import { detailRoute } from "./lib/slug"
 import { formatDateTime, relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
 
@@ -79,7 +79,7 @@ export function DashboardsPage() {
 									<td>
 										<a
 											class="text-decoration-none fw-bold"
-											href={`/d/${d.id}/${titleSlug(d.title)}`}
+											href={detailRoute(d.id, d.title)}
 										>
 											{d.title}
 										</a>

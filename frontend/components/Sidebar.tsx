@@ -8,7 +8,7 @@ import {
 	listScripts,
 	logout,
 } from "./lib/api"
-import { titleSlug } from "./lib/slug"
+import { detailRoute } from "./lib/slug"
 
 interface SidebarProps {
 	path: string
@@ -130,7 +130,7 @@ export function Sidebar({
 					emptyText="No dashboards yet."
 					items={dashboards.items.map((q) => ({
 						key: q.id,
-						href: `/d/${q.id}/${titleSlug(q.title)}`,
+						href: detailRoute(q.id, q.title),
 						icon: "bi-table",
 						label: q.title,
 						active: path === `/d/${q.id}` || path.startsWith(`/d/${q.id}/`),

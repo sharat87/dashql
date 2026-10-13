@@ -212,60 +212,6 @@ export function AgentChat({
 	)
 }
 
-// A short human label for a tool call, shown as muted activity under an
-// assistant message.
-function toolActivityLabel(name: string, argsJson: string): string {
-	switch (name) {
-		case "set_title":
-			return "Set title"
-		case "set_description":
-			return "Set description"
-		case "set_sql":
-			return "Rewrote SQL"
-		case "replace_in_sql":
-			return "Edited SQL"
-		case "set_schedule":
-			return "Set schedule"
-		case "set_code":
-			return "Rewrote code"
-		case "replace_in_code":
-			return "Edited code"
-		case "run_script":
-			return "Wants to run the script"
-		case "database_schema": {
-			try {
-				const args = JSON.parse(argsJson) as { database?: unknown }
-				if (typeof args.database === "string")
-					return `Read schema of ${args.database}`
-			} catch {
-				// fall through to the generic label
-			}
-			return "Read a database schema"
-		}
-		case "execute_sql": {
-			try {
-				const args = JSON.parse(argsJson) as { sql?: unknown }
-				if (typeof args.sql === "string")
-					return `Wants to run: ${args.sql.trim()}`
-			} catch {
-				// fall through to the generic label
-			}
-			return "Wants to run a query"
-		}
-		case "set_param": {
-			try {
-				const args = JSON.parse(argsJson) as { name?: unknown }
-				if (typeof args.name === "string") return `Set param $${args.name}`
-			} catch {
-				// fall through to the generic label
-			}
-			return "Set param"
-		}
-		default:
-			return `Call ${name}`
-	}
-}
-
 // ApprovalList is the inline consent prompt for the pending execute_sql batch.
 // It shows every query the agent wants to run with a checkbox each, so the user
 // checks the ones to allow and submits once. While a submit is in flight (busy)
@@ -310,14 +256,6 @@ function ApprovalList({
 		})
 	}
 
-	function confirmSubmit() {
-		onSubmitApprovals(checked)
-	}
-
-	function confirmDenyAll() {
-		onDenyAll(reason.trim())
-	}
-
 	return (
 		<div class="border rounded px-3 py-2 bg-body-secondary">
 			{/* Working state while a verdict is in flight: the old single-query
@@ -350,7 +288,6 @@ function ApprovalList({
 								type="checkbox"
 								class="form-check-input mt-0"
 								checked={allChecked}
-								disabled={busy}
 								onChange={(e) =>
 									toggleAll((e.target as HTMLInputElement).checked)
 								}
@@ -369,7 +306,6 @@ function ApprovalList({
 										type="checkbox"
 										class="form-check-input mt-1"
 										checked={checked.has(q.toolCallId)}
-										disabled={busy}
 										onChange={() => toggleOne(q.toolCallId)}
 									/>
 									<span class="small text-body-secondary">
@@ -410,8 +346,8 @@ function ApprovalList({
 							<button
 								type="button"
 								class="btn small btn-success"
-								disabled={busy || checked.size === 0}
-								onClick={confirmSubmit}
+								disabled={checked.size === 0}
+								onClick={() => onSubmitApprovals(checked)}
 							>
 								<i class="bi bi-check-lg" />
 								Approve &amp; run {checked.size > 0 ? `(${checked.size})` : ""}
@@ -419,7 +355,6 @@ function ApprovalList({
 							<button
 								type="button"
 								class="btn small btn-outline-danger"
-								disabled={busy}
 								onClick={() => setDenying(true)}
 							>
 								<i class="bi bi-x-lg" />
@@ -438,7 +373,7 @@ function ApprovalList({
 								onKeyDown={(e) => {
 									if (e.key === "Enter") {
 										e.preventDefault()
-										confirmDenyAll()
+										onDenyAll(reason.trim())
 									}
 								}}
 							/>
@@ -446,8 +381,7 @@ function ApprovalList({
 								<button
 									type="button"
 									class="btn small btn-danger"
-									disabled={busy}
-									onClick={confirmDenyAll}
+									onClick={() => onDenyAll(reason.trim())}
 								>
 									<i class="bi bi-send-x" />
 									Deny all &amp; tell agent
@@ -455,7 +389,6 @@ function ApprovalList({
 								<button
 									type="button"
 									class="btn small btn-outline-secondary"
-									disabled={busy}
 									onClick={() => setDenying(false)}
 								>
 									<i class="bi bi-x-lg" />
@@ -538,9 +471,8 @@ function MessageBubble({
 			>
 				{msg.content && <Markdown text={msg.content} />}
 				{toolCalls.map((tc, i) => {
-					const label =
-						labels[tc.id] ??
-						toolActivityLabel(tc.function.name, tc.function.arguments)
+					// The server labels every call it knows (threadState.labels).
+					const label = labels[tc.id] ?? `Call ${tc.function.name}`
 					const result = results[tc.id]
 					const failed =
 						result !== undefined &&
