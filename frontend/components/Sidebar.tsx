@@ -102,7 +102,7 @@ export function Sidebar({
 				<SidebarLink
 					href="/databases"
 					icon="bi-database"
-					active={path === "/" || path.startsWith("/databases")}
+					active={path.startsWith("/databases")}
 				>
 					Databases
 				</SidebarLink>

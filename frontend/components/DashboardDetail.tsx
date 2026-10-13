@@ -96,10 +96,10 @@ export function DashboardDetail({ id, editing }: DashboardDetailProps) {
 					<a
 						role="button"
 						class="btn-outline-secondary align-self-start"
-						href="/"
+						href="/dashboards"
 					>
 						<i class="bi bi-arrow-left" />
-						Back to databases
+						Back to dashboards
 					</a>
 				</div>
 			</div>

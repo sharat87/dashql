@@ -272,6 +272,14 @@ func TestScriptLifecycle(t *testing.T) {
 	if r := runs.Runs[0]; r.Trigger != "schedule" || r.Status != "error" || !strings.Contains(r.Error, "nope") {
 		t.Fatalf("bad scheduled run: %+v", r)
 	}
+	// The list's lastRun carries the failed run's id and error — the home
+	// page's "needs attention" entry and its ?fix= link.
+	if err := json.Unmarshal(do(http.MethodGet, "/api/scripts", "", alice, 200), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if lr := listed.Scripts[0].LastRun; lr == nil || lr.ID != runs.Runs[0].ID || lr.Status != "error" || !strings.Contains(lr.Error, "nope") {
+		t.Fatalf("bad list lastRun: %+v", lr)
+	}
 	var next *time.Time
 	if err := pool.QueryRow(context.Background(), `SELECT next_run_at FROM scripts WHERE id = $1`, sc.ID).Scan(&next); err != nil {
 		t.Fatal(err)

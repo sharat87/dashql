@@ -135,7 +135,7 @@ export interface Script {
 // What the scripts list carries of a script's latest run.
 export type ScriptLastRun = Pick<
 	ScriptRun,
-	"status" | "startedAt" | "durationMs"
+	"id" | "status" | "startedAt" | "durationMs" | "error"
 >
 
 // One call answered by an API's public endpoint (POST /api/q/{name}), newest

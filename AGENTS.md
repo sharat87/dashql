@@ -594,6 +594,12 @@ work.
 - List pages (Databases, Dashboards, Scripts, APIs) run the full width of the
   content area (`container px-4 py-4`, no `maxWidth`), like a dashboard's
   results table. Forms and detail pages stay in a narrow column.
+- `/` is the home page (`HomePage.tsx`), where a login lands: "Needs
+  attention" — every enabled script whose latest run failed, with its error
+  and a `/scripts/{id}/edit?fix={runId}` link — then the dashboards and
+  scripts side by side. It reads only the two list endpoints (the scripts
+  list's `lastRun` carries the run's `id` and `error` for it) and refetches
+  on `dashql:changed`. Databases live at `/databases` only.
 - When a form is opened, focus its first input once it's ready (not while the
   edit-mode loading gate is up). Wire a ref on the first field and focus it in
   a `useEffect` gated on `!loading`; see `DatabaseForm` / `QueryForm`.

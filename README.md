@@ -9,6 +9,10 @@ You configure your databases once. After that everything is authored inside
 the product, in SQL and JavaScript, with an assistant that can write it for
 you.
 
+Signing in lands on **Home**: the enabled scripts whose last run failed,
+each with its error and a "Fix with agent" link that hands that run to the
+agent, then your dashboards and your scripts.
+
 ## The four things you build
 
 ### Databases

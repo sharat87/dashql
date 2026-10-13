@@ -9,6 +9,7 @@ import { ApisPage } from "./ApisPage"
 import { DashboardDetail } from "./DashboardDetail"
 import { DashboardsPage } from "./DashboardsPage"
 import { DatabaseForm } from "./DatabaseForm"
+import { HomePage } from "./HomePage"
 import { DatabasesPage } from "./DatabasesPage"
 import { ForgotPassword } from "./ForgotPassword"
 import { Login } from "./Login"
@@ -437,10 +438,13 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 		return <AgentPage key="agent" threadId={Number(m[1])} />
 	}
 
-	// `/` and `/databases` both land on the Databases page (the workspace's
-	// primary index). `/databases` is what the sidebar links to; `/` is the
-	// post-login landing.
-	if (path === "/" || path === "/databases") {
+	// `/` is the post-login landing: what needs attention, then the
+	// dashboards and scripts (HomePage).
+	if (path === "/") {
+		return <HomePage />
+	}
+
+	if (path === "/databases") {
 		return <DatabasesPage />
 	}
 

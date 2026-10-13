@@ -39,12 +39,15 @@ type Script struct {
 	LastRun *scriptLastRun `json:"lastRun,omitempty"`
 }
 
-// scriptLastRun is the slice of a run the scripts list shows: its outcome and
-// when it happened.
+// scriptLastRun is the slice of a run the scripts list shows: its outcome,
+// when it happened, and — for the home page's "needs attention" list — its id
+// (the ?fix= link) and error.
 type scriptLastRun struct {
+	ID         int64     `json:"id"`
 	Status     string    `json:"status"`
 	StartedAt  time.Time `json:"startedAt"`
 	DurationMs *int64    `json:"durationMs,omitempty"`
+	Error      string    `json:"error"`
 }
 
 // ScriptRun is one execution of a script.
@@ -261,10 +264,10 @@ func (s *Server) routeScriptDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listScripts(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
 		SELECT sc.id, sc.title, sc.description, sc.schedule, sc.enabled, sc.next_run_at,
-		       lr.status, lr.started_at, lr.finished_at
+		       lr.id, lr.status, lr.started_at, lr.finished_at, lr.error
 		FROM scripts sc
 		LEFT JOIN LATERAL (
-			SELECT status, started_at, finished_at
+			SELECT id, status, started_at, finished_at, error
 			FROM script_runs WHERE script_id = sc.id ORDER BY id DESC LIMIT 1
 		) lr ON true
 		WHERE sc.user_id = $1
@@ -279,15 +282,16 @@ func (s *Server) listScripts(w http.ResponseWriter, r *http.Request) {
 	list := []Script{}
 	for rows.Next() {
 		var sc Script
-		var lrStatus *string
+		var lrID *int64
+		var lrStatus, lrError *string
 		var lrStarted, lrFinished *time.Time
 		if err := rows.Scan(&sc.ID, &sc.Title, &sc.Description, &sc.Schedule, &sc.Enabled, &sc.NextRunAt,
-			&lrStatus, &lrStarted, &lrFinished); err != nil {
+			&lrID, &lrStatus, &lrStarted, &lrFinished, &lrError); err != nil {
 			writeErr(w, err)
 			return
 		}
 		if lrStatus != nil {
-			lr := scriptLastRun{Status: *lrStatus, StartedAt: *lrStarted}
+			lr := scriptLastRun{ID: *lrID, Status: *lrStatus, StartedAt: *lrStarted, Error: *lrError}
 			if lrFinished != nil {
 				ms := lrFinished.Sub(lr.StartedAt).Milliseconds()
 				lr.DurationMs = &ms
