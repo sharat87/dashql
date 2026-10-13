@@ -331,7 +331,14 @@ work.
   `replaceState`): the params the tables last ran with as `p.{name}`
   (applied values, not ones still being typed; defaults are left out) and
   each table's sort and page as `t{position}={col}.{dir}.{offset}`. A
-  reload, a bookmark or a shared link shows the same view.
+  reload, a bookmark or a shared link shows the same view. Every
+  `dashql:changed` (an agent turn's end, a Form save) reloads the row
+  (`DashboardDetail.tsx`): new code restarts every table from its first
+  page, and unchanged code re-runs each as it stands — same params, sort
+  and page — because the turn may have changed the data instead (an
+  approved `execute_sql`). That is why the agent has no "refresh the view"
+  tool. A table whose delete or edit dialog is open waits for it to close,
+  since the dialog holds row positions of the page on screen.
 - Export (`dashboard_export.go`): each table's footer has a CSV button. A
   SQL table downloads through `/export` — `/run`'s read-only transaction,
   params and sort, no paging, rows streamed through `encoding/csv` as they

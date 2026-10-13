@@ -40,7 +40,9 @@ interface DashboardDetailProps {
 // The dashboard page: the live, saved dashboard, and — while editing — the
 // sidebar beside it (EditSidebar.tsx has the shape). The row is reloaded on
 // every CHANGED_EVENT (an agent turn, a save from the Form tab) and the view
-// shows the new version; it stays mounted when the sidebar opens or closes,
+// shows the new version — or, when the row is the same, re-runs its tables
+// as they stand, since a turn may have changed the data instead (`loads`).
+// It stays mounted when the sidebar opens or closes,
 // so param values survive. What the view shows — the applied params, each
 // table's sort and page — is also in the URL (see useDashboardRun), so a
 // reload or a shared link shows the same thing.
@@ -49,6 +51,8 @@ export function DashboardDetail({ id, editing }: DashboardDetailProps) {
 	const [loading, setLoading] = useState(id !== undefined)
 	const [error, setError] = useState("")
 	const [version, setVersion] = useState(0)
+	// Counts completed loads of the row, so the view can react to each one.
+	const [loads, setLoads] = useState(0)
 	const [setFormDirty, confirmClose] = useConfirmDiscard()
 	usePageTitle(id === undefined ? "New dashboard" : (dashboard?.title ?? null))
 
@@ -65,6 +69,7 @@ export function DashboardDetail({ id, editing }: DashboardDetailProps) {
 			.then((d) => {
 				if (cancelled) return
 				setDashboard(d)
+				setLoads((n) => n + 1)
 				setError("")
 				setLoading(false)
 			})
@@ -119,6 +124,7 @@ export function DashboardDetail({ id, editing }: DashboardDetailProps) {
 					{dashboard ? (
 						<LiveDashboard
 							dashboard={dashboard}
+							loads={loads}
 							editing={editing}
 							onClose={confirmClose}
 						/>
@@ -140,13 +146,16 @@ export function DashboardDetail({ id, editing }: DashboardDetailProps) {
 // The live dashboard: a fixed header + parameter form on top and a scrolling
 // pane of widgets beneath (the shared DashboardView), run against the saved
 // dashboard. A reload that changed the row reruns every table from its first
-// page.
+// page; one that did not reruns each as it stands (same params, sort and
+// page), which is how data an agent turn changed reaches the screen.
 function LiveDashboard({
 	dashboard,
+	loads,
 	editing,
 	onClose,
 }: {
 	dashboard: Dashboard
+	loads: number
 	editing: boolean
 	onClose: (e: Event) => void
 }) {
@@ -169,12 +178,14 @@ function LiveDashboard({
 		})
 	}, [params])
 
-	const shownVersion = useRef(dashboard.updatedAt)
+	const shown = useRef({ loads, updatedAt: dashboard.updatedAt })
 	useEffect(() => {
-		if (dashboard.updatedAt === shownVersion.current) return
-		shownVersion.current = dashboard.updatedAt
-		run.restart()
-	}, [dashboard.updatedAt])
+		if (loads === shown.current.loads) return
+		const changed = dashboard.updatedAt !== shown.current.updatedAt
+		shown.current = { loads, updatedAt: dashboard.updatedAt }
+		if (changed) run.restart()
+		else run.refresh()
+	}, [loads])
 
 	return (
 		<DashboardView

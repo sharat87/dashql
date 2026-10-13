@@ -485,7 +485,7 @@ function TableWidget({
 	// and again on every later bump: Apply (`reset: true`) also resets this
 	// table's sort/page to the first page; Refresh (`reset: false`) reruns it
 	// exactly as it stands.
-	useEffect(() => {
+	function runEpoch() {
 		if (epoch.reset) {
 			setSort(null)
 			setOffset(0)
@@ -493,8 +493,29 @@ function TableWidget({
 		} else {
 			void doRun(sort, offset)
 		}
+	}
+
+	// A bump can arrive on its own (an agent turn ended) while the delete or
+	// edit dialog is open. Those hold row indices into the page on screen, so
+	// the run waits for the dialog to close rather than swap the rows under it.
+	const epochPending = useRef(false)
+	useEffect(() => {
+		if (deleting || editing !== null) {
+			epochPending.current = true
+			return
+		}
+		runEpoch()
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [epoch.n])
+
+	function closeDialog() {
+		setDeleting(null)
+		setEditing(null)
+		if (epochPending.current) {
+			epochPending.current = false
+			runEpoch()
+		}
+	}
 
 	// Clicking a column header cycles the sort on that column: none → asc →
 	// desc → none. Any sort change resets the page to the first row.
@@ -526,6 +547,11 @@ function TableWidget({
 		await act(action, rows)
 		setDeleting(null)
 		setEditing(null)
+		if (epochPending.current) {
+			epochPending.current = false
+			runEpoch()
+			return
+		}
 		await doRun(sort, offset)
 	}
 
@@ -578,7 +604,7 @@ function TableWidget({
 			{result && deleting && (
 				<ConfirmDelete
 					count={deleting.length}
-					onClose={() => setDeleting(null)}
+					onClose={closeDialog}
 					onConfirm={() =>
 						applyAction(
 							"delete",
@@ -592,7 +618,7 @@ function TableWidget({
 					result={result}
 					row={editing}
 					fields={widget.edit ?? []}
-					onClose={() => setEditing(null)}
+					onClose={closeDialog}
 					onSave={(row) => applyAction("update", [row])}
 				/>
 			)}
