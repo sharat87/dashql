@@ -265,7 +265,7 @@ export function DashboardView({
 								</tr>
 							))}
 							<tr class="d-print-none">
-								<td colspan="2">
+								<td colSpan={2}>
 									<button
 										type="submit"
 										class="btn btn-primary small"
@@ -1386,17 +1386,14 @@ function fracDigits(v: unknown): number {
 	if (!Number.isFinite(n) || n === 0) return 0
 	const s = n.toString().toLowerCase()
 	const e = s.indexOf("e")
-	let frac: number
+	let mantissa = s
 	let exp = 0
-	if (e === -1) {
-		const dot = s.indexOf(".")
-		frac = dot === -1 ? 0 : s.length - dot - 1
-	} else {
-		frac = s.slice(0, e)
+	if (e !== -1) {
+		mantissa = s.slice(0, e)
 		exp = parseInt(s.slice(e + 1), 10)
-		const dot = frac.indexOf(".")
-		frac = dot === -1 ? 0 : frac.length - dot - 1
 	}
+	const dot = mantissa.indexOf(".")
+	const frac = dot === -1 ? 0 : mantissa.length - dot - 1
 	return Math.max(0, frac - exp)
 }
 

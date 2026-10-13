@@ -30,7 +30,7 @@ interface CodeEditorProps {
 	placeholder?: string
 	spellcheck?: boolean
 	autocomplete?: string
-	autocapitalize?: string
+	autocapitalize?: "off" | "none" | "on" | "sentences" | "words" | "characters"
 	style?: JSX.CSSProperties
 }
 

@@ -75,7 +75,7 @@ export function Modal({ title, onClose, children }: ModalProps) {
 		// biome-ignore lint/a11y/useKeyWithClickEvents: backdrop is a passive region, Escape covers keyboard.
 		<div
 			class="modal d-block"
-			tabindex="-1"
+			tabIndex={-1}
 			role="dialog"
 			aria-modal="true"
 			aria-label={title}

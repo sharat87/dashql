@@ -18,7 +18,6 @@ import type {
 	Dashboard,
 	Database,
 	InboundEmail,
-	Param,
 	RunOptions,
 	RunResult,
 	SchemaTable,
@@ -144,25 +143,39 @@ export async function logout(): Promise<void> {
 // one (a dashboard widget id from an older version of its code). Announcing
 // a change makes every page refetch what it shows, so the stale copy is
 // replaced at once; the error still reaches the caller.
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
+//
+// `send` is the one place a session-authed call is made: it sends `body` as
+// JSON and answers the Response of a success, so a caller that wants
+// something other than JSON (a file, a stream) reads it itself.
+interface JsonInit {
+	method?: string
+	body?: unknown
+}
+
+async function send(url: string, init: JsonInit = {}): Promise<Response> {
 	const res = await fetch(url, {
-		...init,
+		method: init.method,
 		headers:
-			init?.body === undefined
+			init.body === undefined
 				? undefined
 				: { "Content-Type": "application/json" },
-		body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+		body: init.body === undefined ? undefined : JSON.stringify(init.body),
 	})
 	if (res.status === 401) {
 		window.location.assign("/login")
 		throw new Error("Session expired")
 	}
-	const data = await res.json().catch(() => null)
 	if (!res.ok) {
+		const data = await res.json().catch(() => null)
 		if (res.status === 412) announceChanged()
 		throw new Error(data?.error || `request failed (${res.status})`)
 	}
-	return data as T
+	return res
+}
+
+async function request<T>(url: string, init?: JsonInit): Promise<T> {
+	const res = await send(url, init)
+	return (await res.json().catch(() => null)) as T
 }
 
 // The spec payload shared by create and update. Dashboards carry no name and
@@ -241,20 +254,10 @@ export async function exportDashboard(
 		sort?: SortSpec
 	},
 ): Promise<void> {
-	const res = await fetch(`/api/dashboards/${id}/export`, {
+	const res = await send(`/api/dashboards/${id}/export`, {
 		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(body),
+		body,
 	})
-	if (res.status === 401) {
-		window.location.assign("/login")
-		throw new Error("Session expired")
-	}
-	if (!res.ok) {
-		const data = await res.json().catch(() => null)
-		if (res.status === 412) announceChanged()
-		throw new Error(data?.error || `export failed (${res.status})`)
-	}
 	const disposition = res.headers.get("Content-Disposition") ?? ""
 	const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "export.csv"
 	saveFile(await res.blob(), name)
@@ -648,22 +651,13 @@ export async function threadChat(
 	},
 	onEvent: (ev: ThreadEvent) => void,
 ): Promise<void> {
-	const res = await fetch("/api/agent/threads/chat", {
+	const res = await send("/api/agent/threads/chat", {
 		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({
+		body: {
 			...body,
 			clientTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-		}),
+		},
 	})
-	if (res.status === 401) {
-		window.location.assign("/login")
-		throw new Error("Session expired")
-	}
-	if (!res.ok) {
-		const data = await res.json().catch(() => null)
-		throw new Error(data?.error || `request failed (${res.status})`)
-	}
 	if (!res.body) throw new Error("no response body")
 	const reader = res.body.getReader()
 	const decoder = new TextDecoder()
