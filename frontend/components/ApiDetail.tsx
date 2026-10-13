@@ -9,17 +9,19 @@ import {
 } from "./EditSidebar"
 import {
 	CHANGED_EVENT,
+	announceChanged,
 	deleteApi,
 	getApi,
 	listApiCalls,
 	regenerateApiKey,
 } from "./lib/api"
+import { navigate } from "./lib/router"
 import { formatDateTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
 
 interface ApiDetailProps {
 	// Absent on /apis/new, where there is nothing to show yet.
-	id?: string
+	id?: number
 	// Whether the sidebar is open (/apis/{id}/edit).
 	editing: boolean
 }
@@ -40,7 +42,7 @@ export function ApiDetail({ id, editing }: ApiDetailProps) {
 
 	// Both fetched together so the page never shows one without the other.
 	const load = () =>
-		Promise.all([getApi(id as string), listApiCalls(id as string)])
+		Promise.all([getApi(id as number), listApiCalls(id as number)])
 
 	useEffect(() => {
 		if (id === undefined) return
@@ -205,7 +207,8 @@ function DeleteButton({ id }: { id: number }) {
 				try {
 					await deleteApi(id)
 					// After deleting, land on the APIs list.
-					window.location.assign("/apis")
+					navigate("/apis")
+					announceChanged()
 				} catch (err) {
 					// Surface the failure loudly rather than silently swallow it.
 					window.alert(err instanceof Error ? err.message : "Delete failed")

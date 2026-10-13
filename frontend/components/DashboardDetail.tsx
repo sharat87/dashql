@@ -14,7 +14,7 @@ import { usePageTitle } from "./lib/title"
 
 interface DashboardDetailProps {
 	// Absent on /d/new, where there is nothing to view yet.
-	id?: string
+	id?: number
 	// Whether the sidebar is open: the URL says so (/edit), so a plain link to
 	// a dashboard always opens it clean.
 	editing: boolean

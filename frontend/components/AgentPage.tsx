@@ -9,6 +9,7 @@ import {
 	getScript,
 	listThreads,
 } from "./lib/api"
+import { navigate } from "./lib/router"
 import { relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
 import { useThread } from "./lib/useThread"
@@ -69,21 +70,12 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 	} | null>(null)
 	const [focusMissing, setFocusMissing] = useState(false)
 
-	// Moves the URL without a page load and tells the router (App listens
-	// for popstate), so the sidebar and the route-following effect below
-	// see the new path.
-	function go(to: string, replace = false) {
-		if (replace) window.history.replaceState({}, "", to)
-		else window.history.pushState({}, "", to)
-		window.dispatchEvent(new PopStateEvent("popstate"))
-	}
-
 	const chat = useThread({
 		onCreated: (t) => {
 			// The first message created the thread: give it its URL and a
 			// place at the top of the list.
 			setThreads((ts) => [t, ...ts])
-			go(`/agent/${t.id}`, true)
+			navigate(`/agent/${t.id}`, { replace: true })
 		},
 		onTurnEnd: (t) =>
 			setThreads((ts) => [
@@ -178,7 +170,7 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 		try {
 			await deleteThread(t.id)
 			setThreads((ts) => ts.filter((x) => x.id !== t.id))
-			if (t.id === threadId) go("/agent")
+			if (t.id === threadId) navigate("/agent")
 		} catch (err) {
 			window.alert(err instanceof Error ? err.message : "Delete failed")
 		}

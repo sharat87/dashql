@@ -3,6 +3,7 @@ import type { SchemaTable } from "../types"
 import { DatabaseConsole } from "./DatabaseConsole"
 import { EntityAgentPane, useAgentPane } from "./EntityAgentPane"
 import {
+	announceChanged,
 	createDatabase,
 	type DatabaseSpec,
 	deleteDatabase,
@@ -10,6 +11,7 @@ import {
 	getSchema,
 	updateDatabase,
 } from "./lib/api"
+import { navigate } from "./lib/router"
 import { usePageTitle } from "./lib/title"
 import { Modal } from "./Modal"
 import { SchemaPane } from "./SchemaPane"
@@ -17,7 +19,7 @@ import { Tabs } from "./Tabs"
 
 interface DatabaseFormProps {
 	// The database being edited; absent on /databases/new.
-	editId?: string
+	editId?: number
 }
 
 // Parses a `postgres://` or `postgresql://` connection URL into the fields
@@ -161,7 +163,7 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 		setSchemaLoading(true)
 		setSchemaError("")
 
-		getSchema(Number(editId))
+		getSchema(editId)
 			.then((tables) => {
 				if (cancelled) return
 				setSchema(tables)
@@ -228,7 +230,8 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 		try {
 			if (editId) await updateDatabase(editId, spec)
 			else await createDatabase(spec)
-			window.location.assign("/databases")
+			navigate("/databases")
+			announceChanged()
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Failed to save database")
 		} finally {
@@ -242,7 +245,8 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 		setDeleting(true)
 		try {
 			await deleteDatabase(editId)
-			window.location.assign("/databases")
+			navigate("/databases")
+			announceChanged()
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Failed to delete database")
 			setDeleting(false)
@@ -512,7 +516,7 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 										bodyClass: "d-flex flex-column",
 										children: (
 											<EntityAgentPane
-												focus={{ kind: "database", id: Number(editId) }}
+												focus={{ kind: "database", id: editId }}
 												onChanged={() => setSchemaVersion((v) => v + 1)}
 												intro="Ask me to write a query for the console, explain this database's schema, or change it — add a column, create or drop an index, write or edit a trigger. Anything I run myself I show you first and run only after you approve."
 												placeholder="What should we look at or change?"

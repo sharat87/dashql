@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks"
 import type { User } from "../types"
 import { AuthShell } from "./AuthShell"
 import { logout, resendVerification, verifyEmail } from "./lib/api"
+import { takeQuery } from "./lib/urlState"
 import { usePageTitle } from "./lib/title"
 
 interface VerifyEmailProps {
@@ -22,10 +23,8 @@ export function VerifyEmail({ signedIn, onVerified }: VerifyEmailProps) {
 	const [error, setError] = useState("")
 
 	useEffect(() => {
-		const token = new URLSearchParams(window.location.search).get("token")
-		// Drop the token from the address bar and history right away: it is
-		// a secret, and nothing else on this page needs the query string.
-		window.history.replaceState(null, "", window.location.pathname)
+		// Dropped from the address bar and history right away: it is a secret.
+		const token = takeQuery("token")
 		if (!token) {
 			setStatus("missing")
 			return

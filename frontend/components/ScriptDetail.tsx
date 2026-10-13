@@ -9,6 +9,7 @@ import {
 } from "./EditSidebar"
 import {
 	CHANGED_EVENT,
+	announceChanged,
 	deleteScript,
 	getScript,
 	getScriptStorage,
@@ -18,13 +19,15 @@ import {
 	regenerateEmailToken,
 	runScript,
 } from "./lib/api"
+import { navigate } from "./lib/router"
 import { formatDateTime, formatDuration, relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
+import { takeQuery } from "./lib/urlState"
 import { ScriptSidebar } from "./ScriptSidebar"
 
 interface ScriptDetailProps {
 	// Absent on /scripts/new, where there is nothing to show yet.
-	id?: string
+	id?: number
 	// Whether the sidebar is open (/scripts/{id}/edit).
 	editing: boolean
 }
@@ -64,7 +67,7 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 	// Everything the page shows, fetched together so runs, their receipts and
 	// storage never disagree.
 	const load = () => {
-		const sid = id as string
+		const sid = id as number
 		return Promise.all([
 			getScript(sid),
 			listScriptRuns(sid),
@@ -137,16 +140,8 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 	// param is dropped from the URL straight away so a reload doesn't resend.
 	useEffect(() => {
 		if (!runs) return
-		const params = new URLSearchParams(window.location.search)
-		const fix = params.get("fix")
+		const fix = takeQuery("fix")
 		if (fix === null) return
-		params.delete("fix")
-		const qs = params.toString()
-		window.history.replaceState(
-			window.history.state,
-			"",
-			window.location.pathname + (qs ? `?${qs}` : "") + window.location.hash,
-		)
 		const run = runs.find((r) => String(r.id) === fix)
 		if (run) {
 			setFixError("")
@@ -973,8 +968,9 @@ function DeleteButton({ id }: { id: number }) {
 				setBusy(true)
 				try {
 					await deleteScript(id)
-					// Full reload so the sidebar's script list refreshes too.
-					window.location.assign("/scripts")
+					navigate("/scripts")
+					// The sidebar's script list refetches on it.
+					announceChanged()
 				} catch (err) {
 					window.alert(err instanceof Error ? err.message : "Delete failed")
 					setBusy(false)

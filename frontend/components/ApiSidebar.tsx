@@ -3,6 +3,7 @@ import type { Api, Database } from "../types"
 import { DraftNotice, FormButtons, useDraft } from "./EditSidebar"
 import { EntityAgentPane } from "./EntityAgentPane"
 import { announceChanged, createApi, updateApi } from "./lib/api"
+import { navigate } from "./lib/router"
 import { CodeEditor } from "./lib/codeEditor"
 import { SchemaBrowser, useDatabases } from "./SchemaPane"
 import { Tabs } from "./Tabs"
@@ -37,7 +38,7 @@ export function ApiSidebar({
 					children: (
 						<EntityAgentPane
 							focus={{ kind: "api", id: api?.id ?? 0 }}
-							onCreated={(id) => window.location.assign(`/apis/${id}/edit`)}
+							onCreated={(id) => navigate(`/apis/${id}/edit`)}
 							intro={
 								api
 									? "Tell me what this endpoint should return or record. I write the SELECT (or INSERT/UPDATE/DELETE) and its $parameters directly — the page beside me follows — keep the title and description right, and can read the data (with your approval) to check what I'm writing against."
@@ -148,7 +149,8 @@ function ApiForm({
 				announceChanged()
 			} else {
 				const res = await createApi(spec)
-				window.location.assign(`/apis/${res.api.id}/edit`)
+				navigate(`/apis/${res.api.id}/edit`)
+				announceChanged()
 			}
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Failed to save API")

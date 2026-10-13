@@ -16,7 +16,7 @@ export function DatabaseConsole({
 	active,
 	onRan,
 }: {
-	databaseId: string
+	databaseId: number
 	// Whether the console's tab is showing: the editor re-measures and takes
 	// focus when it becomes visible.
 	active: boolean

@@ -208,13 +208,13 @@ export function createDashboard(
 	})
 }
 
-export async function getDashboard(id: number | string): Promise<Dashboard> {
+export async function getDashboard(id: number): Promise<Dashboard> {
 	const d = await request<{ dashboard: Dashboard }>(`/api/dashboards/${id}`)
 	return d.dashboard
 }
 
 export async function updateDashboard(
-	id: number | string,
+	id: number,
 	spec: DashboardSpec,
 ): Promise<Dashboard> {
 	const d = await request<{ dashboard: Dashboard }>(`/api/dashboards/${id}`, {
@@ -224,17 +224,14 @@ export async function updateDashboard(
 	return d.dashboard
 }
 
-export async function deleteDashboard(id: number | string): Promise<void> {
+export async function deleteDashboard(id: number): Promise<void> {
 	await request<{ ok: true }>(`/api/dashboards/${id}`, { method: "DELETE" })
 }
 
 // runDashboard runs one table of a saved dashboard: the flat params object,
 // an optional server-side sort, and the offset of the page wanted (the
 // server sets the page size and reports it as the result's `limit`).
-export function runDashboard(
-	id: number | string,
-	opts: RunOptions,
-): Promise<RunResult> {
+export function runDashboard(id: number, opts: RunOptions): Promise<RunResult> {
 	return request<RunResult>(`/api/dashboards/${id}/run`, {
 		method: "POST",
 		body: opts,
@@ -247,7 +244,7 @@ export function runDashboard(
 // body is saved through a blob URL; a refusal (too many rows, a bad query)
 // is still a JSON error, thrown with its message.
 export async function exportDashboard(
-	id: number | string,
+	id: number,
 	body: {
 		widget: string
 		params: Record<string, unknown>
@@ -282,7 +279,7 @@ export function saveFile(blob: Blob, name: string) {
 // every row in one transaction, and refuses (changing nothing) if any row
 // matches other than exactly one database row.
 export function dashboardAction(
-	id: number | string,
+	id: number,
 	body: {
 		widget: string
 		action: "delete" | "update"
@@ -324,15 +321,12 @@ export function createApi(spec: ApiSpec): Promise<CreateApiResult> {
 	})
 }
 
-export async function getApi(id: number | string): Promise<Api> {
+export async function getApi(id: number): Promise<Api> {
 	const d = await request<{ api: Api }>(`/api/apis/${id}`)
 	return d.api
 }
 
-export async function updateApi(
-	id: number | string,
-	spec: ApiSpec,
-): Promise<Api> {
+export async function updateApi(id: number, spec: ApiSpec): Promise<Api> {
 	const d = await request<{ api: Api }>(`/api/apis/${id}`, {
 		method: "PUT",
 		body: spec,
@@ -340,11 +334,11 @@ export async function updateApi(
 	return d.api
 }
 
-export async function deleteApi(id: number | string): Promise<void> {
+export async function deleteApi(id: number): Promise<void> {
 	await request<{ ok: true }>(`/api/apis/${id}`, { method: "DELETE" })
 }
 
-export async function regenerateApiKey(id: number | string): Promise<string> {
+export async function regenerateApiKey(id: number): Promise<string> {
 	const d = await request<{ apiKey: string }>(
 		`/api/apis/${id}/regenerate-key`,
 		{ method: "POST" },
@@ -354,7 +348,7 @@ export async function regenerateApiKey(id: number | string): Promise<string> {
 
 // listApiCalls lists the endpoint's answered calls, newest first (at most
 // 20).
-export async function listApiCalls(id: number | string): Promise<ApiCall[]> {
+export async function listApiCalls(id: number): Promise<ApiCall[]> {
 	const d = await request<{ calls: ApiCall[] }>(`/api/apis/${id}/calls`)
 	return d.calls
 }
@@ -383,13 +377,13 @@ export async function createDatabase(spec: DatabaseSpec): Promise<void> {
 	})
 }
 
-export async function getDatabase(id: number | string): Promise<Database> {
+export async function getDatabase(id: number): Promise<Database> {
 	const d = await request<{ database: Database }>(`/api/databases/${id}`)
 	return d.database
 }
 
 export async function updateDatabase(
-	id: number | string,
+	id: number,
 	spec: DatabaseSpec,
 ): Promise<Database> {
 	const d = await request<{ database: Database }>(`/api/databases/${id}`, {
@@ -399,7 +393,7 @@ export async function updateDatabase(
 	return d.database
 }
 
-export async function deleteDatabase(id: number | string): Promise<void> {
+export async function deleteDatabase(id: number): Promise<void> {
 	await request<{ ok: true }>(`/api/databases/${id}`, { method: "DELETE" })
 }
 
@@ -487,7 +481,7 @@ export interface ConsoleResult {
 // queryDatabase runs SQL the owner typed against their own database (the
 // database page's console): any statements, one transaction.
 export async function queryDatabase(
-	databaseId: number | string,
+	databaseId: number,
 	sql: string,
 ): Promise<ConsoleResult> {
 	return request<ConsoleResult>(`/api/databases/${databaseId}/query`, {
@@ -518,13 +512,13 @@ export async function createScript(spec: ScriptSpec): Promise<Script> {
 	return d.script
 }
 
-export async function getScript(id: number | string): Promise<Script> {
+export async function getScript(id: number): Promise<Script> {
 	const d = await request<{ script: Script }>(`/api/scripts/${id}`)
 	return d.script
 }
 
 export async function updateScript(
-	id: number | string,
+	id: number,
 	spec: ScriptSpec,
 ): Promise<Script> {
 	const d = await request<{ script: Script }>(`/api/scripts/${id}`, {
@@ -534,31 +528,27 @@ export async function updateScript(
 	return d.script
 }
 
-export async function deleteScript(id: number | string): Promise<void> {
+export async function deleteScript(id: number): Promise<void> {
 	await request<{ ok: true }>(`/api/scripts/${id}`, { method: "DELETE" })
 }
 
 // runScript starts a manual run in the background and returns its "running"
 // row; poll listScriptRuns to watch it finish.
-export async function runScript(id: number | string): Promise<ScriptRun> {
+export async function runScript(id: number): Promise<ScriptRun> {
 	const d = await request<{ run: ScriptRun }>(`/api/scripts/${id}/run`, {
 		method: "POST",
 	})
 	return d.run
 }
 
-export async function listScriptRuns(
-	id: number | string,
-): Promise<ScriptRun[]> {
+export async function listScriptRuns(id: number): Promise<ScriptRun[]> {
 	const d = await request<{ runs: ScriptRun[] }>(`/api/scripts/${id}/runs`)
 	return d.runs
 }
 
 // listScriptEmails lists the script's inbound mail, newest first (at most
 // 20), each with what it did — started a run, or why it didn't.
-export async function listScriptEmails(
-	id: number | string,
-): Promise<InboundEmail[]> {
+export async function listScriptEmails(id: number): Promise<InboundEmail[]> {
 	const d = await request<{ emails: InboundEmail[] }>(
 		`/api/scripts/${id}/emails`,
 	)
@@ -567,9 +557,7 @@ export async function listScriptEmails(
 
 // regenerateEmailToken mints a new inbound address for the script and returns
 // the full address once; the old one stops matching immediately.
-export async function regenerateEmailToken(
-	id: number | string,
-): Promise<string> {
+export async function regenerateEmailToken(id: number): Promise<string> {
 	const d = await request<{ emailAddress: string }>(
 		`/api/scripts/${id}/regenerate-email`,
 		{ method: "POST" },
@@ -580,7 +568,7 @@ export async function regenerateEmailToken(
 // getScriptStorage returns every $storage key the script has set, with its
 // current JSON value.
 export async function getScriptStorage(
-	id: number | string,
+	id: number,
 ): Promise<Record<string, unknown>> {
 	const d = await request<{ storage: Record<string, unknown> }>(
 		`/api/scripts/${id}/storage`,
@@ -591,7 +579,7 @@ export async function getScriptStorage(
 // putScriptStorage sets the given keys (a null value clears that key; other
 // keys are left untouched) and returns the whole store as it stands after.
 export async function putScriptStorage(
-	id: number | string,
+	id: number,
 	values: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
 	const d = await request<{ storage: Record<string, unknown> }>(
@@ -613,17 +601,17 @@ export async function listThreads(focus?: ThreadFocus): Promise<AgentThread[]> {
 	return data.threads
 }
 
-export function getThread(id: number | string): Promise<ThreadState> {
+export function getThread(id: number): Promise<ThreadState> {
 	return request<ThreadState>(`/api/agent/threads/${id}`)
 }
 
-export async function deleteThread(id: number | string): Promise<void> {
+export async function deleteThread(id: number): Promise<void> {
 	await request(`/api/agent/threads/${id}`, { method: "DELETE" })
 }
 
 // stopThread cancels the thread's running turn. It ends after its current
 // step and the transcript is saved as it stands.
-export async function stopThread(id: number | string): Promise<void> {
+export async function stopThread(id: number): Promise<void> {
 	await request(`/api/agent/threads/${id}/stop`, { method: "POST" })
 }
 

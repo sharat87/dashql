@@ -9,6 +9,7 @@ import {
 	updateDashboard,
 } from "./lib/api"
 import { CodeEditor } from "./lib/codeEditor"
+import { navigate } from "./lib/router"
 import { editRoute } from "./lib/slug"
 import { SchemaBrowser, useDatabases } from "./SchemaPane"
 import { Tabs } from "./Tabs"
@@ -67,7 +68,7 @@ export function DashboardSidebar({
 							focus={{ kind: "dashboard", id: dashboard?.id ?? 0 }}
 							prompt={fixPrompt}
 							onPromptSent={() => setFixPrompt("")}
-							onCreated={(id) => window.location.assign(editRoute(id, ""))}
+							onCreated={(id) => navigate(editRoute(id, ""))}
 							intro={
 								dashboard
 									? "Ask me to change this dashboard. I edit it directly, and the view beside me shows each new version. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
@@ -171,12 +172,13 @@ function DashboardForm({
 		setSaving(true)
 		try {
 			if (dashboard) {
-				await updateDashboard(String(dashboard.id), spec)
+				await updateDashboard(dashboard.id, spec)
 				draft.saved()
 				announceChanged()
 			} else {
 				const res = await createDashboard(spec)
-				window.location.assign(editRoute(res.dashboard.id, title))
+				navigate(editRoute(res.dashboard.id, title))
+				announceChanged()
 			}
 		} catch (err) {
 			setSaveError(
@@ -192,8 +194,9 @@ function DashboardForm({
 		if (!window.confirm("Delete this dashboard?")) return
 		setDeleting(true)
 		try {
-			await deleteDashboard(String(dashboard.id))
-			window.location.assign("/dashboards")
+			await deleteDashboard(dashboard.id)
+			navigate("/dashboards")
+			announceChanged()
 		} catch (err) {
 			setError(
 				err instanceof Error ? err.message : "Failed to delete dashboard",

@@ -10,6 +10,7 @@ import {
 } from "./lib/api"
 import { SharedAccount, sharedAccount } from "./lib/connections"
 import { usePageTitle } from "./lib/title"
+import { takeQuery } from "./lib/urlState"
 import { Modal } from "./Modal"
 
 // The Connections page: the named credentials code uses as
@@ -25,23 +26,6 @@ type Dialog =
 	| { type: "replace"; connection: Connection }
 	| { type: "delete"; connection: Connection }
 
-// takeURLParam reads `?error=` or `?warning=` — where the server's OAuth
-// callback lands a failure, or a reconnect that changed the account — and
-// drops it from the URL, so a reload doesn't show it again.
-function takeURLParam(name: string): string {
-	const params = new URLSearchParams(window.location.search)
-	const value = params.get(name)
-	if (value === null) return ""
-	params.delete(name)
-	const qs = params.toString()
-	window.history.replaceState(
-		window.history.state,
-		"",
-		window.location.pathname + (qs ? `?${qs}` : "") + window.location.hash,
-	)
-	return value
-}
-
 function message(err: unknown, fallback: string): string {
 	return err instanceof Error ? err.message : fallback
 }
@@ -56,13 +40,13 @@ export function ConnectionsPage() {
 	const [providers, setProviders] = useState<ConnectionProvider[]>([])
 	const [loaded, setLoaded] = useState(false)
 	const [error, setError] = useState("")
-	const [warning, setWarning] = useState(() => takeURLParam("warning"))
+	const [warning, setWarning] = useState(() => takeQuery("warning") ?? "")
 	const [dialog, setDialog] = useState<Dialog | null>(null)
 	// The oauth connection whose Reconnect is on its way to the provider.
 	const [reconnecting, setReconnecting] = useState<number | null>(null)
 
 	useEffect(() => {
-		const urlError = takeURLParam("error")
+		const urlError = takeQuery("error") ?? ""
 		load().then(() => {
 			if (urlError) setError(urlError)
 		})

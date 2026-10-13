@@ -1,5 +1,4 @@
-import type { RefObject } from "preact"
-import { useCallback, useEffect, useRef, useState } from "preact/hooks"
+import { useEffect, useRef, useState } from "preact/hooks"
 import type { AgentThread, User } from "../types"
 import { AccountPage } from "./AccountPage"
 import { AgentNotices } from "./AgentNotices"
@@ -16,6 +15,7 @@ import { ForgotPassword } from "./ForgotPassword"
 import { Login } from "./Login"
 import { useAgentWatch } from "./lib/agentWatch"
 import { fetchMe } from "./lib/api"
+import { navigate, usePath } from "./lib/router"
 import { usePageTitle } from "./lib/title"
 import { ResetPassword } from "./ResetPassword"
 import { ScriptDetail } from "./ScriptDetail"
@@ -32,110 +32,12 @@ function clamp(n: number, min: number, max: number) {
 	return Math.max(min, Math.min(max, n))
 }
 
-function ResizeHandle({ onStart }: { onStart: () => void }) {
-	return (
-		<div
-			class="resize-handle position-absolute top-0 end-0 h-100"
-			onMouseDown={(e: MouseEvent) => {
-				e.preventDefault()
-				onStart()
-			}}
-			onTouchStart={(e: TouchEvent) => {
-				e.preventDefault()
-				onStart()
-			}}
-			role="separator"
-			aria-label="Resize sidebar"
-		/>
-	)
-}
-
 export function App() {
-	const [path, setPath] = useState(window.location.pathname)
+	const path = usePath()
 	// "loading" until the initial GET /api/auth/me resolves.
 	const [user, setUser] = useState<User | null | "loading">("loading")
 	// Mobile drawer state.
 	const [navOpen, setNavOpen] = useState(false)
-	// Desktop sidebar width, persisted in localStorage.
-	const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH)
-	const [resizing, setResizing] = useState(false)
-	const sidebarRef = useRef<HTMLDivElement>(null)
-	const sidebarWidthRef = useRef(sidebarWidth)
-
-	useEffect(() => {
-		const saved = localStorage.getItem(SIDEBAR_WIDTH_KEY)
-		if (saved) {
-			const n = parseInt(saved, 10)
-			if (!isNaN(n)) {
-				setSidebarWidth(clamp(n, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH))
-			}
-		}
-	}, [])
-
-	useEffect(() => {
-		sidebarWidthRef.current = sidebarWidth
-	}, [sidebarWidth])
-
-	useEffect(() => {
-		if (!resizing) return
-		document.body.style.cursor = "col-resize"
-		document.body.style.userSelect = "none"
-
-		const handleMove = (e: MouseEvent) => {
-			if (!sidebarRef.current) return
-			const rect = sidebarRef.current.getBoundingClientRect()
-			setSidebarWidth(
-				clamp(e.clientX - rect.left, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH),
-			)
-		}
-
-		const handleUp = () => {
-			setResizing(false)
-			localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidthRef.current))
-		}
-
-		const handleTouchMove = (e: TouchEvent) => {
-			if (!sidebarRef.current) return
-			const rect = sidebarRef.current.getBoundingClientRect()
-			setSidebarWidth(
-				clamp(
-					e.touches[0].clientX - rect.left,
-					MIN_SIDEBAR_WIDTH,
-					MAX_SIDEBAR_WIDTH,
-				),
-			)
-		}
-
-		const handleTouchEnd = () => {
-			setResizing(false)
-			localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidthRef.current))
-		}
-
-		document.addEventListener("mousemove", handleMove)
-		document.addEventListener("mouseup", handleUp)
-		document.addEventListener("touchmove", handleTouchMove)
-		document.addEventListener("touchend", handleTouchEnd)
-
-		return () => {
-			document.body.style.cursor = ""
-			document.body.style.userSelect = ""
-			document.removeEventListener("mousemove", handleMove)
-			document.removeEventListener("mouseup", handleUp)
-			document.removeEventListener("touchmove", handleTouchMove)
-			document.removeEventListener("touchend", handleTouchEnd)
-		}
-	}, [resizing])
-
-	const navigate = useCallback((to: string) => {
-		window.history.pushState({}, "", to)
-		// Route on the pathname only — query/hash live in the URL but must not
-		// leak into route matching, which compares bare pathnames.
-		setPath(new URL(to, window.location.href).pathname)
-	}, [])
-
-	// Keep a ref so the global click handler always calls the latest navigate.
-	const navigateRef = useRef(navigate)
-	navigateRef.current = navigate
 
 	useEffect(() => {
 		fetchMe()
@@ -183,17 +85,11 @@ export function App() {
 			}
 
 			event.preventDefault()
-			navigateRef.current(url.pathname + url.search + url.hash)
+			navigate(url.pathname + url.search + url.hash)
 		}
 
 		document.body.addEventListener("click", handler)
 		return () => document.body.removeEventListener("click", handler)
-	}, [])
-
-	useEffect(() => {
-		const handler = () => setPath(window.location.pathname)
-		window.addEventListener("popstate", handler)
-		return () => window.removeEventListener("popstate", handler)
 	}, [])
 
 	// Close the mobile drawer whenever the route changes (a nav link was hit).
@@ -215,7 +111,7 @@ export function App() {
 		} else if (user !== null && authPage) {
 			navigate("/")
 		}
-	}, [user, authPage, linkPage, navigate])
+	}, [user, authPage, linkPage])
 
 	if (user === "loading") {
 		return (
@@ -287,9 +183,6 @@ export function App() {
 			onLoggedOut={() => setUser(null)}
 			navOpen={navOpen}
 			setNavOpen={setNavOpen}
-			sidebarRef={sidebarRef}
-			sidebarWidth={sidebarWidth}
-			onResizeStart={() => setResizing(true)}
 		/>
 	)
 }
@@ -303,21 +196,48 @@ function Shell({
 	onLoggedOut,
 	navOpen,
 	setNavOpen,
-	sidebarRef,
-	sidebarWidth,
-	onResizeStart,
 }: {
 	path: string
 	user: User
 	onLoggedOut: () => void
 	navOpen: boolean
 	setNavOpen: (open: boolean) => void
-	sidebarRef: RefObject<HTMLDivElement>
-	sidebarWidth: number
-	onResizeStart: () => void
 }) {
 	const agent = useAgentWatch()
 	const agentRunning = agent.running
+	// Desktop sidebar width, remembered in the browser.
+	const [sidebarWidth, setSidebarWidth] = useState(() => {
+		const saved = parseInt(localStorage.getItem(SIDEBAR_WIDTH_KEY) ?? "", 10)
+		return Number.isNaN(saved)
+			? DEFAULT_SIDEBAR_WIDTH
+			: clamp(saved, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
+	})
+	const sidebarRef = useRef<HTMLDivElement>(null)
+
+	// Dragging the handle: it captures the pointer, so the moves and the
+	// release come to it wherever the pointer goes (mouse or touch alike).
+	function resizeStart(e: PointerEvent) {
+		e.preventDefault()
+		;(e.currentTarget as Element).setPointerCapture(e.pointerId)
+		document.body.style.cursor = "col-resize"
+		document.body.style.userSelect = "none"
+	}
+	function resizeMove(e: PointerEvent) {
+		if (!(e.currentTarget as Element).hasPointerCapture(e.pointerId)) return
+		if (!sidebarRef.current) return
+		const left = sidebarRef.current.getBoundingClientRect().left
+		setSidebarWidth(
+			clamp(e.clientX - left, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH),
+		)
+	}
+	function resizeEnd(e: PointerEvent) {
+		if (!(e.currentTarget as Element).hasPointerCapture(e.pointerId)) return
+		;(e.currentTarget as Element).releasePointerCapture(e.pointerId)
+		document.body.style.cursor = ""
+		document.body.style.userSelect = ""
+		localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth))
+	}
+
 	return (
 		<div class="h-100 vstack bg-body">
 			<div class="flex-fill d-flex overflow-hidden" style={{ minHeight: 0 }}>
@@ -333,7 +253,16 @@ function Shell({
 						onLoggedOut={onLoggedOut}
 						agentRunning={agentRunning}
 					/>
-					<ResizeHandle onStart={onResizeStart} />
+					<div
+						class="resize-handle position-absolute top-0 end-0 h-100"
+						style={{ touchAction: "none" }}
+						onPointerDown={resizeStart}
+						onPointerMove={resizeMove}
+						onPointerUp={resizeEnd}
+						onPointerCancel={resizeEnd}
+						role="separator"
+						aria-label="Resize sidebar"
+					/>
 				</div>
 				{/* Mobile: sliding drawer with backdrop */}
 				<MobileDrawer
@@ -459,9 +388,9 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 	if (path === "/databases/new") {
 		return <DatabaseForm key="/databases/new" />
 	}
-	m = path.match(/^\/databases\/([^/]+)\/edit$/)
+	m = path.match(/^\/databases\/(\d+)\/edit$/)
 	if (m) {
-		return <DatabaseForm key={path} editId={m[1]} />
+		return <DatabaseForm key={path} editId={Number(m[1])} />
 	}
 
 	// APIs (read and write endpoints)
@@ -473,13 +402,13 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 	if (path === "/apis/new") {
 		return <ApiDetail key="/apis/new" editing />
 	}
-	m = path.match(/^\/apis\/([^/]+)\/edit$/)
+	m = path.match(/^\/apis\/(\d+)\/edit$/)
 	if (m) {
-		return <ApiDetail key={`/apis/${m[1]}`} id={m[1]} editing />
+		return <ApiDetail key={`/apis/${m[1]}`} id={Number(m[1])} editing />
 	}
-	m = path.match(/^\/apis\/([^/]+)$/)
+	m = path.match(/^\/apis\/(\d+)$/)
 	if (m) {
-		return <ApiDetail key={`/apis/${m[1]}`} id={m[1]} editing={false} />
+		return <ApiDetail key={`/apis/${m[1]}`} id={Number(m[1])} editing={false} />
 	}
 
 	// Scripts (scheduled JavaScript).
@@ -490,13 +419,19 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 	if (path === "/scripts/new") {
 		return <ScriptDetail key="/scripts/new" editing />
 	}
-	m = path.match(/^\/scripts\/([^/]+)\/edit$/)
+	m = path.match(/^\/scripts\/(\d+)\/edit$/)
 	if (m) {
-		return <ScriptDetail key={`/scripts/${m[1]}`} id={m[1]} editing />
+		return <ScriptDetail key={`/scripts/${m[1]}`} id={Number(m[1])} editing />
 	}
-	m = path.match(/^\/scripts\/([^/]+)$/)
+	m = path.match(/^\/scripts\/(\d+)$/)
 	if (m) {
-		return <ScriptDetail key={`/scripts/${m[1]}`} id={m[1]} editing={false} />
+		return (
+			<ScriptDetail
+				key={`/scripts/${m[1]}`}
+				id={Number(m[1])}
+				editing={false}
+			/>
+		)
 	}
 
 	// Dashboards. The list lives at /dashboards (what the sidebar heading links
@@ -512,13 +447,15 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 	if (path === "/d/new") {
 		return <DashboardDetail key="/d/new" editing />
 	}
-	m = path.match(/^\/d\/([^/]+)(?:\/[^/]+)?\/edit$/)
+	m = path.match(/^\/d\/(\d+)(?:\/[^/]+)?\/edit$/)
 	if (m) {
-		return <DashboardDetail key={`/d/${m[1]}`} id={m[1]} editing />
+		return <DashboardDetail key={`/d/${m[1]}`} id={Number(m[1])} editing />
 	}
-	m = path.match(/^\/d\/([^/]+)(?:\/[^/]+)?$/)
+	m = path.match(/^\/d\/(\d+)(?:\/[^/]+)?$/)
 	if (m) {
-		return <DashboardDetail key={`/d/${m[1]}`} id={m[1]} editing={false} />
+		return (
+			<DashboardDetail key={`/d/${m[1]}`} id={Number(m[1])} editing={false} />
+		)
 	}
 
 	// Unknown path — a plain not-found within the app shell.

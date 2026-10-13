@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks"
 import type { User } from "../types"
 import { AuthShell } from "./AuthShell"
 import { resetPassword } from "./lib/api"
+import { takeQuery } from "./lib/urlState"
 import { usePageTitle } from "./lib/title"
 
 interface ResetPasswordProps {
@@ -17,11 +18,7 @@ export function ResetPassword({ onAuthenticated }: ResetPasswordProps) {
 	// link, and route matching in App ignores the query string. It is then
 	// dropped from the address bar and history — it is a live secret until
 	// the form is submitted, and it must not linger in a shared browser.
-	const [token] = useState(() => {
-		const t = new URLSearchParams(window.location.search).get("token") ?? ""
-		window.history.replaceState(null, "", window.location.pathname)
-		return t
-	})
+	const [token] = useState(() => takeQuery("token") ?? "")
 
 	// Focus the first field on mount. With no token there is no form, so the
 	// ref is simply unset and this is a no-op.

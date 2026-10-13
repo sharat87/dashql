@@ -3,6 +3,7 @@ import type { Script } from "../types"
 import { DraftNotice, FormButtons, useDraft } from "./EditSidebar"
 import { EntityAgentPane } from "./EntityAgentPane"
 import { announceChanged, createScript, updateScript } from "./lib/api"
+import { navigate } from "./lib/router"
 import { autoResize } from "./lib/autoResize"
 import { CodeEditor } from "./lib/codeEditor"
 import { Tabs } from "./Tabs"
@@ -52,7 +53,7 @@ export function ScriptSidebar({
 							focus={{ kind: "script", id: script?.id ?? 0 }}
 							prompt={prompt}
 							onPromptSent={onPromptSent}
-							onCreated={(id) => window.location.assign(`/scripts/${id}/edit`)}
+							onCreated={(id) => navigate(`/scripts/${id}/edit`)}
 							intro={
 								script
 									? "Tell me what this script should do. I write and fix the code directly — the page beside me follows. I keep the title, description and schedule right, and can run it (with your approval) to check it works."
@@ -137,7 +138,8 @@ function ScriptForm({
 				announceChanged()
 			} else {
 				const created = await createScript(spec)
-				window.location.assign(`/scripts/${created.id}/edit`)
+				navigate(`/scripts/${created.id}/edit`)
+				announceChanged()
 			}
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Failed to save script")
