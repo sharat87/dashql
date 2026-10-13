@@ -540,6 +540,13 @@ func TestThreadFocus(t *testing.T) {
 	if !strings.Contains(snap, "# FOCUS") || !strings.Contains(snap, "this dashboard") || !strings.Contains(snap, `"title":"Agent test"`) {
 		t.Fatalf("focus should carry the dashboard: %s", snap)
 	}
+	var email string
+	if err := s.db.QueryRow(ctx, `SELECT email FROM users WHERE id = $1`, uid).Scan(&email); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(snap, "Talking to: "+email+" ") {
+		t.Fatalf("the catalog should name who the agent is talking to: %s", snap)
+	}
 	tg = &threadTarget{s: s, userID: uid, focusKind: "script", focusID: 0}
 	if snap := tg.ephemeral(ctx); !strings.Contains(snap, "new-script page") {
 		t.Fatalf("create-page focus: %s", snap)

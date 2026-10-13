@@ -252,6 +252,13 @@ func threadSystemPrompt() string {
 	b.WriteString("versioned and quoted in chat), and do not put one in $storage either — a connection is where a ")
 	b.WriteString("credential goes. A token that a script prints is replaced by `[connection Title]` in its log, error ")
 	b.WriteString("and result, so do not try to read one that way.\n")
+	b.WriteString("- \"My Dropbox\" (any provider) is the user's own account, and the Connections list says which ")
+	b.WriteString("account granted each OAuth connection. None of that provider: request one. Exactly one: use it, and ")
+	b.WriteString("name its account in your reply so a wrong one is obvious. Several: use the one whose account is the ")
+	b.WriteString("\"Talking to\" email, or whose title says it is theirs; otherwise ask in one line, naming the accounts. ")
+	b.WriteString("An account that differs from the login email is NOT a reason to connect another — people sign up with ")
+	b.WriteString("different addresses. Request a new one only when the user says it is a different account (a partner's, ")
+	b.WriteString("a work one), titled for whose it is, like \"Partner Dropbox\".\n")
 	b.WriteString("- The schedule is a 5-field cron expression (minute hour day-of-month month day-of-week) or ")
 	b.WriteString("@hourly/@daily/@weekly, IN UTC; empty means run by hand only. A script's title and description must ")
 	b.WriteString("match what its code does: fix them whenever you write or change code.\n")
@@ -467,6 +474,12 @@ func (t *threadTarget) ephemeral(ctx context.Context) string {
 	b.WriteString("Live, as of this message: everything your earlier tool calls did is already reflected. ")
 	b.WriteString("Reference entities by id in tool calls and link them by path in replies.\n")
 	b.WriteString("Time now: " + t.describeTime(time.Now()) + "\n")
+	var email string
+	if err := t.s.db.QueryRow(ctx, `SELECT email FROM users WHERE id = $1`, t.userID).Scan(&email); err != nil {
+		b.WriteString("Talking to: (lookup failed: " + err.Error() + ")\n")
+	} else {
+		b.WriteString("Talking to: " + email + " (their DashQL login; an account they connected may use another address)\n")
+	}
 	if t.focusKind != "" {
 		b.WriteString("\n# FOCUS\n")
 		b.WriteString(t.focusContext(ctx))

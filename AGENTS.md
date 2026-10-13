@@ -585,7 +585,10 @@ work.
   `delete_*` — it refuses while any dashboard, script or API still uses the
   connection.
 - Its ephemeral context is the workspace catalog: the time (UTC and the
-  browser's zone, sent as `clientTimezone`), every database with its
+  browser's zone, sent as `clientTimezone`), the signed-in user's email
+  (`Talking to:`, so "my Dropbox" can be matched against a connection's
+  account — a match is a signal, a mismatch is not, since people sign up
+  with different addresses), every database with its
   schema index, then one line per dashboard, script and API with its id
   (a script's last run, an API's last call), and every connection by title
   — never its secret — so listing questions need no tool. A thread's *focus* (`focus_kind`,
