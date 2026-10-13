@@ -159,6 +159,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/api/databases/"):
 		s.routeDatabaseDetail(w, r)
 
+	case r.URL.Path == "/api/connections":
+		s.routeConnections(w, r)
+
+	case strings.HasPrefix(r.URL.Path, "/api/connections/"):
+		s.routeConnectionDetail(w, r)
+
 	case r.URL.Path == "/api/scripts":
 		s.routeScripts(w, r)
 

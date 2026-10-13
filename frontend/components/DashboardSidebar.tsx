@@ -285,7 +285,9 @@ function DashboardForm({
 					) and return one widget or an array of them —{" "}
 					<code>sqlToTable(db`Title`, sql)</code> for a table,{" "}
 					<code>rowsToTable(rows)</code> for rows the code computed itself,{" "}
-					<code>markdown(text)</code> for prose between them.
+					<code>markdown(text)</code> for prose between them. A credential for a{" "}
+					<code>fetch</code> is <code>await connection`Title`.token()</code>,
+					set up on the <a href="/connections">Connections</a> page.
 				</div>
 			</div>
 

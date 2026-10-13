@@ -112,7 +112,7 @@ fast — a 30s cap is enforced.
 A script is `function main(event)` run on a schedule, on demand, or when an
 email arrives. It runs in a goja sandbox with no host access of its own: the
 only globals are `console`, `fetch`, `sleep`, `btoa`/`atob`, `db`, and
-`$storage`. No filesystem, ever. Every run is bounded — wall-clock timeout,
+`$storage` and `connection`. No filesystem, ever. Every run is bounded — wall-clock timeout,
 response size, log size. `fetch` carries binary both ways: a request body
 is a string or bytes (a `Uint8Array` or `ArrayBuffer`), and a response
 reads as `text()`, `json()`, `bytes()` or `base64()` — so a script can hand
@@ -138,9 +138,7 @@ async function main(event) {
   carried across runs so a script never has to pollute one of your real
   databases with its own bookkeeping. `$storage.set({k: v})` writes,
   `$storage.get("k")` reads, and `$storage.set({k: null})` clears — a key
-  that was never set also reads back as `null`. It is also where a script's
-  API keys go: set one from the script page's Storage section and read it
-  with `$storage.get`, so it never sits in the code.
+  that was never set also reads back as `null`.
 - **Schedules are 5-field cron, always UTC.** You don't write cron; the agent
   does, converting "every weekday at 7pm my time" using your browser's
   timezone. The UI shows the next three fire times in local time.
@@ -206,6 +204,39 @@ The key is stored as issued rather than hashed, so an endpoint's page can show
 it at any time (migration 024). The trade is deliberate and worth stating: a
 reader of the `apis` table holds working keys. Sessions and email tokens
 remain hashed — this is the one secret in the schema stored as itself.
+
+## Connections — credentials code uses by name
+
+A connection is a named credential for somebody else's service, set up once
+on the Connections page and used by any script or dashboard:
+
+```js
+const res = await fetch("https://api.dropboxapi.com/2/files/list_folder", {
+  method: "POST",
+  headers: {
+    Authorization: "Bearer " + (await connection`Dropbox`.token()),
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({ path: "" }),
+})
+```
+
+- A **key** connection is an API key you paste. An **OAuth** connection is a
+  grant from Dropbox or Google (Drive, which the Sheets API accepts too):
+  the server keeps the refresh token and hands code a current access token.
+  Either way `token()` is just the string to authenticate with — DashQL does
+  not wrap the service's API; the code calls it with `fetch`.
+- The secret is **never shown again** once saved, and the agent sees
+  connection names only. It is stored as itself in DashQL's database (the
+  server has to present it), like an API's key.
+- A token that code prints, throws or returns is replaced by
+  `[connection Title]` in the run's log, error and result. That catches the
+  token verbatim, not an encoding of it — and code that holds a token can
+  still send it anywhere with `fetch`, so a connection is as trusted as the
+  code you let use it.
+- Like ``db`Title` ``, the title is a literal, so the page knows what uses
+  each connection, refuses to delete one in use, and rewrites the code when
+  one is renamed.
 
 ## The agent
 
@@ -302,6 +333,18 @@ there are no defaults or fallbacks.
 `PORT` overrides the listen port (default `7050`). API keys are
 presence-checked only, since validating them means calling the provider.
 
+Four more are optional, in pairs — each pair is the OAuth app you registered
+with a provider, and turns on connecting that provider on the Connections
+page. Half a pair refuses the start.
+
+| Variable | What it is |
+| --- | --- |
+| `DROPBOX_CLIENT_ID`, `DROPBOX_CLIENT_SECRET` | Your Dropbox app's key and secret. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Your Google OAuth client (type "Web application"), with the Drive API enabled. |
+
+Register `{BASE_URL}/api/connections/oauth/callback` as the redirect URI in
+each app.
+
 There is no dotenv library — the shell sources `.env` before startup. Adding a
 new environment variable needs explicit approval.
 
@@ -321,6 +364,9 @@ docker run --rm -p 7050:7050 \
   -e RESEND_FROM='DashQL <noreply@example.com>' \
   -e RESEND_WEBHOOK_SECRET=... \
   dashql
+# optional, to offer Dropbox and Google on the Connections page:
+#   -e DROPBOX_CLIENT_ID=... -e DROPBOX_CLIENT_SECRET=... \
+#   -e GOOGLE_CLIENT_ID=... -e GOOGLE_CLIENT_SECRET=...
 ```
 
 The container defaults to `PORT=7050`; set `-e PORT=...` if your platform

@@ -63,6 +63,12 @@ func main() {
 		log.Fatalf("BASE_URL must be an absolute http(s) origin like https://dashql.example.com, got %q", baseURL)
 	}
 
+	// The OAuth providers' client id/secret pairs are optional, but never
+	// half set.
+	if err := server.CheckOAuthEnv(); err != nil {
+		log.Fatal(err)
+	}
+
 	database, err := db.Connect(dbURL)
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)

@@ -3,7 +3,7 @@
 // goja is a pure-Go ECMAScript interpreter with NO host access of its own: no
 // filesystem, no network, no process, no require/import. The only way a script
 // can touch the outside world is through the handful of globals installed here
-// (console, fetch, sleep, btoa, atob, db, $storage) — so the sandbox is
+// (console, fetch, sleep, btoa, atob, db, $storage, connection) — so the sandbox is
 // exactly that list, and nothing else needs blocking. Everything a script can
 // do is
 // bounded: a wall-clock timeout interrupts the VM, HTTP responses are read up
@@ -28,6 +28,14 @@
 // by the caller — the server binds it to the script's own rows, an unsaved
 // test run gets an in-memory map. Like db, it is not always usable: a nil
 // provider still installs the object but every call throws "not available".
+//
+// connection is the third provider-backed global, and a template tag for the
+// reason db is one: connection`Dropbox` names one of the owner's connections
+// by a literal title, and `await c.token()` resolves to its secret — a pasted
+// API key, or a current OAuth access token. Every secret handed out is
+// remembered for the run and cut out of what the run leaves behind (its log,
+// its error, its returned value), so a script that prints a token stores
+// "[connection Dropbox]" instead.
 //
 // The code runs wrapped in `(async () => { ... })()`, so `await` works at the
 // top level. fetch/sleep block the Go side and hand back already-resolved
@@ -115,6 +123,14 @@ type StorageProvider interface {
 	Set(ctx context.Context, values map[string]any) error
 }
 
+// ConnectionProvider backs the connection global: it resolves a connection
+// the code names — by title, owner-scoped — to the secret to authenticate
+// with right now. Supplied by the caller, like DBProvider; when it is nil the
+// global refuses every call.
+type ConnectionProvider interface {
+	Token(ctx context.Context, name string) (string, error)
+}
+
 // Options configure one run: the limits it is bounded by, the optional
 // database access granted, and — for Script runs — the event that caused it.
 type Options struct {
@@ -124,7 +140,9 @@ type Options struct {
 	// here" — the provider (if any) decides, per call site, whether storage
 	// exists (real runs bind a database; tests bind an in-memory map).
 	Storage StorageProvider
-	Event   *Event
+	// Connections backs the connection tag; nil means none are available.
+	Connections ConnectionProvider
+	Event       *Event
 }
 
 // Event is the reason a script ran, from the Go side. It is flattened into
@@ -215,7 +233,11 @@ func Run(ctx context.Context, code string, opts Options) Result {
 	// however it ends (return, throw, or timeout).
 	dbs := &dbSession{provider: opts.DB}
 	defer dbs.closeAll()
+	secrets := &runSecrets{}
 	installGlobals(ctx, vm, logBuf, client, lim, dbs, opts.Storage, opts.Event)
+	vm.Set("connection", func(call goja.FunctionCall) goja.Value {
+		return connectionObject(ctx, vm, opts.Connections, secrets, call)
+	})
 
 	// Interrupt the VM when the deadline passes. stop() makes the watcher
 	// goroutine exit as soon as the run is over.
@@ -231,7 +253,11 @@ func Run(ctx context.Context, code string, opts Options) Result {
 
 	res := Result{}
 	res.Value, res.Err = run(vm, code)
-	res.Log = logBuf.String()
+	res.Value = secrets.scrubValue(res.Value)
+	if res.Err != nil {
+		res.Err = errors.New(secrets.scrub(res.Err.Error()))
+	}
+	res.Log = secrets.scrub(logBuf.String())
 	res.Duration = time.Since(start)
 	// A timeout surfaces from goja as an InterruptedError; ctx also tells us
 	// unambiguously. Prefer the plain sentinel so callers can errors.Is it.
@@ -243,7 +269,7 @@ func Run(ctx context.Context, code string, opts Options) Result {
 
 // RunScript runs a user script: code declaring `function main(event) {}`,
 // called with the event from opts.Event (nil means no event). The return
-// value of main is captured as Result.Result (stored as script_runs.result);
+// value of main is captured as Result.Value (stored as script_runs.result);
 // the rest of a script's outcome is its side effects, read from Result.Log. This is what the scheduler, "run now", the in-editor test, and
 // the inbound-email trigger all use; dashboards call Run directly.
 //
@@ -775,6 +801,89 @@ func dbHandleObject(ctx context.Context, vm *goja.Runtime, dbs *dbSession, call 
 		})
 	})
 	return obj
+}
+
+// --- connections -------------------------------------------------------------
+
+// ConnectionTagUsage is the error for any call that is not the tag form.
+const ConnectionTagUsage = "connection must be used as connection`Title` with a literal title (no ${} interpolation), " +
+	"so the code that uses a connection can be found"
+
+// connectionObject implements the connection tag: {title, token()}. Nothing
+// is resolved here — the provider is asked on each token() call, so a token
+// read late in a long run is one that is still valid.
+func connectionObject(ctx context.Context, vm *goja.Runtime, p ConnectionProvider, secrets *runSecrets, call goja.FunctionCall) goja.Value {
+	if p == nil {
+		panic(newError(vm, "connections are not available here"))
+	}
+	title, ok := DBTagTitle(call)
+	if !ok {
+		panic(newError(vm, ConnectionTagUsage))
+	}
+	obj := vm.NewObject()
+	obj.Set("title", title)
+	obj.Set("token", func(goja.FunctionCall) goja.Value {
+		return resolved(vm, func() (goja.Value, error) {
+			tok, err := p.Token(ctx, title)
+			if err != nil {
+				return nil, err
+			}
+			secrets.add(title, tok)
+			return vm.ToValue(tok), nil
+		})
+	})
+	return obj
+}
+
+// runSecrets is every connection secret one run was handed, so they can be
+// cut out of what the run leaves behind. It matches the secret verbatim: a
+// script that encodes one (base64 for a Basic header, say) and prints that
+// is not caught.
+type runSecrets struct {
+	list []runSecret
+}
+
+type runSecret struct{ title, value string }
+
+func (r *runSecrets) add(title, value string) {
+	if value == "" {
+		return
+	}
+	for _, s := range r.list {
+		if s.value == value {
+			return
+		}
+	}
+	r.list = append(r.list, runSecret{title, value})
+}
+
+func (r *runSecrets) scrub(text string) string {
+	for _, s := range r.list {
+		text = strings.ReplaceAll(text, s.value, "[connection "+s.title+"]")
+	}
+	return text
+}
+
+// scrubValue scrubs every string inside a run's returned value — the plain
+// maps and slices goja exports — keys included.
+func (r *runSecrets) scrubValue(v any) any {
+	if len(r.list) == 0 {
+		return v
+	}
+	switch t := v.(type) {
+	case string:
+		return r.scrub(t)
+	case []any:
+		for i := range t {
+			t[i] = r.scrubValue(t[i])
+		}
+	case map[string]any:
+		for k, e := range t {
+			delete(t, k)
+			t[r.scrub(k)] = r.scrubValue(e)
+		}
+	}
+	return v
 }
 
 // dbCallArgs splits a query/exec call into the SQL string and its bind

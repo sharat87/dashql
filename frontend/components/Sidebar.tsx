@@ -26,6 +26,7 @@ interface SidebarProps {
 //   - Agent       → the agent's threads (one assistant for everything),
 //                   with a spinner while any turn is running
 //   - Databases   → Databases page (CRUD)
+//   - Connections → Connections page (named credentials for code)
 //   - Dashboards  → each dashboard listed inline (SidebarSection), clickable
 //                   to view, plus a "New dashboard" action. An item the
 //                   agent is working on (a running turn's focus) spins,
@@ -38,8 +39,8 @@ interface SidebarProps {
 //
 // Dashboards, Scripts and APIs all follow the same shape — a heading (a link
 // to the section's list page), a "new" action, and the items themselves — via
-// the shared SidebarSection/SidebarItem below. Only Databases stays a single
-// top-level link: there's no per-database page worth surfacing inline.
+// the shared SidebarSection/SidebarItem below. Databases and Connections stay single
+// top-level links: neither has a per-item page worth surfacing inline.
 //
 // `path` is the current route pathname; the nav row whose href matches the
 // current section gets an active highlight.
@@ -105,6 +106,14 @@ export function Sidebar({
 					active={path.startsWith("/databases")}
 				>
 					Databases
+				</SidebarLink>
+
+				<SidebarLink
+					href="/connections"
+					icon="bi-plug"
+					active={path.startsWith("/connections")}
+				>
+					Connections
 				</SidebarLink>
 
 				{/* Dashboards, Scripts and APIs each get the same inline-list

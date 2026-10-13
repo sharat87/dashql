@@ -8,6 +8,7 @@ import { ApiDetail } from "./ApiDetail"
 import { ApisPage } from "./ApisPage"
 import { DashboardDetail } from "./DashboardDetail"
 import { DashboardsPage } from "./DashboardsPage"
+import { ConnectionsPage } from "./ConnectionsPage"
 import { DatabaseForm } from "./DatabaseForm"
 import { HomePage } from "./HomePage"
 import { DatabasesPage } from "./DatabasesPage"
@@ -446,6 +447,10 @@ function ProtectedContent({ path, user }: { path: string; user: User }) {
 
 	if (path === "/databases") {
 		return <DatabasesPage />
+	}
+
+	if (path === "/connections") {
+		return <ConnectionsPage />
 	}
 
 	// Databases. Form keyed by route so navigating between create and edit

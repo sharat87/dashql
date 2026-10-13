@@ -318,6 +318,18 @@ function SandboxDocs() {
 					per statement, 10000 rows per query; failures throw.
 				</dd>
 				<dt>
+					<code>connection`Title`</code>
+				</dt>
+				<dd>
+					A credential set up on the <a href="/connections">Connections</a>{" "}
+					page, by title — a literal title, like <code>db</code>.{" "}
+					<code>await connection`Dropbox`.token()</code> resolves to the pasted
+					API key, or to a current OAuth access token. Send it yourself in a
+					header with <code>fetch</code>. Credentials belong in a connection,
+					not in the code. A token printed to the log, thrown or returned is
+					replaced by <code>[connection Title]</code>.
+				</dd>
+				<dt>
 					<code>btoa(s)</code>, <code>atob(s)</code>
 				</dt>
 				<dd>Base64, e.g. for Basic auth headers.</dd>

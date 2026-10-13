@@ -428,7 +428,10 @@ func (s *Server) scriptOptions(userID, scriptID int64, lim jsrun.Limits, event *
 	} else {
 		storage = newMemoryStorageProvider()
 	}
-	return jsrun.Options{Limits: lim, DB: scriptDBProvider{s: s, userID: userID}, Storage: storage, Event: event}
+	return jsrun.Options{
+		Limits: lim, DB: scriptDBProvider{s: s, userID: userID}, Storage: storage,
+		Connections: connectionProvider{s: s, userID: userID}, Event: event,
+	}
 }
 
 // renameDatabaseInCode rewrites the db`Old` tag to db`New` in every script

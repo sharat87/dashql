@@ -36,6 +36,28 @@ export interface Database {
 	scriptCount: number
 }
 
+// A connection is a named credential code uses as connection`Title`: a pasted
+// API key, or an OAuth grant from a provider. Its secret is write-only — no
+// response carries it. `provider` and `account` are "" for a key.
+export interface Connection {
+	id: number
+	title: string
+	kind: "key" | "oauth"
+	provider: string
+	account: string
+	scriptCount: number
+	dashboardCount: number
+	createdAt: string
+}
+
+// An OAuth provider the server knows. `configured` is false while the server
+// lacks its client id and secret, and then it cannot be connected.
+export interface ConnectionProvider {
+	id: string
+	name: string
+	configured: boolean
+}
+
 // A widget is one item of a dashboard's rendered output, in order. A "table"
 // widget is backed by a SQL query against a named database (`sqlToTable(db`Title`,
 // sql)`), run server-side via /run; a "data" widget is rows the code computed

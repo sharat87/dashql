@@ -13,6 +13,8 @@ import type {
 	AgentThread,
 	Api,
 	ApiCall,
+	Connection,
+	ConnectionProvider,
 	Dashboard,
 	Database,
 	InboundEmail,
@@ -396,6 +398,63 @@ export async function updateDatabase(
 
 export async function deleteDatabase(id: number | string): Promise<void> {
 	await request<{ ok: true }>(`/api/databases/${id}`, { method: "DELETE" })
+}
+
+// --- connections -------------------------------------------------------------
+// Named credentials. The secret goes in and never comes back: no response
+// carries it, so the page can replace a key but not show one.
+
+export interface ConnectionList {
+	connections: Connection[]
+	providers: ConnectionProvider[]
+}
+
+export async function listConnections(): Promise<ConnectionList> {
+	return request<ConnectionList>("/api/connections")
+}
+
+// createConnection makes a key connection.
+export async function createConnection(
+	title: string,
+	secret: string,
+): Promise<Connection> {
+	const d = await request<{ connection: Connection }>("/api/connections", {
+		method: "POST",
+		body: { title, secret },
+	})
+	return d.connection
+}
+
+// updateConnection renames and, given a secret, replaces the key. Without
+// one the stored key is kept.
+export async function updateConnection(
+	id: number,
+	title: string,
+	secret?: string,
+): Promise<Connection> {
+	const d = await request<{ connection: Connection }>(
+		`/api/connections/${id}`,
+		{ method: "PUT", body: secret ? { title, secret } : { title } },
+	)
+	return d.connection
+}
+
+export async function deleteConnection(id: number): Promise<void> {
+	await request<{ ok: true }>(`/api/connections/${id}`, { method: "DELETE" })
+}
+
+// startConnectionOAuth answers the provider's consent URL, for a new
+// connection (`title`) or to grant an existing one again (`connectionId`).
+// The caller navigates to it.
+export async function startConnectionOAuth(
+	provider: string,
+	target: { title: string } | { connectionId: number },
+): Promise<string> {
+	const d = await request<{ url: string }>("/api/connections/oauth/start", {
+		method: "POST",
+		body: { provider, ...target },
+	})
+	return d.url
 }
 
 // getSchema returns the reconstructed DDL of a saved database connection.

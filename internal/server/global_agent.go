@@ -191,7 +191,8 @@ func threadSystemPrompt() string {
 	b.WriteString("single-table dashboard needs no markdown — the page already shows the title and description.\n")
 	b.WriteString("- The code may use await, fetch(url, {method, headers, body}) (10s per request, 10 MB per response), ")
 	b.WriteString("sleep(ms), and db`Title`.query(sql, ...$args) for read-only rows as plain objects — writes are ")
-	b.WriteString("refused; there is no exec.\n")
+	b.WriteString("refused; there is no exec. connection`Title` works as in a script (see SCRIPTS) for an HTTP API ")
+	b.WriteString("that needs a credential.\n")
 	b.WriteString("- Bind parameters in table SQL use $name placeholders (name matches [A-Za-z_][A-Za-z0-9_]*), NOT $1 ")
 	b.WriteString("positional arguments. The dashboard's params are the union of every table's $placeholders, one input ")
 	b.WriteString("per name shared by every table that uses it, so a name must mean the same type in every table.\n")
@@ -215,7 +216,7 @@ func threadSystemPrompt() string {
 	b.WriteString("`await a.text()` / `await a.base64()` / `await a.bytes()` (a Uint8Array) fetch the content on ")
 	b.WriteString("demand, 10 MB cap — a CSV or JSON attachment is read with text(), a PDF uploaded as a request ")
 	b.WriteString("body with bytes(), or put in a JSON field with base64()).\n")
-	b.WriteString("- Globals: console.log/info/warn/error, fetch, sleep, btoa, atob. No require/import, no filesystem, ")
+	b.WriteString("- Globals: console.log/info/warn/error, fetch, sleep, btoa, atob, db, $storage, connection. No require/import, no filesystem, ")
 	b.WriteString("no process/env, no setTimeout/setInterval (use `await sleep(ms)`). Top-level `await` works. ")
 	b.WriteString("`await fetch(url, {method, headers, body})` returns {status, ok, statusText, url, headers} with ")
 	b.WriteString("`await res.text()` / `await res.json()`, and for a binary response (a PDF, an image) ")
@@ -233,10 +234,20 @@ func threadSystemPrompt() string {
 	b.WriteString("- $storage is the script's private key/value store across runs: `await $storage.set({name: value, …})` ")
 	b.WriteString("writes keys atomically (any JSON value; null clears a key), `await $storage.get(name)` reads one ")
 	b.WriteString("(null when absent). For cursors, last-seen ids, counters — not for data that belongs in a database. ")
-	b.WriteString("It is also where a script's API keys and tokens live: NEVER put a secret in code (the code is ")
-	b.WriteString("shown, versioned and quoted in chat). Read it with `await $storage.get(\"apiKey\")`, and have ")
-	b.WriteString("the user set it with set_script_storage (or tell them to). get_script_storage reads every key ")
-	b.WriteString("when a run's state (a cursor, a last-seen id) is the question.\n")
+	b.WriteString("get_script_storage reads every key when a run's state is the question.\n")
+	b.WriteString("- connection`Title` is a credential the user set up on the Connections page (/connections), named ")
+	b.WriteString("BY TITLE like db (a literal title, never `${...}`): `await connection`Dropbox`.token()` resolves to ")
+	b.WriteString("the string to authenticate with now — a pasted API key, or a current OAuth access token (refreshed ")
+	b.WriteString("for you; call token() where you use it instead of keeping it across a long run). Send it yourself, ")
+	b.WriteString("the way the service wants: `headers: {Authorization: \"Bearer \" + await connection`Dropbox`.token()}`. ")
+	b.WriteString("The server only supplies the token; you call the service's HTTP API with fetch. The ones that exist ")
+	b.WriteString("are listed under Connections in WORKSPACE, with the provider of an OAuth one (google is granted ")
+	b.WriteString("Drive, which the Sheets API accepts too). You never see or set a connection's secret and cannot ")
+	b.WriteString("create one: when the code needs a credential that is not listed, tell the user to add it at ")
+	b.WriteString("/connections and name the title you will use. NEVER put a secret in code (the code is shown, ")
+	b.WriteString("versioned and quoted in chat), and do not put one in $storage either — a connection is where a ")
+	b.WriteString("credential goes. A token that a script prints is replaced by `[connection Title]` in its log, error ")
+	b.WriteString("and result, so do not try to read one that way.\n")
 	b.WriteString("- The schedule is a 5-field cron expression (minute hour day-of-month month day-of-week) or ")
 	b.WriteString("@hourly/@daily/@weekly, IN UTC; empty means run by hand only. A script's title and description must ")
 	b.WriteString("match what its code does: fix them whenever you write or change code.\n")
@@ -469,6 +480,23 @@ func (t *threadTarget) ephemeral(ctx context.Context) string {
 			t.remember("database", db.ID, db.Title)
 			fmt.Fprintf(&b, "\n### db`%s` (id %d, path /databases/%d/edit)\n", db.Title, db.ID, db.ID)
 			b.WriteString(t.s.schemaIndexText(ctx, t.userID, db.ID))
+		}
+	}
+
+	b.WriteString("\n## Connections\n")
+	conns, err := t.s.userConnections(ctx, t.userID)
+	switch {
+	case err != nil:
+		b.WriteString("(lookup failed: " + err.Error() + ")\n")
+	case len(conns) == 0:
+		b.WriteString("(none — the user adds one at /connections)\n")
+	default:
+		for _, c := range conns {
+			what := "API key"
+			if c.Kind == "oauth" {
+				what = c.Provider + " OAuth, " + c.Account
+			}
+			fmt.Fprintf(&b, "- connection`%s` (%s)\n", c.Title, what)
 		}
 	}
 

@@ -2,6 +2,7 @@ package jsrun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -590,5 +591,52 @@ func TestRunScriptNilEvent(t *testing.T) {
 	}
 	if r.Log != "argc=1\n" {
 		t.Fatalf("log = %q", r.Log)
+	}
+}
+
+type fakeConnections map[string]string
+
+func (f fakeConnections) Token(_ context.Context, name string) (string, error) {
+	tok, ok := f[name]
+	if !ok {
+		return "", errors.New("no connection titled " + name)
+	}
+	return tok, nil
+}
+
+// TestConnectionTag pins the tag's shape and the scrub: connection`Title`
+// only, a secret is usable in the run (its length, a fetch header) but what
+// the run leaves behind names the connection instead, and without a
+// provider the global refuses.
+func TestConnectionTag(t *testing.T) {
+	o := testOpts()
+	o.Connections = fakeConnections{"Drive": "tok-abcdef-123456"}
+	r := Run(context.Background(), `
+		const c = connection`+"`Drive`"+`
+		const tok = await c.token()
+		console.log(c.title, tok.length, "Bearer " + tok)
+		for (const bad of [() => connection("Drive"), () => connection`+"`${'Dr'}ive`"+`]) {
+			try { bad() } catch (e) { console.log("caught:", e.message.slice(0, 44)) }
+		}
+		try { await connection`+"`Nope`"+`.token() } catch (e) { console.log("caught:", e.message) }
+		return {tok, nested: [{tok}]}
+	`, o)
+	if r.Err != nil {
+		t.Fatalf("unexpected error: %v\nlog:\n%s", r.Err, r.Log)
+	}
+	want := "Drive 17 Bearer [connection Drive]\n" +
+		"caught: connection must be used as connection`Title`\n" +
+		"caught: connection must be used as connection`Title`\n" +
+		"caught: no connection titled Nope\n"
+	if r.Log != want {
+		t.Fatalf("log = %q, want %q", r.Log, want)
+	}
+	if got, _ := json.Marshal(r.Value); string(got) != `{"nested":[{"tok":"[connection Drive]"}],"tok":"[connection Drive]"}` {
+		t.Fatalf("value = %s", got)
+	}
+
+	r = Run(context.Background(), "connection`Drive`", testOpts())
+	if r.Err == nil || !strings.Contains(r.Err.Error(), "connections are not available here") {
+		t.Fatalf("nil provider: %v", r.Err)
 	}
 }

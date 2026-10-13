@@ -161,6 +161,10 @@ return await main()
 	res := jsrun.Run(ctx, src, jsrun.Options{
 		Limits: dashboardEvalLimits,
 		DB:     dashboardDBProvider{s: s, userID: userID},
+		// Tokens for the HTTP APIs a dashboard reads (rowsToTable over a
+		// fetch). What it does with one is not read-only by construction the
+		// way its db handle is — that is the remote API's to enforce.
+		Connections: connectionProvider{s: s, userID: userID},
 	})
 	if res.Err != nil {
 		return dashboardScriptResult{}, res.Err

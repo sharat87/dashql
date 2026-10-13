@@ -359,6 +359,9 @@ func (s *Server) insertScriptRow(ctx context.Context, userID int64, sc *Script) 
 	if err := syncCodeDatabases(ctx, s.db, scriptDBLink, userID, saved.ID, saved.Code); err != nil {
 		return nil, err
 	}
+	if err := syncCodeConnections(ctx, s.db, scriptConnLink, userID, saved.ID, saved.Code); err != nil {
+		return nil, err
+	}
 	return saved, nil
 }
 
@@ -380,6 +383,9 @@ func (s *Server) updateScriptRow(ctx context.Context, userID int64, sc *Script) 
 		return nil, err
 	}
 	if err := syncCodeDatabases(ctx, s.db, scriptDBLink, userID, saved.ID, saved.Code); err != nil {
+		return nil, err
+	}
+	if err := syncCodeConnections(ctx, s.db, scriptConnLink, userID, saved.ID, saved.Code); err != nil {
 		return nil, err
 	}
 	if err := recordCodeVersion(ctx, s.db, "script", saved.ID, saved.Code); err != nil {

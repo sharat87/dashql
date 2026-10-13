@@ -82,7 +82,9 @@ work.
   `email_tokens`) — the plaintext exists nowhere but the browser. API keys
   are the deliberate exception: `apis.api_key` holds the key as issued
   (migration 024) so an endpoint's page can show it at any time, which means
-  a reader of that table holds working keys. The cookie is `HttpOnly`,
+  a reader of that table holds working keys. A connection's secret
+  (`connections.secret`, see *Connections*) is held as itself too, but is
+  never shown. The cookie is `HttpOnly`,
   `SameSite=Lax`, and `Secure` whenever `BASE_URL` is https (or the request
   itself was).
 - Hardening that applies to every request lives in one file,
@@ -126,8 +128,9 @@ work.
 
 ## API contract
 
-- `/api/*` returns JSON — **including every error** (the one success body
-  that isn't is a dashboard's CSV export, below). Write responses with
+- `/api/*` returns JSON — **including every error** (the two answers that
+  aren't are a dashboard's CSV export and the OAuth callback's redirect, both
+  below). Write responses with
   `writeJSON` / `writeJSONError` (helpers.go), never `http.Error` or
   `http.NotFound`: those force `Content-Type: text/plain` and silently
   overwrite one set beforehand, so the body looks like JSON while the header
@@ -220,6 +223,19 @@ work.
     that), each cell cut at 10000 chars; `columns` is empty for a statement
     without rows. Any failure is a `400` with the message and rolls the whole
     call back; another user's database is a `404`.
+  - Connections: `GET /api/connections` (`{connections, providers}` —
+    `providers` is every OAuth provider with `configured`), `POST
+    /api/connections` `{title, secret}` (a key connection; the key is at
+    least 8 characters), `GET|PUT|DELETE /api/connections/{id}` (the PUT
+    takes `{title, secret?}`, a blank secret keeping the stored one and a
+    secret on an OAuth connection a `400`; a DELETE while code uses it is a
+    `409`), `POST /api/connections/oauth/start` `{provider, title}` or
+    `{provider, connectionId}` → `{url}` (the provider's consent page), and
+    `GET /api/connections/oauth/callback` — where the provider sends the
+    browser back. That one is the only `/api/` GET that writes and the only
+    answer that is a redirect: every outcome is a `302` to `/connections`, a
+    failure with `?error=`. No response ever carries a secret. See
+    *Connections*.
   - The agent's threads: `GET /api/agent/threads` (`?focusKind=&focusId=`
     filters to the threads opened from one entity's page),
     `GET|DELETE /api/agent/threads/{id}`,
@@ -302,8 +318,8 @@ work.
   delete or edit) and when to only offer them in one line (the user only
   asked to see rows). The code runs in the scripts' jsrun sandbox
   (`internal/server/dashboard_runtime.go`) — `fetch`, `sleep`, `console`,
-  and ``db`Title` `` with `.query` only, on a read-only session
-  (`dashboardDBProvider`); the whole evaluation is capped at 30s
+  ``connection`Title` `` (see *Connections*) and ``db`Title` `` with
+  `.query` only, on a read-only session (`dashboardDBProvider`); the whole evaluation is capped at 30s
   (`dashboardEvalLimits`) and happens on every view, on save, and when the
   agent verifies an edit — so dashboard code must stay fast. SQL tables are
   still executed by Go afterwards: one table per `/run` call (`widget`
@@ -360,7 +376,7 @@ work.
 
 - `internal/jsrun` runs user JS in goja. goja has no host access of its own;
   the sandbox is exactly the globals installed there (`console`, `fetch`,
-  `sleep`, `btoa`/`atob`, `db`, `$storage`) — nothing else, and no filesystem
+  `sleep`, `btoa`/`atob`, `db`, `$storage`, `connection`) — nothing else, and no filesystem
   ever. Every run is bounded (wall-clock timeout, response size, log size).
   `fetch` (`doFetch`, shared with dashboards) is binary-safe both ways: a
   request body is a string or bytes (an `ArrayBuffer` or a view over one,
@@ -411,13 +427,11 @@ work.
   (`PRIMARY KEY (script_id, name)`). JSON null is the single "absent" state:
   a never-set key and a null-valued key both read back as `null`, and there
   is no way to store a NULL distinct from "never set" — by design.
-  `$storage` is also where a script's API keys and tokens go — never the
-  code, which is shown, versioned and quoted in chat. That is a stored
-  secret held as itself: `script_storage.value` is plaintext, the script
-  page's Storage section shows it to the owner (like an API's key), and the
-  agent's `get_script_storage` reads it into a transcript. Set one from the
-  page without telling the agent when that matters. There is no separate
-  secrets store on purpose — one place for a script's state.
+  `$storage` is NOT where credentials go any more — that is a connection
+  (see *Connections*), which every script shares. It is still plaintext
+  (`script_storage.value`), shown on the script page's Storage section and
+  read into a transcript by the agent's `get_script_storage`, so anything a
+  script does keep there is visible to both.
 - A script can be triggered by **inbound email** (migration 028,
   `internal/server/inbound_email.go`). `scripts.email_token` is a unique
   random local-part; the address is `{token}@in.sharats.me`, with the domain
@@ -459,6 +473,53 @@ work.
   `get_table_schema(database, tables[])`, returning the full DDL of the
   named tables. Nothing dumps every table's DDL into a prompt; the human
   Schema pane (`POST /api/databases/schema`) is the only full dump.
+
+## Connections (credentials code uses by name)
+
+- A connection (migration 040, `internal/server/connections.go`) is a named,
+  workspace-level credential. Code reaches it with the template tag
+  ``connection`Title` `` — a literal title, like ``db`Title` `` — and
+  `await c.token()`, which resolves to the string to authenticate with now.
+  Two kinds: `key`, a secret the owner pasted, and `oauth`, a grant from a
+  provider. The server only supplies the token: calling the service is the
+  code's job, with `fetch`. Scripts and dashboards both have the tag.
+- **A stored secret held as itself, and write-only.** `connections.secret`
+  is the key, or the OAuth refresh token, in plaintext — the server has to
+  present it — and `access_token` caches the current access token. Unlike
+  `apis.api_key` and `$storage`, nothing shows it again: no endpoint returns
+  it, the page can only replace a key, and the agent gets titles (and an
+  OAuth connection's provider and account) in its catalog, never a value,
+  and has no tool that reads or writes one.
+- **Scrubbing** (`runSecrets`, `internal/jsrun`): every secret a run was
+  handed is replaced by `[connection Title]` in that run's log, error and
+  returned value, so it does not land in `script_runs`, in a dashboard's
+  widgets or in a transcript. It matches the secret verbatim — an encoding
+  of it (base64 for a Basic header) is not caught — and it does not stop
+  code sending a token somewhere with `fetch`: a connection is as trusted as
+  the code that names it. A key must be at least 8 characters
+  (`connectionKeyMin`) so scrubbing cannot eat ordinary log text.
+- `script_connections` / `dashboard_connections` mirror the `*_databases`
+  tables: synced from the code on every save (`syncCodeConnections`), they
+  drive the page's counts, the delete guard (`409`) and the rewrite of the
+  tag on a rename (`renameConnectionInCode`). An unknown title is a runtime
+  error, not a failed save.
+- OAuth (`connection_oauth.go`): a provider is an entry in `oauthProviders`
+  — Dropbox, and Google with the whole-Drive scope (which the Sheets API
+  accepts; `drive.file` cannot write into a folder the owner made by hand).
+  `start` stores the sha256 of a random `state` in
+  `connection_oauth_states` (10 minutes, one-shot, bound to the user) and
+  answers the consent URL; the callback spends the state, exchanges the
+  code, requires a refresh token, names the account (Dropbox's
+  `get_current_account`; the email in Google's `id_token`) and writes the
+  connection. The redirect URI is `{BASE_URL}/api/connections/oauth/callback`
+  and must be registered in each provider's app. `token()` hands out the
+  cached access token while it has more than 2 minutes left
+  (`accessTokenSlack`) and otherwise refreshes under the row's lock, so
+  concurrent runs make one exchange. A refresh the provider refuses fails
+  the `token()` call with a message to reconnect.
+- The page is `/connections` (`ConnectionsPage.tsx`): the list, an API-key
+  form, and a Connect control per configured provider; an unconfigured one
+  is shown as unavailable with the variables it needs.
 
 ## The agent
 
@@ -504,8 +565,8 @@ work.
 - Its ephemeral context is the workspace catalog: the time (UTC and the
   browser's zone, sent as `clientTimezone`), every database with its
   schema index, then one line per dashboard, script and API with its id
-  (a script's last run, an API's last call) — so listing questions need no
-  tool. A thread's *focus* (`focus_kind`,
+  (a script's last run, an API's last call), and every connection by title
+  — never its secret — so listing questions need no tool. A thread's *focus* (`focus_kind`,
   `focus_id`, set when opened from an entity's page) adds `# FOCUS` with
   that entity's full contents, so "this dashboard" means the one on
   screen. A create page opens a thread with focus id 0; the first entity
@@ -567,7 +628,14 @@ work.
   `RESEND_FROM` that isn't a parseable address. The API keys are
   presence-checked only (validating them means calling the provider), as is
   `AGENT_MODEL` — there is no default model and no fallback. `PORT`
-  overrides the listen port (default `7050`). Every new env var needs
+  overrides the listen port (default `7050`). Four more are optional, in
+  pairs: `DROPBOX_CLIENT_ID` + `DROPBOX_CLIENT_SECRET` and
+  `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET`, the OAuth app registered
+  with each provider. A pair that is unset leaves that provider unoffered
+  on the Connections page — said there, not hidden — and half a pair
+  refuses the start (`CheckOAuthEnv`). They are optional because a server
+  that connects nothing needs no OAuth app; that is the one exception to
+  "required at boot". Every new env var needs
   explicit approval, and must be added to this list, the README's env table,
   and the Dockerfile run example in the same commit.
 - No dotenv library — shell sources `.env` before startup.
@@ -606,7 +674,7 @@ work.
   spaces them, so no `me-*`). That includes button-styled links. Tabs and the
   modal close button are the exceptions — a tab is not a button, and
   `.btn-close` is already a glyph.
-- List pages (Databases, Dashboards, Scripts, APIs) run the full width of the
+- List pages (Databases, Connections, Dashboards, Scripts, APIs) run the full width of the
   content area (`container px-4 py-4`, no `maxWidth`), like a dashboard's
   results table. Forms and detail pages stay in a narrow column.
 - `/` is the home page (`HomePage.tsx`), where a login lands: "Needs
