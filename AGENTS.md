@@ -230,11 +230,12 @@ work.
     takes `{title, secret?}`, a blank secret keeping the stored one and a
     secret on an OAuth connection a `400`; a DELETE while code uses it is a
     `409`), `POST /api/connections/oauth/start` `{provider, title}` or
-    `{provider, connectionId}` → `{url}` (the provider's consent page), and
-    `GET /api/connections/oauth/callback` — where the provider sends the
+    `{provider, connectionId}`, plus an optional `returnTo` (a path on this
+    site; anything else is a `400`) → `{url}` (the provider's consent page),
+    and `GET /api/connections/oauth/callback` — where the provider sends the
     browser back. That one is the only `/api/` GET that writes and the only
-    answer that is a redirect: every outcome is a `302` to `/connections`, a
-    failure with `?error=`. No response ever carries a secret. See
+    answer that is a redirect: a `302` to `returnTo` (default
+    `/connections`) on success, to `/connections?error=` on failure. No response ever carries a secret. See
     *Connections*.
   - The agent's threads: `GET /api/agent/threads` (`?focusKind=&focusId=`
     filters to the threads opened from one entity's page),
@@ -489,7 +490,8 @@ work.
   `apis.api_key` and `$storage`, nothing shows it again: no endpoint returns
   it, the page can only replace a key, and the agent gets titles (and an
   OAuth connection's provider and account) in its catalog, never a value,
-  and has no tool that reads or writes one.
+  and has no tool that reads or writes one (`request_connection` only asks
+  the user to).
 - **Scrubbing** (`runSecrets`, `internal/jsrun`): every secret a run was
   handed is replaced by `[connection Title]` in that run's log, error and
   returned value, so it does not land in `script_runs`, in a dashboard's
@@ -517,6 +519,19 @@ work.
   (`accessTokenSlack`) and otherwise refreshes under the row's lock, so
   concurrent runs make one exchange. A refresh the provider refuses fails
   the `token()` call with a message to reconnect.
+- The agent sets one up from the chat with `request_connection(title,
+  provider)` — `key`, or an OAuth provider — which writes nothing: the chat
+  renders that tool call as a card (`ConnectCard.tsx`) whose state is the
+  live connections list, so it reads "Connected" once a connection with the
+  title exists and a reload shows the same card. An OAuth card's button
+  starts the flow with `returnTo` set to the current page (migration 041),
+  so consent comes back to the chat; a key card posts the key straight to
+  `POST /api/connections`, so it never enters the transcript — which is why
+  the prompt forbids asking for a key in chat. The tool refuses an
+  unconfigured provider (no card; it tells the user which variables the
+  server needs) and the catalog lists what is connectable. It does not wait:
+  code naming a connection that does not exist yet saves, so the agent
+  writes the code first and requests the connection last.
 - The page is `/connections` (`ConnectionsPage.tsx`): the list, an API-key
   form, and a Connect control per configured provider; an unconfigured one
   is shown as unavailable with the variables it needs.

@@ -234,6 +234,10 @@ const res = await fetch("https://api.dropboxapi.com/2/files/list_folder", {
   token verbatim, not an encoding of it — and code that holds a token can
   still send it anywhere with `fetch`, so a connection is as trusted as the
   code you let use it.
+- When the agent writes code that needs a connection you don't have, it
+  shows a card in the chat: a Connect button for Dropbox or Google, or a
+  field for an API key that goes straight to the server — so a key is never
+  pasted into the conversation.
 - Like ``db`Title` ``, the title is a literal, so the page knows what uses
   each connection, refuses to delete one in use, and rewrites the code when
   one is renamed.

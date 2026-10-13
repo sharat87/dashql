@@ -202,9 +202,17 @@ func googleAccount(_ context.Context, tok *oauthToken) (string, error) {
 // oauthStateTTL is how long a consent may take, start to callback.
 const oauthStateTTL = 10 * time.Minute
 
+// safeReturnPath reports whether p is a path on this site and nothing else:
+// it becomes a redirect target, so "//evil.example" and "/\evil.example"
+// (which browsers read as another host) are refused.
+func safeReturnPath(p string) bool {
+	return strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "//") && !strings.ContainsAny(p, "\\\r\n")
+}
+
 // startConnectionOAuth handles POST /api/connections/oauth/start
 // {provider, title} — a new connection — or {provider, connectionId} — a
-// fresh grant for an existing one. It answers {url}, the provider's consent
+// fresh grant for an existing one — with an optional `returnTo`, the path to
+// land on once it is granted (default /connections). It answers {url}, the provider's consent
 // page for the browser to go to; the connection is written only when the
 // provider sends the browser back (finishConnectionOAuth).
 func (s *Server) startConnectionOAuth(w http.ResponseWriter, r *http.Request) {
@@ -212,6 +220,7 @@ func (s *Server) startConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 		Provider     string `json:"provider"`
 		Title        string `json:"title"`
 		ConnectionID int64  `json:"connectionId"`
+		ReturnTo     string `json:"returnTo"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -224,6 +233,10 @@ func (s *Server) startConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	if !p.configured() {
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("%s is not configured on this server: set %s_CLIENT_ID and %s_CLIENT_SECRET", p.Name, p.env, p.env))
+		return
+	}
+	if req.ReturnTo != "" && !safeReturnPath(req.ReturnTo) {
+		writeJSONError(w, http.StatusBadRequest, "returnTo must be a path on this site")
 		return
 	}
 	uid := currentUser(r).ID
@@ -270,9 +283,9 @@ func (s *Server) startConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.db.Exec(ctx, `
-		INSERT INTO connection_oauth_states (state_hash, user_id, provider, title, connection_id, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6)`,
-		emailTokenHash(state), uid, p.ID, title, connectionID, time.Now().Add(oauthStateTTL)); err != nil {
+		INSERT INTO connection_oauth_states (state_hash, user_id, provider, title, connection_id, return_to, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		emailTokenHash(state), uid, p.ID, title, connectionID, req.ReturnTo, time.Now().Add(oauthStateTTL)); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -295,8 +308,9 @@ func (s *Server) startConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 // finishConnectionOAuth handles GET /api/connections/oauth/callback, where
 // the provider sends the browser after consent. It is the one /api/ GET that
 // writes and the one that answers a redirect instead of JSON, because a
-// browser navigation is what arrives: every outcome lands on /connections,
-// a failure with ?error= for the page to show.
+// browser navigation is what arrives: a failure lands on /connections with
+// ?error= for that page to show, a success on the flow's `returnTo` (the
+// page it was started from) or /connections.
 //
 // The `state` is its authorization: one-shot, ten minutes, and good only for
 // the signed-in user who started the flow — so a callback URL replayed, or
@@ -309,15 +323,15 @@ func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 	uid := currentUser(r).ID
 
 	var (
-		providerID, title string
-		connectionID      *int64
+		providerID, title, returnTo string
+		connectionID                *int64
 	)
 	err := s.db.QueryRow(ctx, `
 		DELETE FROM connection_oauth_states
 		WHERE state_hash = $1 AND user_id = $2 AND expires_at > NOW()
-		RETURNING provider, title, connection_id`,
+		RETURNING provider, title, connection_id, return_to`,
 		emailTokenHash(r.URL.Query().Get("state")), uid,
-	).Scan(&providerID, &title, &connectionID)
+	).Scan(&providerID, &title, &connectionID, &returnTo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		fail("That connection attempt has expired or was already used. Start it again.")
 		return
@@ -377,5 +391,8 @@ func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	http.Redirect(w, r, "/connections", http.StatusFound)
+	if returnTo == "" {
+		returnTo = "/connections"
+	}
+	http.Redirect(w, r, returnTo, http.StatusFound)
 }

@@ -225,8 +225,37 @@ func TestOAuthConnection(t *testing.T) {
 	if loc := callback(uid, "code=the-code&state="+start(uid)); loc != "/connections" {
 		t.Fatalf("callback went to %q", loc)
 	}
+
+	// The agent's card: refused while the title exists or the provider is
+	// not configured, otherwise shown — and a connect started from a page
+	// comes back to it, but never to another site.
+	tg := &threadTarget{s: s, userID: uid}
+	for args, want := range map[*map[string]any]string{
+		{"title": "Drive", "provider": "google"}:     "already exists",
+		{"title": "Box", "provider": "dropbox"}:      "error: Dropbox is not configured",
+		{"title": "Sheets", "provider": "google"}:    "is now shown to the user",
+		{"title": "CloudConvert", "provider": "key"}: "is now shown to the user",
+		{"title": "X", "provider": "slack"}:          "error: provider must be",
+	} {
+		if got := tg.execute(ctx, threadCall("c", "request_connection", *args)); !strings.Contains(got, want) {
+			t.Fatalf("request_connection %v = %q, want %q", *args, got, want)
+		}
+	}
+	for _, bad := range []string{"//evil.example", "https://evil.example", "/\\evil.example"} {
+		rec := doConn(t, s, uid, http.MethodPost, "/api/connections/oauth/start", map[string]any{"provider": "google", "title": "Sheets", "returnTo": bad})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("returnTo %q: want 400, got %d", bad, rec.Code)
+		}
+	}
+	rec := doConn(t, s, uid, http.MethodPost, "/api/connections/oauth/start", map[string]any{"provider": "google", "title": "Sheets", "returnTo": "/scripts/4/edit?x=1"})
+	var started struct{ URL string }
+	json.Unmarshal(rec.Body.Bytes(), &started)
+	su, _ := url.Parse(started.URL)
+	if loc := callback(uid, "code=the-code&state="+su.Query().Get("state")); loc != "/scripts/4/edit?x=1" {
+		t.Fatalf("callback with returnTo went to %q", loc)
+	}
 	list, err := s.userConnections(ctx, uid)
-	if err != nil || len(list) != 1 || list[0].Kind != "oauth" || list[0].Provider != "google" || list[0].Account != "me@example.com" {
+	if err != nil || len(list) != 2 || list[0].Kind != "oauth" || list[0].Provider != "google" || list[0].Account != "me@example.com" {
 		t.Fatalf("connections = %+v, %v", list, err)
 	}
 

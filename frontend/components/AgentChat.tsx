@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { AgentPendingQuery, ChatMessage } from "../types"
+import { ConnectCard } from "./ConnectCard"
 import { formatAndHighlightSql } from "./lib/sql"
 import { Markdown } from "./Markdown"
 
@@ -480,6 +481,23 @@ function callSQL(name: string, argsJson: string): string {
 	}
 }
 
+// The connection a request_connection call asks for, or null for any other
+// tool (or arguments that do not parse).
+function connectRequest(
+	name: string,
+	argsJson: string,
+): { title: string; provider: string } | null {
+	if (name !== "request_connection") return null
+	try {
+		const a = JSON.parse(argsJson)
+		if (typeof a.title !== "string" || typeof a.provider !== "string")
+			return null
+		return { title: a.title.trim(), provider: a.provider }
+	} catch {
+		return null
+	}
+}
+
 function MessageBubble({
 	msg,
 	labels,
@@ -531,6 +549,13 @@ function MessageBubble({
 					// SQL the agent ran (or asked to) opens to show the statement
 					// itself, so the history says exactly what was approved or denied.
 					const sql = callSQL(tc.function.name, tc.function.arguments)
+					// A request for a connection is its own card, unless the tool
+					// refused it (an unconfigured provider), which reads as a
+					// failed step like any other.
+					const connect = failed
+						? null
+						: connectRequest(tc.function.name, tc.function.arguments)
+					if (connect) return <ConnectCard key={i} {...connect} />
 					// A call with a result opens to show it; one still pending
 					// (awaiting approval, or cut short) has nothing to show yet.
 					if (result === undefined && !sql) {

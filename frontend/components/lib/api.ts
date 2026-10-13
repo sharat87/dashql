@@ -445,14 +445,16 @@ export async function deleteConnection(id: number): Promise<void> {
 
 // startConnectionOAuth answers the provider's consent URL, for a new
 // connection (`title`) or to grant an existing one again (`connectionId`).
-// The caller navigates to it.
+// The caller navigates to it. `returnTo` is the path to land on once it is
+// granted (default: the Connections page).
 export async function startConnectionOAuth(
 	provider: string,
 	target: { title: string } | { connectionId: number },
+	returnTo?: string,
 ): Promise<string> {
 	const d = await request<{ url: string }>("/api/connections/oauth/start", {
 		method: "POST",
-		body: { provider, ...target },
+		body: { provider, ...target, returnTo },
 	})
 	return d.url
 }

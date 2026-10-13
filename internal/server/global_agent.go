@@ -242,9 +242,13 @@ func threadSystemPrompt() string {
 	b.WriteString("the way the service wants: `headers: {Authorization: \"Bearer \" + await connection`Dropbox`.token()}`. ")
 	b.WriteString("The server only supplies the token; you call the service's HTTP API with fetch. The ones that exist ")
 	b.WriteString("are listed under Connections in WORKSPACE, with the provider of an OAuth one (google is granted ")
-	b.WriteString("Drive, which the Sheets API accepts too). You never see or set a connection's secret and cannot ")
-	b.WriteString("create one: when the code needs a credential that is not listed, tell the user to add it at ")
-	b.WriteString("/connections and name the title you will use. NEVER put a secret in code (the code is shown, ")
+	b.WriteString("Drive, which the Sheets API accepts too). You never see or set a connection's secret. When the code ")
+	b.WriteString("needs a credential that is not listed, write the code first (naming a connection that does not ")
+	b.WriteString("exist yet saves fine; it only fails when run), then call request_connection with that title: the ")
+	b.WriteString("user gets a Connect button, or an API-key field, right in the chat. NEVER ask the user to paste a ")
+	b.WriteString("key or token into the chat — it would stay in this transcript. Only the providers listed as ")
+	b.WriteString("connectable under Connections can be requested; any service with an API key is \"key\". ")
+	b.WriteString("NEVER put a secret in code (the code is shown, ")
 	b.WriteString("versioned and quoted in chat), and do not put one in $storage either — a connection is where a ")
 	b.WriteString("credential goes. A token that a script prints is replaced by `[connection Title]` in its log, error ")
 	b.WriteString("and result, so do not try to read one that way.\n")
@@ -344,8 +348,10 @@ func threadTools() []chatTool {
 			`{"type":"object","properties":{"run":{"type":"integer","description":"The run's id."}},"required":["run"]}`),
 		threadTool("get_script_storage", "Read every key of a script's $storage: its cursors, counters and stored secrets.",
 			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
-		threadTool(toolSetScriptStorage, "Write keys into a script's $storage (any JSON value; null clears a key; other keys are untouched). This is where a script's API keys and cursors go. Never runs without the user's approval.",
+		threadTool(toolSetScriptStorage, "Write keys into a script's $storage (any JSON value; null clears a key; other keys are untouched). For a script's cursors and counters — a credential belongs in a connection, not here. Never runs without the user's approval.",
 			`{"type":"object","properties":{`+threadIDParam+`,"values":{"type":"object","description":"Keys to set, e.g. {\"apiKey\": \"…\", \"cursor\": null}.","additionalProperties":true}},"required":["id","values"]}`),
+		threadTool("request_connection", "Show the user a card, right here in the chat, that sets up a connection the code needs: a Connect button for an OAuth provider, or a field for an API key that goes straight to the server (you never see it). Call it once per missing connection, after writing the code that names it. It does not wait: the result says whether the card is shown, and the user connects when they choose.",
+			`{"type":"object","properties":{"title":{"type":"string","description":"The connection's title, exactly as the code names it in connection`+"`Title`"+`."},"provider":{"type":"string","enum":["key","dropbox","google"],"description":"\"key\" for a service that takes an API key; else the OAuth provider."}},"required":["title","provider"]}`),
 		threadTool("get_inbound_emails", "List inbound mail receipts, newest first. With `script`: every message that reached that script's address, each with the run it started or why it was skipped (script disabled). Without `script`: mail that matched no script at all — a stale or mistyped address — so a missing message can be found.",
 			`{"type":"object","properties":{"script":{"type":"integer","description":"A script id (see # WORKSPACE); omit for mail no script owns."},"limit":{"type":"integer","description":"How many (default 5, at most 20)."}},"required":[]}`),
 		threadTool("get_email", "Fetch an inbound email in full from Resend: from, to, subject, when it arrived, its text and html bodies (each cut at 20000 characters) and attachment names. Only emails that ran one of the user's scripts can be read; the id comes from get_script_runs or get_script.",
@@ -484,12 +490,19 @@ func (t *threadTarget) ephemeral(ctx context.Context) string {
 	}
 
 	b.WriteString("\n## Connections\n")
+	connectable := []string{"key (any API key)"}
+	for _, p := range oauthProviders {
+		if p.configured() {
+			connectable = append(connectable, p.ID)
+		}
+	}
+	b.WriteString("Connectable with request_connection: " + strings.Join(connectable, ", ") + ".\n")
 	conns, err := t.s.userConnections(ctx, t.userID)
 	switch {
 	case err != nil:
 		b.WriteString("(lookup failed: " + err.Error() + ")\n")
 	case len(conns) == 0:
-		b.WriteString("(none — the user adds one at /connections)\n")
+		b.WriteString("(none yet)\n")
 	default:
 		for _, c := range conns {
 			what := "API key"
@@ -816,6 +829,8 @@ func (t *threadTarget) execute(ctx context.Context, call ChatToolCall) string {
 		return t.getScriptRun(ctx, args)
 	case "get_script_storage":
 		return t.getScriptStorage(ctx, args)
+	case "request_connection":
+		return t.requestConnection(ctx, args)
 	case "get_api_calls":
 		return t.getApiCalls(ctx, args)
 	case "run_dashboard":
@@ -1154,6 +1169,40 @@ func storageKeysOf(values map[string]any) string {
 }
 
 // getApiCalls reads an API's receipts.
+// requestConnection is the tool behind the chat's connect card. It writes
+// nothing: the card is the client's rendering of this very call (by title
+// and provider, against the live connections list), so all the tool has to
+// do is refuse a card that could not work and tell the model what the user
+// now sees.
+func (t *threadTarget) requestConnection(ctx context.Context, args threadArgs) string {
+	title, err := validateConnectionTitle(args.text("title"))
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	provider := args.text("provider")
+	name := "an API key"
+	if provider != "key" {
+		p := oauthProviderByID(provider)
+		if p == nil {
+			return `error: provider must be "key", "dropbox" or "google"`
+		}
+		if !p.configured() {
+			return fmt.Sprintf("error: %s is not configured on this server, so no card was shown. Tell the user it needs %s_CLIENT_ID and %s_CLIENT_SECRET set on the server.", p.Name, p.env, p.env)
+		}
+		name = p.Name
+	}
+	conns, err := t.s.userConnections(ctx, t.userID)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	for _, c := range conns {
+		if c.Title == title {
+			return fmt.Sprintf("connection`%s` already exists — nothing to set up.", title)
+		}
+	}
+	return fmt.Sprintf("A card to set up connection`%s` (%s) is now shown to the user in the chat. It is NOT connected yet and you cannot wait for it: finish your reply, saying in one line that the code will work once they use the card.", title, name)
+}
+
 func (t *threadTarget) getApiCalls(ctx context.Context, args threadArgs) string {
 	id, ok := args.id()
 	if !ok {
@@ -1930,6 +1979,8 @@ func (t *threadTarget) describeCall(call ChatToolCall) string {
 		return "Reading run #" + strconv.FormatInt(args.number("run"), 10)
 	case "get_script_storage":
 		return "Reading storage of " + t.entityLabel("script", id)
+	case "request_connection":
+		return "Asking you to set up the connection “" + args.text("title") + "”"
 	case toolSetScriptStorage:
 		return "Setting storage keys " + storageKeys(call) + " on " + t.entityLabel("script", id)
 	case "get_api_calls":
