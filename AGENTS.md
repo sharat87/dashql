@@ -192,7 +192,10 @@ work.
     nothing. A valid key with the wrong name is a JSON 404 naming the
     right path.
   - Dashboards: `GET|POST /api/dashboards`, `GET|PUT|DELETE /api/dashboards/{id}`
-    (the single response carries `widgets`, the evaluated layout),
+    (the GET carries `widgets`, the evaluated layout — or, when the saved
+    code does not evaluate just now, `evalError` in their place: the row is
+    still answered so the page opens and the code can be fixed; reading the
+    row never runs the code, `fetchDashboard` vs `fetchEvaluatedDashboard`),
     `POST /api/dashboards/{id}/run` `{widget, params?, sort?, limit?, offset?}`
     (one table per call, named by its widget `id`; paged, read-only),
     `POST /api/dashboards/{id}/export` `{widget, params?, sort?}` (that
@@ -325,7 +328,8 @@ work.
   agent verifies an edit — so dashboard code must stay fast. SQL tables are
   still executed by Go afterwards: one table per `/run` call (`widget`
   index), read-only, `$name` params, server-side sort/paging, the 100-row
-  cap — each `/run` re-evaluates the code, so a mixed fetch+SQL dashboard
+  cap — each `/run` re-evaluates the code (once: `openDashboardTable`, which
+  `/export` and `/action` begin with too), so a mixed fetch+SQL dashboard
   repeats its fetches per table. Params are the union of every table's
   `$names`, one shared input per name; a name two tables type differently
   fails the save. There is no `database_id` column (dropped in migration

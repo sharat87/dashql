@@ -43,19 +43,12 @@ func (s *Server) exportDashboard(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	uid := currentUser(r).ID
-	d, err := s.fetchDashboard(ctx, uid, id)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-
 	var req exportRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := (&runRequest{Sort: req.Sort}).validate(); err != nil {
+	if err := req.Sort.validate(); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -63,26 +56,15 @@ func (s *Server) exportDashboard(w http.ResponseWriter, r *http.Request) {
 		req.Params = map[string]any{}
 	}
 
-	res, err := s.evalDashboard(ctx, uid, d.Code)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+	t, ok := s.openDashboardTable(w, r, id, req.Widget)
+	if !ok {
 		return
 	}
-	index, widget, err := res.tableByID(req.Widget)
-	if err != nil {
-		writeWidgetErr(w, err)
-		return
-	}
-	params := joinParamTypes(widget.SQL, d.Params)
-	binds := bindParams(params, req.Params)
-
-	conn, err := s.connectWidgetDatabase(ctx, uid, widget)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
+	conn, widget := t.conn, t.widget
 	defer conn.Close(ctx)
 
+	params := joinParamTypes(widget.SQL, t.dashboard.Params)
+	binds := bindParams(params, req.Params)
 	innerSQL, args := buildBoundSQL(widget.SQL, binds, orderOf(params))
 	nargs := len(args)
 
@@ -134,7 +116,7 @@ func (s *Server) exportDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+exportFilename(d.Title, index)+`"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+exportFilename(t.dashboard.Title, t.index)+`"`)
 	w.WriteHeader(http.StatusOK)
 	cw := csv.NewWriter(w)
 	cw.UseCRLF = true // RFC 4180, like the view's own CSV of a data table

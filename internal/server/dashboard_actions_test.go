@@ -106,7 +106,7 @@ func TestDashboardActions(t *testing.T) {
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM dashboards WHERE id = $1`, id) })
 	idStr := strconv.FormatInt(id, 10)
 
-	d, err := s.fetchDashboard(ctx, uid, id)
+	d, err := s.fetchEvaluatedDashboard(ctx, uid, id)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}

@@ -46,7 +46,7 @@ func TestExportDashboard(t *testing.T) {
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id) })
 	path := "/api/dashboards/" + strconv.FormatInt(id, 10) + "/export"
 
-	d, err := s.fetchDashboard(context.Background(), uid, id)
+	d, err := s.fetchEvaluatedDashboard(context.Background(), uid, id)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}

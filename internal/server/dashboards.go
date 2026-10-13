@@ -25,9 +25,14 @@ type Dashboard struct {
 	Code        string      `json:"code,omitempty"` // only in single-dashboard responses
 	Params      []BindParam `json:"params,omitempty"`
 	// Widgets is what the code describes, in order — the view page's layout.
-	// Only in single-dashboard responses, derived by evaluating Code.
-	Widgets   []dashboardWidget `json:"widgets,omitempty"`
-	UpdatedAt time.Time         `json:"updatedAt"`
+	// Only in the GET of one dashboard, derived by evaluating Code.
+	Widgets []dashboardWidget `json:"widgets,omitempty"`
+	// EvalError is why Widgets is missing from that GET: the saved code did
+	// not evaluate just now (an API it fetches is down, a database is
+	// unreachable, it timed out). The row is still answered, so the page can
+	// open and the code can be fixed.
+	EvalError string    `json:"evalError,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // dashboardListRow is the lightweight row shape used by list queries (no code
@@ -73,13 +78,8 @@ type runRequest struct {
 // the query runs, so Postgres itself errors (`ORDER BY position N is not in
 // select list`) and surfaces via writeRunErr.
 func (r *runRequest) validate() error {
-	if r.Sort != nil {
-		if r.Sort.Dir != "asc" && r.Sort.Dir != "desc" {
-			return fmt.Errorf("sort.dir must be \"asc\" or \"desc\"")
-		}
-		if r.Sort.Col < 1 {
-			return fmt.Errorf("sort.col must be >= 1")
-		}
+	if err := r.Sort.validate(); err != nil {
+		return err
 	}
 	if r.Limit != nil {
 		if *r.Limit < 1 || *r.Limit > maxDashboardRows {
@@ -96,7 +96,9 @@ func (r *runRequest) validate() error {
 
 // fetchDashboard loads a dashboard row, scoped to the owning user. A dashboard
 // that exists but belongs to another user is indistinguishable from a missing
-// one (errNotFound) — both 404.
+// one (errNotFound) — both 404. It reads the row and nothing else: the code
+// is not run, so a dashboard whose code currently fails is still readable —
+// which is what lets it be fixed. Params is the inference cached at save.
 func (s *Server) fetchDashboard(ctx context.Context, userID, id int64) (*Dashboard, error) {
 	var d Dashboard
 	var stored qParamsJSON
@@ -114,16 +116,76 @@ func (s *Server) fetchDashboard(ctx context.Context, userID, id int64) (*Dashboa
 	if err != nil {
 		return nil, err
 	}
+	d.Params = []BindParam(stored)
+	return &d, nil
+}
+
+// evaluateDashboard runs d's code — the one evaluation a request makes — and
+// fills in what only an evaluation knows: Widgets, and Params as the tables
+// returned just now name them (names are a pure function of that SQL; types
+// are the cached inference, joined by name, default "text").
+func (s *Server) evaluateDashboard(ctx context.Context, userID int64, d *Dashboard) (dashboardScriptResult, error) {
 	res, err := s.evalDashboard(ctx, userID, d.Code)
+	if err != nil {
+		return res, err
+	}
+	d.Params = paramsForTables(res.tableSQLs(), d.Params)
+	d.Widgets = res.Widgets
+	return res, nil
+}
+
+// fetchEvaluatedDashboard is a dashboard as the view page shows it: the row,
+// evaluated. A failed evaluation is not an error here — it is the dashboard's
+// state, reported in EvalError.
+func (s *Server) fetchEvaluatedDashboard(ctx context.Context, userID, id int64) (*Dashboard, error) {
+	d, err := s.fetchDashboard(ctx, userID, id)
 	if err != nil {
 		return nil, err
 	}
-	// Names are a pure function of the table SQL the dashboard code returns;
-	// types are the cached inference (joined by name from the stored column,
-	// default "text").
-	d.Params = paramsForTables(res.tableSQLs(), []BindParam(stored))
-	d.Widgets = res.Widgets
-	return &d, nil
+	if _, err := s.evaluateDashboard(ctx, userID, d); err != nil {
+		d.EvalError = err.Error()
+	}
+	return d, nil
+}
+
+// openTable is one table of a saved dashboard, opened for a request: the
+// row, the table as the code describes it right now, and a connection to the
+// database it names.
+type openTable struct {
+	dashboard *Dashboard
+	index     int // the table's position among the widgets
+	widget    dashboardWidget
+	conn      *pgx.Conn
+}
+
+// openDashboardTable is how /run, /export and /action all begin: load the
+// user's dashboard, evaluate its saved code once, find the table by its
+// widget id (a stale id is the 412 that makes the page refetch) and connect
+// to its database. It answers the error itself; on ok the caller closes
+// conn.
+func (s *Server) openDashboardTable(w http.ResponseWriter, r *http.Request, id int64, widgetID string) (*openTable, bool) {
+	ctx, uid := r.Context(), currentUser(r).ID
+	d, err := s.fetchDashboard(ctx, uid, id)
+	if err != nil {
+		writeErr(w, err)
+		return nil, false
+	}
+	res, err := s.evaluateDashboard(ctx, uid, d)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return nil, false
+	}
+	index, widget, err := res.tableByID(widgetID)
+	if err != nil {
+		writeWidgetErr(w, err)
+		return nil, false
+	}
+	conn, err := s.connectWidgetDatabase(ctx, uid, widget)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return nil, false
+	}
+	return &openTable{dashboard: d, index: index, widget: widget, conn: conn}, true
 }
 
 // paramsForTables is joinParamTypes over every table's SQL: the union of
@@ -314,13 +376,14 @@ func (s *Server) saveDashboardRow(ctx context.Context, userID int64, d *Dashboar
 	return tx.Commit(ctx)
 }
 
-// getDashboard handles GET /api/dashboards/{id}.
+// getDashboard handles GET /api/dashboards/{id}: the row, evaluated — with
+// `widgets`, or `evalError` when the saved code does not evaluate.
 func (s *Server) getDashboard(w http.ResponseWriter, r *http.Request) {
 	id, ok := idFromPath(w, r, "/api/dashboards/")
 	if !ok {
 		return
 	}
-	d, err := s.fetchDashboard(r.Context(), currentUser(r).ID, id)
+	d, err := s.fetchEvaluatedDashboard(r.Context(), currentUser(r).ID, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -466,28 +529,6 @@ func columnType(oid uint32) string {
 	}
 }
 
-// runDashboard handles POST /api/dashboards/{id}/run — executes the dashboard's
-// SELECT against its configured database with the supplied bind params,
-// ordering and paging the results server-side.
-//
-// Request body (see runRequest):
-//
-//	{
-//	  "params": {...flat param values as before...},   // optional → {}
-//	  "sort":   { "col": 3, "dir": "asc"|"desc" },      // optional
-//	  "limit":  100,                                    // optional; default maxDashboardRows
-//	  "offset": 0                                       // optional; default 0
-//	}
-//
-// The dashboard's SQL is wrapped as a derived table and ORDER BY (by column
-// ordinal) + LIMIT/OFFSET are appended to the OUTER query — no SQL parsing.
-// Response:
-//
-//	{ "columns": [...], "types": [...], "rows": [...],
-//	  "offset": <effective offset>, "limit": <effective limit>,
-//	  "hasMore": true|false, "total": <bounded count>,
-//	  "totalExact": true|false }
-//
 // inferParamsForDB infers the param types for `sql` against the configured
 // database `dbID` by preparing it (Parse + Describe) and reading the parameter
 // OIDs. The Parse IS the query's verification — a syntax error, a bad column,
@@ -566,19 +607,22 @@ func (s *Server) connectWidgetDatabase(ctx context.Context, userID int64, w dash
 	return s.connectDatabase(ctx, userID, id)
 }
 
+// runDashboard handles POST /api/dashboards/{id}/run — one table of the saved
+// dashboard (see runRequest), run with the supplied bind params and ordered
+// and paged server-side. The table's SQL is wrapped as a derived table and
+// ORDER BY (by column ordinal) + LIMIT/OFFSET are appended to the OUTER
+// query — no SQL parsing. Response:
+//
+//	{ "columns": [...], "types": [...], "rows": [...],
+//	  "offset": <effective offset>, "limit": <effective limit>,
+//	  "hasMore": true|false, "total": <bounded count>,
+//	  "totalExact": true|false }
 func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, ok := idFromPath(w, r, "/api/dashboards/")
 	if !ok {
 		return
 	}
-	uid := currentUser(r).ID
-	d, err := s.fetchDashboard(ctx, uid, id)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-
 	var req runRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -592,27 +636,15 @@ func (s *Server) runDashboard(w http.ResponseWriter, r *http.Request) {
 		req.Params = map[string]any{}
 	}
 
-	res, err := s.evalDashboard(r.Context(), uid, d.Code)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+	t, ok := s.openDashboardTable(w, r, id, req.Widget)
+	if !ok {
 		return
 	}
-	_, widget, err := res.tableByID(req.Widget)
-	if err != nil {
-		writeWidgetErr(w, err)
-		return
-	}
-	params := joinParamTypes(widget.SQL, d.Params)
+	defer t.conn.Close(ctx)
+
+	params := joinParamTypes(t.widget.SQL, t.dashboard.Params)
 	binds := bindParams(params, req.Params)
-
-	conn, err := s.connectWidgetDatabase(ctx, uid, widget)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	defer conn.Close(ctx)
-
-	resp, err := runPagedQuery(ctx, conn, widget.SQL, params, binds, &req)
+	resp, err := runPagedQuery(ctx, t.conn, t.widget.SQL, params, binds, &req)
 	if err != nil {
 		writeRunErr(w, err)
 		return

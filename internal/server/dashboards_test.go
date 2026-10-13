@@ -131,12 +131,12 @@ func TestRunDashboardWidgetID(t *testing.T) {
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id) })
 	idStr := strconv.FormatInt(id, 10)
 
-	d, err := s.fetchDashboard(ctx, uid, id)
+	d, err := s.fetchEvaluatedDashboard(ctx, uid, id)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
 	// Ids are the same on every evaluation of one version, and distinct.
-	again, err := s.fetchDashboard(ctx, uid, id)
+	again, err := s.fetchEvaluatedDashboard(ctx, uid, id)
 	if err != nil {
 		t.Fatalf("fetch again: %v", err)
 	}
@@ -294,5 +294,76 @@ func TestColumnTypeAllConstantsCovered(t *testing.T) {
 	}
 	if len(got) != 14 {
 		t.Errorf("constants not fully covered: %d of 14", len(got))
+	}
+}
+
+// TestBrokenDashboardStaysReadable covers a saved dashboard whose code no
+// longer evaluates (an API it fetches is down, say). Reading the row must not
+// depend on running it, or the dashboard could never be opened to be fixed:
+// GET answers the row with `evalError` and no widgets, the agent's
+// get_dashboard still returns the code, a run of it is a 400 with the reason,
+// and a PUT with working code saves. DB-backed.
+func TestBrokenDashboardStaysReadable(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	insertTestDatabase(t, s, uid)
+	ctx := context.Background()
+
+	body := fmt.Sprintf(`{"title":"Breaks later","description":"","code":%q}`, dashCode(testDBTitle, "SELECT 1 AS a"))
+	rec := httptest.NewRecorder()
+	s.createDashboard(rec, withTestUser(httptest.NewRequest(http.MethodPost, "/api/dashboards", strings.NewReader(body)), uid))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Dashboard Dashboard `json:"dashboard"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode create: %v", err)
+	}
+	id := created.Dashboard.ID
+	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id) })
+	path := "/api/dashboards/" + strconv.FormatInt(id, 10)
+
+	// The code breaks after it was saved — what a dead upstream looks like.
+	broken := `function main() { throw new Error("upstream down") }`
+	if _, err := s.db.Exec(ctx, `UPDATE dashboards SET code = $1 WHERE id = $2`, broken, id); err != nil {
+		t.Fatalf("break the code: %v", err)
+	}
+
+	rec = httptest.NewRecorder()
+	s.getDashboard(rec, withTestUser(httptest.NewRequest(http.MethodGet, path, nil), uid))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Dashboard Dashboard `json:"dashboard"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode get: %v", err)
+	}
+	if got.Dashboard.Code != broken || len(got.Dashboard.Widgets) != 0 || !strings.Contains(got.Dashboard.EvalError, "upstream down") {
+		t.Fatalf("get = %#v, want the row with evalError and no widgets", got.Dashboard)
+	}
+
+	tg := &threadTarget{s: s, userID: uid}
+	if r := tg.execute(ctx, threadCall("1", "get_dashboard", map[string]any{"id": id})); !strings.Contains(r, "upstream down") {
+		t.Fatalf("get_dashboard should return the code, got %s", r)
+	}
+
+	rec = httptest.NewRecorder()
+	s.runDashboard(rec, withTestUser(httptest.NewRequest(http.MethodPost, path+"/run", strings.NewReader(`{"widget":"anything"}`)), uid))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "upstream down") {
+		t.Fatalf("run: %d %s, want 400 with the reason", rec.Code, rec.Body.String())
+	}
+
+	fixed := fmt.Sprintf(`{"title":"Breaks later","description":"","code":%q}`, dashCode(testDBTitle, "SELECT 2 AS b"))
+	rec = httptest.NewRecorder()
+	s.updateDashboard(rec, withTestUser(httptest.NewRequest(http.MethodPut, path, strings.NewReader(fixed)), uid))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	d, err := s.fetchEvaluatedDashboard(ctx, uid, id)
+	if err != nil || d.EvalError != "" || len(d.Widgets) != 1 {
+		t.Fatalf("after the fix: %#v, %v", d, err)
 	}
 }

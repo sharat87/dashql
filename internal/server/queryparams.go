@@ -406,6 +406,23 @@ type sortSpec struct {
 	Dir string `json:"dir"`
 }
 
+// validate checks what is knowable before the query runs; nil (no sort) is
+// valid. It deliberately does NOT check col against the result's column
+// count — that can't be known until the query runs, so Postgres itself
+// errors (`ORDER BY position N is not in select list`) via writeRunErr.
+func (s *sortSpec) validate() error {
+	if s == nil {
+		return nil
+	}
+	if s.Dir != "asc" && s.Dir != "desc" {
+		return fmt.Errorf("sort.dir must be \"asc\" or \"desc\"")
+	}
+	if s.Col < 1 {
+		return fmt.Errorf("sort.col must be >= 1")
+	}
+	return nil
+}
+
 // wrapForPage wraps a bound dashboard SELECT as a derived table and appends
 // ORDER BY (by ordinal, optional) + LIMIT/OFFSET (bound as the next two
 // positional args after `nargs`). It returns the SQL and the two extra args

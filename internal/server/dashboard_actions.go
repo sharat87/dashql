@@ -143,37 +143,21 @@ func (s *Server) dashboardAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	uid := currentUser(r).ID
-	d, err := s.fetchDashboard(ctx, uid, id)
-	if err != nil {
-		writeErr(w, err)
+	t, ok := s.openDashboardTable(w, r, id, req.Widget)
+	if !ok {
 		return
 	}
-	res, err := s.evalDashboard(ctx, uid, d.Code)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	index, widget, err := res.tableByID(req.Widget)
-	if err != nil {
-		writeWidgetErr(w, err)
-		return
-	}
-	stmt := widget.Delete
+	conn := t.conn
+	defer conn.Close(ctx)
+
+	stmt := t.widget.Delete
 	if req.Action == "update" {
-		stmt = widget.Update
+		stmt = t.widget.Update
 	}
 	if stmt == "" {
-		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("widget %d has no %s action", index, req.Action))
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("widget %d has no %s action", t.index, req.Action))
 		return
 	}
-
-	conn, err := s.connectWidgetDatabase(ctx, uid, widget)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	defer conn.Close(ctx)
 
 	tx, err := conn.Begin(ctx)
 	if err != nil {
