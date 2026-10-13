@@ -8,6 +8,9 @@ interface AgentChatProps {
 	sending: boolean
 	error: string
 	onSend: (text: string) => void
+	// No thread is open yet: the pane is a fresh, unsaved one. Going back to
+	// that state (a "New" button) puts the cursor in the composer.
+	fresh: boolean
 	// Pending execute_sql awaiting the user's consent. When present the turn is
 	// paused: every query is shown as one list with a checkbox each, and a
 	// single submit (checked → approve, unchecked → deny) lets the user
@@ -46,6 +49,7 @@ export function AgentChat({
 	sending,
 	error,
 	onSend,
+	fresh,
 	pendingApproval,
 	onSubmitApprovals,
 	onDenyAll,
@@ -64,6 +68,12 @@ export function AgentChat({
 	useEffect(() => {
 		textareaRef.current?.focus()
 	}, [])
+
+	// A "New" button resets the pane to a fresh thread without remounting
+	// this component, so the focus it took has to be handed to the composer.
+	useEffect(() => {
+		if (fresh) textareaRef.current?.focus()
+	}, [fresh])
 
 	// Keep the thread pinned to its latest message: on every new message (or
 	// the Thinking… indicator or an approval list), scroll to the bottom.

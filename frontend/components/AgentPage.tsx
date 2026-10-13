@@ -288,6 +288,7 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 						sending={chat.sending}
 						error={chat.error}
 						onSend={chat.send}
+						fresh={!chat.thread}
 						pendingApproval={chat.pendingApproval}
 						onSubmitApprovals={chat.submitApprovals}
 						onDenyAll={chat.denyAll}
