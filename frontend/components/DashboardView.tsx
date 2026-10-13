@@ -416,9 +416,10 @@ interface TableWidgetProps {
 }
 
 // TableWidget owns one table widget's run/sort/page state and renders it
-// in-flow in the page's single scrolling pane: it never scrolls on its own,
-// and its column headers stay `position-sticky top-0`, sticking relative to
-// that shared pane.
+// in-flow in the page's single scrolling pane, which owns vertical scrolling.
+// The table itself sits in a `table-responsive` box that scrolls only
+// sideways, so a wide table moves alone instead of dragging every other
+// widget off-screen.
 function TableWidget({
 	widget,
 	urlKey,
@@ -902,136 +903,138 @@ function TableWidgetBody({
 
 	return (
 		<div>
-			<table class="table table-sm table-striped table-hover mb-0">
-				<thead>
-					<tr>
-						{actions && (
-							<th
-								scope="col"
-								class="position-sticky top-0 bg-body d-print-none"
-								style={{ zIndex: 2, width: "1px" }}
-							>
-								<input
-									class="form-check-input"
-									type="checkbox"
-									aria-label="Select every row on this page"
-									disabled={!actions.enabled}
-									checked={allSelected}
-									onChange={actions.toggleAll}
-								/>
-							</th>
-						)}
-						{result.columns.map((c, i) => (
-							<th
-								scope="col"
-								key={`${c}-${i}`}
-								class={`position-sticky top-0 bg-body text-nowrap ${isNumericType(result.types[i]) ? "text-end" : ""}`}
-								style={{ zIndex: 2 }}
-							>
-								<button
-									type="button"
-									class="btn btn-link p-0 text-reset text-decoration-none fw-bold"
-									disabled={running}
-									aria-label={`Sort by ${c}`}
-									onClick={() => onToggleSort(i + 1)}
-								>
-									{c}
-									{sort && sort.col === i + 1 && (
-										<i
-											class={
-												sort.dir === "asc"
-													? "bi bi-sort-up ms-1"
-													: "bi bi-sort-down ms-1"
-											}
-											aria-hidden
-										/>
-									)}
-								</button>
-								{result.types[i] === "timestamp" && (
-									<span class="fw-normal text-body-secondary"> ({tz})</span>
-								)}
-							</th>
-						))}
-						{actions && (
-							<th
-								scope="col"
-								class="position-sticky top-0 bg-body d-none d-lg-table-cell d-print-none"
-								style={{ zIndex: 2, width: "1px" }}
-								aria-label="Actions"
-							/>
-						)}
-					</tr>
-				</thead>
-				<tbody>
-					{result.rows.map((row, i) => (
-						<tr key={i}>
+			<div class="table-responsive">
+				<table class="table table-sm table-striped table-hover mb-0">
+					<thead>
+						<tr>
 							{actions && (
-								<td class="d-print-none">
+								<th
+									scope="col"
+									class="position-sticky top-0 bg-body d-print-none"
+									style={{ zIndex: 2, width: "1px" }}
+								>
 									<input
 										class="form-check-input"
 										type="checkbox"
-										aria-label={`Select row ${result.offset + i + 1}`}
+										aria-label="Select every row on this page"
 										disabled={!actions.enabled}
-										checked={actions.selected.has(i)}
-										onChange={() => actions.toggle(i)}
+										checked={allSelected}
+										onChange={actions.toggleAll}
 									/>
-								</td>
+								</th>
 							)}
-							{row.map((cell, j) => (
-								<td
-									key={j}
-									class={
-										isNumericType(result.types[j]) ? "text-end" : undefined
-									}
+							{result.columns.map((c, i) => (
+								<th
+									scope="col"
+									key={`${c}-${i}`}
+									class={`position-sticky top-0 bg-body text-nowrap ${isNumericType(result.types[i]) ? "text-end" : ""}`}
+									style={{ zIndex: 2 }}
 								>
-									{cellDisplay(cell, result.types[j], frac[j])}
-								</td>
+									<button
+										type="button"
+										class="btn btn-link p-0 text-reset text-decoration-none fw-bold"
+										disabled={running}
+										aria-label={`Sort by ${c}`}
+										onClick={() => onToggleSort(i + 1)}
+									>
+										{c}
+										{sort && sort.col === i + 1 && (
+											<i
+												class={
+													sort.dir === "asc"
+														? "bi bi-sort-up ms-1"
+														: "bi bi-sort-down ms-1"
+												}
+												aria-hidden
+											/>
+										)}
+									</button>
+									{result.types[i] === "timestamp" && (
+										<span class="fw-normal text-body-secondary"> ({tz})</span>
+									)}
+								</th>
 							))}
 							{actions && (
-								<td class="d-none d-lg-table-cell text-nowrap d-print-none">
-									{actions.canEdit && (
-										<button
-											type="button"
-											class="btn btn-link small text-body-tertiary"
-											aria-label="Edit row"
-											title="Edit row"
-											disabled={!actions.enabled}
-											onClick={() => actions.onEdit(i)}
-										>
-											<i class="bi bi-pencil" />
-										</button>
-									)}
-									{actions.canDelete && (
-										<button
-											type="button"
-											class="btn btn-link small text-body-tertiary"
-											aria-label="Delete row"
-											title="Delete row"
-											disabled={!actions.enabled}
-											onClick={() => actions.onDelete([i])}
-										>
-											<i class="bi bi-trash3" />
-										</button>
-									)}
-								</td>
+								<th
+									scope="col"
+									class="position-sticky top-0 bg-body d-none d-lg-table-cell d-print-none"
+									style={{ zIndex: 2, width: "1px" }}
+									aria-label="Actions"
+								/>
 							)}
 						</tr>
-					))}
-				</tbody>
-				<tfoot>
-					<tr>
-						<td
-							colspan={result.columns.length + (actions ? 2 : 0)}
-							class="text-body-secondary"
-						>
-							<div class="hstack flex-wrap gap-2">
-								<span>{rowCountText(result)}</span>
-								<CsvButton onExport={onExport} />
-							</div>
-						</td>
-					</tr>
-				</tfoot>
-			</table>
+					</thead>
+					<tbody>
+						{result.rows.map((row, i) => (
+							<tr key={i}>
+								{actions && (
+									<td class="d-print-none">
+										<input
+											class="form-check-input"
+											type="checkbox"
+											aria-label={`Select row ${result.offset + i + 1}`}
+											disabled={!actions.enabled}
+											checked={actions.selected.has(i)}
+											onChange={() => actions.toggle(i)}
+										/>
+									</td>
+								)}
+								{row.map((cell, j) => (
+									<td
+										key={j}
+										class={
+											isNumericType(result.types[j]) ? "text-end" : undefined
+										}
+									>
+										{cellDisplay(cell, result.types[j], frac[j])}
+									</td>
+								))}
+								{actions && (
+									<td class="d-none d-lg-table-cell text-nowrap d-print-none">
+										{actions.canEdit && (
+											<button
+												type="button"
+												class="btn btn-link small text-body-tertiary"
+												aria-label="Edit row"
+												title="Edit row"
+												disabled={!actions.enabled}
+												onClick={() => actions.onEdit(i)}
+											>
+												<i class="bi bi-pencil" />
+											</button>
+										)}
+										{actions.canDelete && (
+											<button
+												type="button"
+												class="btn btn-link small text-body-tertiary"
+												aria-label="Delete row"
+												title="Delete row"
+												disabled={!actions.enabled}
+												onClick={() => actions.onDelete([i])}
+											>
+												<i class="bi bi-trash3" />
+											</button>
+										)}
+									</td>
+								)}
+							</tr>
+						))}
+					</tbody>
+					<tfoot>
+						<tr>
+							<td
+								colspan={result.columns.length + (actions ? 2 : 0)}
+								class="text-body-secondary"
+							>
+								<div class="hstack flex-wrap gap-2">
+									<span>{rowCountText(result)}</span>
+									<CsvButton onExport={onExport} />
+								</div>
+							</td>
+						</tr>
+					</tfoot>
+				</table>
+			</div>
 			<Pager result={result} running={running} onPage={onPage} />
 		</div>
 	)
@@ -1179,7 +1182,7 @@ export function DataWidget({
 	}
 
 	return (
-		<div class="pb-3">
+		<div class="pb-3 table-responsive">
 			<table class="table table-sm table-striped table-hover mb-0">
 				<thead>
 					<tr>

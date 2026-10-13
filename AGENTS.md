@@ -323,7 +323,10 @@ work.
   agent applies the same verification to every edit (`verifyDashboardCode`).
 - The view page is a fixed header + shared param form with one scrolling
   pane of widgets beneath; each SQL table runs, sorts and pages on its own,
-  and data/markdown widgets render straight from the evaluated layout.
+  and data/markdown widgets render straight from the evaluated layout. Each
+  table (SQL or data) sits in its own `.table-responsive` box, so a wide one
+  scrolls sideways alone; vertical scrolling stays the pane's alone — a
+  table never gets a vertical scrollbar of its own.
   What is on screen is in the URL (`lib/urlState.ts`, written with
   `replaceState`): the params the tables last ran with as `p.{name}`
   (applied values, not ones still being typed; defaults are left out) and
