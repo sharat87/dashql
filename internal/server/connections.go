@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -42,7 +41,7 @@ type Connection struct {
 const connectionKeyMin = 8
 
 // validateConnectionTitle trims a title and refuses what the tag cannot
-// carry: connection`Title` is found in source by connectionRefRe, which a
+// carry: connection`Title` is found in source by connectionRef, which a
 // backtick or a `$` would end early.
 func validateConnectionTitle(title string) (string, error) {
 	title = strings.TrimSpace(title)
@@ -369,73 +368,4 @@ func (p connectionProvider) Token(ctx context.Context, name string) (string, err
 		return "", err
 	}
 	return tok.AccessToken, nil
-}
-
-// --- which connections a script or dashboard uses ----------------------------
-
-// connectionRefRe matches a connection`Title` tag in source, as dbRefRe does
-// for databases.
-var connectionRefRe = regexp.MustCompile("\\bconnection`([^`$]+)`")
-
-// codeConnectionRefs returns the connection titles a piece of code names,
-// trimmed, deduped, in the order they first appear.
-func codeConnectionRefs(code string) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, m := range connectionRefRe.FindAllStringSubmatch(code, -1) {
-		title := strings.TrimSpace(m[1])
-		if title == "" || seen[title] {
-			continue
-		}
-		seen[title] = true
-		out = append(out, title)
-	}
-	return out
-}
-
-// connLink names a table linking code rows to the connections they name.
-type connLink struct {
-	codeTable string // scripts / dashboards
-	linkTable string // script_connections / dashboard_connections
-	ownerCol  string
-}
-
-var (
-	scriptConnLink    = connLink{codeTable: "scripts", linkTable: "script_connections", ownerCol: "script_id"}
-	dashboardConnLink = connLink{codeTable: "dashboards", linkTable: "dashboard_connections", ownerCol: "dashboard_id"}
-)
-
-// syncCodeConnections rewrites a code row's link rows from its code. A title
-// that is not one of the user's connections is skipped, as an unknown
-// database title is: it fails when the code runs, not when it is saved.
-func syncCodeConnections(ctx context.Context, q pgxQueryer, link connLink, userID, ownerID int64, code string) error {
-	if _, err := q.Exec(ctx, `DELETE FROM `+link.linkTable+` WHERE `+link.ownerCol+` = $1`, ownerID); err != nil {
-		return err
-	}
-	titles := codeConnectionRefs(code)
-	if len(titles) == 0 {
-		return nil
-	}
-	_, err := q.Exec(ctx,
-		`INSERT INTO `+link.linkTable+` (`+link.ownerCol+`, connection_id)
-		 SELECT $1, id FROM connections WHERE user_id = $2 AND title = ANY($3)
-		 ON CONFLICT DO NOTHING`, ownerID, userID, titles)
-	return err
-}
-
-// renameConnectionInCode rewrites connection`Old` to connection`New` in every
-// script and dashboard of this user that uses the connection — inside the
-// rename's own transaction.
-func renameConnectionInCode(ctx context.Context, q pgxQueryer, userID, connectionID int64, oldTitle, newTitle string) error {
-	oldTag, newTag := "connection`"+oldTitle+"`", "connection`"+newTitle+"`"
-	for _, link := range []connLink{scriptConnLink, dashboardConnLink} {
-		if _, err := q.Exec(ctx, `
-			UPDATE `+link.codeTable+` c SET code = replace(c.code, $1, $2)
-			FROM `+link.linkTable+` l
-			WHERE l.`+link.ownerCol+` = c.id AND l.connection_id = $3 AND c.user_id = $4`,
-			oldTag, newTag, connectionID, userID); err != nil {
-			return err
-		}
-	}
-	return nil
 }

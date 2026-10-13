@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -301,84 +300,6 @@ func uuidString(b [16]byte) string {
 	return sb.String()
 }
 
-// --- which databases a script or dashboard uses ------------------------------
-
-// dbRefRe matches a db`Title` tag in script or dashboard source. The tag form
-// exists precisely so this regexp is enough: a title is always a literal, so
-// the databases the code uses are readable from it without running it.
-var dbRefRe = regexp.MustCompile("\\bdb`([^`$]+)`")
-
-// codeDatabaseRefs returns the database titles a piece of code references,
-// trimmed, deduped, in the order they first appear.
-func codeDatabaseRefs(code string) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, m := range dbRefRe.FindAllStringSubmatch(code, -1) {
-		title := strings.TrimSpace(m[1])
-		if title == "" || seen[title] {
-			continue
-		}
-		seen[title] = true
-		out = append(out, title)
-	}
-	return out
-}
-
-// dbLink names a table that links code rows to the databases they name:
-// script_databases for scripts, dashboard_databases for dashboards. Both have
-// the same two columns, so the sync and rename below are written once.
-type dbLink struct {
-	codeTable string // scripts / dashboards — has id, user_id, code
-	linkTable string // script_databases / dashboard_databases
-	ownerCol  string // the link's column naming the code row
-}
-
-var (
-	scriptDBLink    = dbLink{codeTable: "scripts", linkTable: "script_databases", ownerCol: "script_id"}
-	dashboardDBLink = dbLink{codeTable: "dashboards", linkTable: "dashboard_databases", ownerCol: "dashboard_id"}
-)
-
-// syncCodeDatabases rewrites a code row's link rows (script_databases or
-// dashboard_databases) from its code. Titles that don't resolve to one of the
-// user's databases are skipped: they're a runtime error when the code runs,
-// not a reason to refuse a save.
-func syncCodeDatabases(ctx context.Context, q pgxQueryer, link dbLink, userID, ownerID int64, code string) error {
-	titles := codeDatabaseRefs(code)
-	var ids []int64
-	if len(titles) > 0 {
-		rows, err := q.Query(ctx,
-			`SELECT id FROM databases WHERE user_id = $1 AND title = ANY($2)`, userID, titles)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return err
-			}
-			ids = append(ids, id)
-		}
-		// Closed before the writes below: on a transaction they share one
-		// connection, which an open result set would still own.
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-	}
-	if _, err := q.Exec(ctx, `DELETE FROM `+link.linkTable+` WHERE `+link.ownerCol+` = $1`, ownerID); err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if _, err := q.Exec(ctx,
-			`INSERT INTO `+link.linkTable+` (`+link.ownerCol+`, database_id) VALUES ($1, $2)
-			 ON CONFLICT DO NOTHING`, ownerID, id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // dashboardDBProvider is scriptDBProvider for a dashboard evaluation:
 // the same owner-scoped title resolution, but the handle is read-only — a
 // dashboard runs on every view, so its code must not be able to write.
@@ -432,56 +353,4 @@ func (s *Server) scriptOptions(userID, scriptID int64, lim jsrun.Limits, event *
 		Limits: lim, DB: scriptDBProvider{s: s, userID: userID}, Storage: storage,
 		Connections: connectionProvider{s: s, userID: userID}, Event: event,
 	}
-}
-
-// renameDatabaseInCode rewrites the db`Old` tag to db`New` in every script
-// and dashboard of this user that uses this database. It runs inside the same
-// transaction as the title change, so a rename is atomic across the config and
-// the code.
-func renameDatabaseInCode(ctx context.Context, q pgxQueryer, userID, databaseID int64, oldTitle, newTitle string) error {
-	for _, link := range []dbLink{scriptDBLink, dashboardDBLink} {
-		if err := renameDatabaseInLinked(ctx, q, link, userID, databaseID, oldTitle, newTitle); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func renameDatabaseInLinked(ctx context.Context, q pgxQueryer, link dbLink, userID, databaseID int64, oldTitle, newTitle string) error {
-	rows, err := q.Query(ctx, `
-		SELECT sc.id, sc.code FROM `+link.codeTable+` sc
-		JOIN `+link.linkTable+` sd ON sd.`+link.ownerCol+` = sc.id
-		WHERE sd.database_id = $1 AND sc.user_id = $2
-	`, databaseID, userID)
-	if err != nil {
-		return err
-	}
-	type scriptCode struct {
-		id   int64
-		code string
-	}
-	var found []scriptCode
-	for rows.Next() {
-		var sc scriptCode
-		if err := rows.Scan(&sc.id, &sc.code); err != nil {
-			rows.Close()
-			return err
-		}
-		found = append(found, sc)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	oldTag, newTag := "db`"+oldTitle+"`", "db`"+newTitle+"`"
-	for _, sc := range found {
-		updated := strings.ReplaceAll(sc.code, oldTag, newTag)
-		if updated == sc.code {
-			continue
-		}
-		if _, err := q.Exec(ctx, `UPDATE `+link.codeTable+` SET code = $1 WHERE id = $2`, updated, sc.id); err != nil {
-			return err
-		}
-	}
-	return nil
 }

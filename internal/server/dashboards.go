@@ -298,10 +298,7 @@ func (s *Server) saveDashboardRow(ctx context.Context, userID int64, d *Dashboar
 	if err := write(tx); err != nil {
 		return err
 	}
-	if err := syncCodeDatabases(ctx, tx, dashboardDBLink, userID, d.ID, d.Code); err != nil {
-		return err
-	}
-	if err := syncCodeConnections(ctx, tx, dashboardConnLink, userID, d.ID, d.Code); err != nil {
+	if err := syncCodeLinks(ctx, tx, dashboardCode, userID, d.ID, d.Code); err != nil {
 		return err
 	}
 	if err := recordCodeVersion(ctx, tx, "dashboard", d.ID, d.Code); err != nil {

@@ -501,7 +501,8 @@ work.
   the code that names it. A key must be at least 8 characters
   (`connectionKeyMin`) so scrubbing cannot eat ordinary log text.
 - `script_connections` / `dashboard_connections` mirror the `*_databases`
-  tables: synced from the code on every save (`syncCodeConnections`), they
+  tables: synced from the code on every save (`syncCodeLinks`, `code_links.go`,
+  which does both), they
   drive the page's counts, the delete guard (`409`) and the rewrite of the
   tag on a rename (`renameConnectionInCode`). An unknown title is a runtime
   error, not a failed save.
