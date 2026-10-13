@@ -218,31 +218,43 @@ work.
     call back; another user's database is a `404`.
   - The agent's threads: `GET /api/agent/threads` (`?focusKind=&focusId=`
     filters to the threads opened from one entity's page),
-    `GET|DELETE /api/agent/threads/{id}` (the GET carries `messages`,
-    `pendingQueries` and `labels`, a human label per tool call id),
+    `GET|DELETE /api/agent/threads/{id}`,
     `POST /api/agent/threads/chat` `{threadId?, message?, approvals?,
     focus?, clientTimezone?}` — exactly one of `message` (a new turn; no
     `threadId` creates the thread, titled from the message, about `focus`
-    `{kind, id}` when given) and `approvals` (resumes a paused turn). The
-    server owns the transcript and the response is a stream of
-    newline-delimited JSON events: `thread` first, then `thinking` / `tool`
-    (`text` is the label) as the turn progresses, and `done` (the thread,
-    transcript, `awaitingApproval`, `pendingQueries`, `labels`) or `error`
-    (the message, plus the thread, transcript, `pendingQueries` and `labels`
-    as saved — a turn that fails after its approvals ran has none pending)
-    last, plus `POST /api/agent/threads/{id}/stop`. A turn runs detached
+    `{kind, id}` when given) and `approvals` (resumes a paused turn) — plus
+    `POST /api/agent/threads/{id}/stop`. **A thread has ONE description,
+    `threadState` (`threads.go`)**: `{thread, messages, pendingQueries,
+    labels, progress}` — the row (`running`, and `lastError`: how the last
+    turn ended when it did not end well), the transcript, the consent-gated
+    calls awaiting a verdict, a human label per tool call id, and the step
+    a running turn is on. The GET answers it, and the chat's response — a
+    stream of newline-delimited JSON — is made of it: a `state` event is
+    `threadState` exactly as a GET would answer at that moment, sent first
+    (the message is saved, the thread running), after every checkpoint, and
+    last, with `running` false; between them `progress` events
+    (`{progress}`) name the step just started. There is no `done` or
+    `error` event and no flag a live client gets that a reload does not: a
+    failed, stopped or paused turn is a state like any other. The client
+    mirrors this (`lib/useThread.ts`): opening a thread, following one by
+    polling and a turn's own stream all land in one `apply`, so the pane
+    after a refresh is the pane before it. Keep it that way — a new thing
+    the chat shows goes into `threadState`, never into an event or into
+    client memory. The two exceptions are the page's own: the message just
+    typed (shown until the first state confirms it) and the error of a
+    request refused before any turn ran (a 4xx/5xx JSON reply, after which
+    the client re-reads the thread). The server owns the transcript.
+    A turn runs detached
     from the request (10 min cap), is serialised per thread (a second
     message while one runs is a `409`), marks the thread `running`
     (`running_since`) and checkpoints the transcript after every round, so
-    a reload mid-turn shows the turn so far (the GET carries `running` and
-    `progress`, the client polls until it ends), a stop cancels it (the
+    a reload mid-turn shows the turn so far (the client polls the GET until
+    it ends, and does the same if its stream is cut), a stop cancels it (the
     transcript is closed out: unanswered non-consent calls get a "stopped"
     result), and `RepairThreads` at boot closes out whatever a restart
-    interrupted. A turn that did not end well leaves how on the thread
-    (`agent_threads.last_error`, migration 039; `lastError` in the thread's
-    JSON): the upstream or save error, a stop, the round limit, a restart.
-    The next turn's start clears it, and the chat's error line above the
-    prompt is that field, so it survives a reload. Every turn's end raises the client-side `dashql:changed`
+    interrupted. `lastError` is `agent_threads.last_error` (migration 039):
+    the upstream or save error, a stop, the round limit, a restart; the
+    next turn's start clears it. Every turn's end raises the client-side `dashql:changed`
     event, which the sidebar refetches on. The app shell watches every
     thread (`useAgentWatch`, `lib/agentWatch.ts`): it reads the list on load,
     when a turn starts or ends here, and every 3s while any runs. The
@@ -492,7 +504,8 @@ work.
   batch. Consent-gated tools never run without an approval
   on a resume request. `runAgentTurn` runs one turn and reports progress
   (an LLM call in flight, a tool about to run — labelled by the target's
-  `describeCall`) to a callback, which the chat endpoint streams.
+  `describeCall`) to a callback, which the chat endpoint keeps as the
+  turn's current step and streams.
 - Each LLM round is one call to DeepInfra (`callDeepInfra`, `agent.go`),
   always streamed (`stream: true`) — not for the UI, which still sees the
   round as one step, but so a long answer is told apart from a stalled

@@ -303,33 +303,26 @@ export interface AgentThread {
 	updatedAt: string
 }
 
+// Everything the chat shows of a thread (threadState in
+// internal/server/threads.go). It is the ONLY description of a thread the
+// server gives: GET /api/agent/threads/{id} answers it and every `state`
+// line of the chat stream is it again, so a reload and a live turn hold the
+// same thing.
+export interface ThreadState {
+	thread: AgentThread
+	messages: ChatMessage[]
+	// Consent-gated calls still awaiting the user's verdict (a paused turn).
+	pendingQueries: AgentPendingQuery[] | null
+	// A human label per tool call, by tool_call id.
+	labels: Record<string, string>
+	// The step a running turn is on right now; empty when none runs.
+	progress: string
+}
+
 // One line of the POST /api/agent/threads/chat stream (newline-delimited
-// JSON, mirrors threadChat in internal/server/threads.go). `thread` always
-// comes first; `thinking`/`tool` report progress as the turn runs; `done` or
-// `error` ends it, carrying the transcript as saved and a label per tool
-// call (by tool_call id) for rendering.
+// JSON, see threadChat in internal/server/threads.go). `state` comes first
+// and again whenever what is saved changes; the last one has
+// `thread.running` false. `progress` is the step the turn just started.
 export type ThreadEvent =
-	| { type: "thread"; thread: AgentThread }
-	| { type: "thinking"; text: string }
-	| { type: "tool"; text: string }
-	| {
-			type: "done"
-			thread: AgentThread
-			messages: ChatMessage[]
-			stopped: boolean
-			awaitingApproval: boolean
-			// The turn was cut short: a stop, or the server's time cap.
-			interrupted: boolean
-			pendingQueries?: AgentPendingQuery[]
-			labels: Record<string, string>
-	  }
-	| {
-			type: "error"
-			error: string
-			thread?: AgentThread
-			messages?: ChatMessage[]
-			// What still awaits approval in `messages` — none once the
-			// verdicts ran, even though the turn then failed.
-			pendingQueries?: AgentPendingQuery[]
-			labels?: Record<string, string>
-	  }
+	| ({ type: "state" } & ThreadState)
+	| { type: "progress"; progress: string }

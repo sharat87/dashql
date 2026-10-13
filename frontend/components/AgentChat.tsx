@@ -19,10 +19,10 @@ interface AgentChatProps {
 	// agents describe themselves differently.
 	intro: string
 	placeholder: string
-	// What the in-flight turn is doing, step by step (the global agent streams
-	// these); shown in place of the plain "Thinking…" while sending. The last
-	// step is the current one.
-	progress: ProgressStep[]
+	// The step the in-flight turn is on right now, shown with a spinner under
+	// the transcript (which grows as the turn's steps are saved); empty
+	// before the first one.
+	progress: string
 	// A label per tool call (by tool_call id) from the server, preferred over
 	// the client's name-based guess when present.
 	labels: Record<string, string>
@@ -34,11 +34,6 @@ interface AgentChatProps {
 	// the global Agents page (unlike an entity's own agent pane) has no
 	// other way to say what a thread is about.
 	focusInfo?: { icon: string; label: string; href?: string } | null
-}
-
-export interface ProgressStep {
-	kind: "thinking" | "tool"
-	text: string
 }
 
 // Presentational chat UI for an agent thread: the message thread on top and a
@@ -123,11 +118,13 @@ export function AgentChat({
 					))
 				)}
 				{sending && !pendingApproval && (
-					<Progress
-						steps={
-							progress.length > 0 ? progress : [{ kind: "thinking", text: "" }]
-						}
-					/>
+					<div class="d-flex align-items-center gap-2 text-body-secondary small">
+						<span
+							class="spinner-border spinner-border-sm text-primary"
+							role="status"
+						/>
+						<span>{progress || "Thinking…"}</span>
+					</div>
 				)}
 				{pendingApproval && (
 					// Key the list by which queries are pending so a NEW approval
@@ -200,36 +197,6 @@ export function AgentChat({
 					</button>
 				</div>
 			</div>
-		</div>
-	)
-}
-
-// The in-flight turn: every step so far, the current one with a spinner and
-// the finished ones ticked, so a long multi-step turn reads as progress
-// rather than a stalled spinner. The composer's Send button doubles as Stop
-// while a turn is running (including while a just-approved batch is
-// executing, before the next round's steps arrive) so there's one obvious
-// place to cancel from, not a second button here.
-function Progress({ steps }: { steps: ProgressStep[] }) {
-	return (
-		<div class="vstack gap-1 text-body-secondary small">
-			{steps.map((step, i) => {
-				const current = i === steps.length - 1
-				const text = step.kind === "thinking" ? "Thinking…" : step.text
-				return (
-					<div key={i} class="d-flex align-items-center gap-2">
-						{current ? (
-							<span
-								class="spinner-border spinner-border-sm text-primary"
-								role="status"
-							/>
-						) : (
-							<i class="bi bi-check-lg text-success-emphasis" />
-						)}
-						<span class={current ? "" : "text-body-tertiary"}>{text}</span>
-					</div>
-				)
-			})}
 		</div>
 	)
 }

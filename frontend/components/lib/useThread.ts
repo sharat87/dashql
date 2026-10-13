@@ -5,8 +5,8 @@ import type {
 	AgentThread,
 	ChatMessage,
 	ThreadFocus,
+	ThreadState,
 } from "../../types"
-import type { ProgressStep } from "../AgentChat"
 import { announceTurnStarted, markViewing } from "./agentWatch"
 import { announceChanged, getThread, stopThread, threadChat } from "./api"
 
@@ -26,14 +26,18 @@ interface UseThreadOptions {
 	onTurnEnd?: (thread: AgentThread) => void
 }
 
-// useThread owns one conversation with the agent: which thread is open, its
-// transcript and labels, a paused turn's approval list, and the in-flight
-// turn's progress. The server owns the transcript — a turn sends only the
-// new message (or the verdicts) and streams back what the agent does, step
-// by step, until the transcript arrives whole (see threadChat). A thread
-// whose turn is running without this client (it was started before a
-// reload, or in another tab) is followed by polling until it ends, and
-// either can be stopped.
+// useThread owns one conversation with the agent: which thread is open and
+// what the server says of it. Everything shown — the transcript, the labels,
+// a paused turn's approval list, whether a turn is running and the step it
+// is on, how the last one ended — is one ThreadState, and every route to it
+// (opening the thread, following a turn by polling, a turn's own stream)
+// lands in the same `apply`. So the pane after a reload is the pane before
+// it: nothing here is remembered that the server could not tell again.
+//
+// The two things that are the page's own: the message just typed, shown
+// before the server's first state confirms it, and the error of a request
+// the server refused outright (no turn ran, so the thread has nothing to
+// say about it).
 export function useThread(opts: UseThreadOptions) {
 	const [thread, setThread] = useState<AgentThread | null>(null)
 	const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -43,11 +47,11 @@ export function useThread(opts: UseThreadOptions) {
 	>(null)
 	const [loading, setLoading] = useState(false)
 	const [sending, setSending] = useState(false)
-	const [progress, setProgress] = useState<ProgressStep[]>([])
+	const [progress, setProgress] = useState("")
 	const [error, setError] = useState("")
-	// The in-flight turn (and load), so a stream's events are ignored once
-	// the user has moved to another thread — the turn still finishes on the
-	// server.
+	// The open thread's current load, follow or turn, so what arrives for
+	// one is ignored once the user has moved to another thread — the turn
+	// still finishes on the server.
 	const active = useRef<object | null>(null)
 
 	// The open thread is on screen: a turn that ends on it raises no notice
@@ -56,12 +60,66 @@ export function useThread(opts: UseThreadOptions) {
 	const threadId = thread?.id
 	useEffect(() => (threadId ? markViewing(threadId) : undefined), [threadId])
 
+	function apply(d: ThreadState) {
+		setThread(d.thread)
+		setMessages(d.messages)
+		setLabels(d.labels)
+		setPendingApproval(d.pendingQueries?.length ? d.pendingQueries : null)
+		setSending(d.thread.running)
+		setProgress(d.progress)
+		setError(d.thread.lastError ?? "")
+	}
+
+	function ended(th: AgentThread) {
+		announceChanged()
+		opts.onTurnEnd?.(th)
+	}
+
+	// follow re-reads a thread whose turn runs without this client's stream
+	// (started before a reload, in another tab, or the stream was cut) until
+	// it ends. A failed read says so and tries again: the turn is still
+	// running, and the next read that works replaces the line.
+	function follow(id: number, token: object) {
+		const tick = () => {
+			if (active.current !== token) return
+			getThread(id)
+				.then((d) => {
+					if (active.current !== token) return
+					apply(d)
+					if (d.thread.running) setTimeout(tick, FOLLOW_INTERVAL_MS)
+					else ended(d.thread)
+				})
+				.catch((err: unknown) => {
+					if (active.current !== token) return
+					setError(
+						err instanceof Error ? err.message : "Failed to follow the thread",
+					)
+					setTimeout(tick, FOLLOW_INTERVAL_MS)
+				})
+		}
+		setTimeout(tick, FOLLOW_INTERVAL_MS)
+	}
+
+	// load reads the thread and shows it, following it if a turn is running.
+	async function load(id: number, token: object) {
+		try {
+			const d = await getThread(id)
+			if (active.current !== token) return
+			apply(d)
+			if (d.thread.running) follow(id, token)
+		} catch (err) {
+			if (active.current !== token) return
+			setSending(false)
+			setError(err instanceof Error ? err.message : "Failed to load thread")
+		}
+	}
+
 	// open loads thread id, or resets to a fresh (unsaved) thread for 0.
 	function open(id: number) {
 		const token = {}
 		active.current = token
 		setSending(false)
-		setProgress([])
+		setProgress("")
 		setError("")
 		setPendingApproval(null)
 		if (!id) {
@@ -72,68 +130,9 @@ export function useThread(opts: UseThreadOptions) {
 			return
 		}
 		setLoading(true)
-		const apply = (d: Awaited<ReturnType<typeof getThread>>) => {
-			setThread(d.thread)
-			setMessages(d.messages)
-			setLabels(d.labels)
-			// How the last turn ended is the thread's, not this page's: a
-			// reload (or a turn followed by polling) shows it too.
-			setError(d.thread.lastError ?? "")
-			setPendingApproval(
-				d.pendingQueries && d.pendingQueries.length > 0
-					? d.pendingQueries
-					: null,
-			)
-		}
-		// follow re-reads a running thread until its turn ends, showing the
-		// checkpointed transcript as it grows and what the server says it
-		// is doing.
-		const follow = () => {
-			setSending(true)
-			const tick = () => {
-				if (active.current !== token) return
-				getThread(id)
-					.then((d) => {
-						if (active.current !== token) return
-						apply(d)
-						if (d.thread.running) {
-							setProgress([{ kind: "tool", text: d.progress || "Working…" }])
-							setTimeout(tick, FOLLOW_INTERVAL_MS)
-							return
-						}
-						setSending(false)
-						setProgress([])
-						announceChanged()
-						opts.onTurnEnd?.(d.thread)
-					})
-					.catch((err: unknown) => {
-						if (active.current !== token) return
-						setSending(false)
-						setProgress([])
-						setError(
-							err instanceof Error
-								? err.message
-								: "Failed to follow the thread",
-						)
-					})
-			}
-			setTimeout(tick, FOLLOW_INTERVAL_MS)
-		}
-		getThread(id)
-			.then((d) => {
-				if (active.current !== token) return
-				apply(d)
-				setLoading(false)
-				if (d.thread.running) {
-					setProgress([{ kind: "tool", text: d.progress || "Working…" }])
-					follow()
-				}
-			})
-			.catch((err: unknown) => {
-				if (active.current !== token) return
-				setError(err instanceof Error ? err.message : "Failed to load thread")
-				setLoading(false)
-			})
+		load(id, token).then(() => {
+			if (active.current === token) setLoading(false)
+		})
 	}
 
 	async function runTurn(body: {
@@ -143,75 +142,56 @@ export function useThread(opts: UseThreadOptions) {
 		if (sending) return
 		setError("")
 		setSending(true)
-		setProgress([])
-		const turn = {}
-		active.current = turn
-		let current = thread
+		setProgress("")
+		const token = {}
+		active.current = token
+		const before = thread
+		// The thread as of the stream's latest state; null until the first.
+		let last: AgentThread | null = null
+		let failure = ""
 		try {
 			await threadChat(
 				{
-					threadId: current?.id,
-					focus: current ? undefined : opts.focus,
+					threadId: before?.id,
+					focus: before ? undefined : opts.focus,
 					...body,
 				},
 				(ev) => {
-					if (active.current !== turn) return
-					switch (ev.type) {
-						case "thread":
-							announceTurnStarted()
-							if (!current) {
-								current = ev.thread
-								setThread(ev.thread)
-								opts.onCreated?.(ev.thread)
-							}
-							break
-						case "thinking":
-						case "tool":
-							setProgress((p) => [...p, { kind: ev.type, text: ev.text }])
-							break
-						case "done":
-							current = ev.thread
-							setThread(ev.thread)
-							setMessages(ev.messages)
-							setLabels(ev.labels)
-							setPendingApproval(
-								ev.awaitingApproval && ev.pendingQueries?.length
-									? ev.pendingQueries
-									: null,
-							)
-							setError(ev.thread.lastError ?? "")
-							break
-						case "error":
-							if (ev.thread) {
-								current = ev.thread
-								setThread(ev.thread)
-							}
-							if (ev.messages) {
-								setMessages(ev.messages)
-								// An approval that ran before the failure is
-								// no longer pending; keeping its card would
-								// lock the prompt behind a dead button.
-								setPendingApproval(
-									ev.pendingQueries?.length ? ev.pendingQueries : null,
-								)
-							}
-							if (ev.labels) setLabels(ev.labels)
-							setError(ev.error)
-							break
+					if (active.current !== token) return
+					if (ev.type === "progress") {
+						setProgress(ev.progress)
+						return
 					}
+					if (!last) {
+						announceTurnStarted()
+						if (!before) opts.onCreated?.(ev.thread)
+					}
+					last = ev.thread
+					apply(ev)
 				},
 			)
 		} catch (err) {
-			if (active.current === turn)
-				setError(err instanceof Error ? err.message : "Agent request failed")
-		} finally {
-			if (active.current === turn) {
-				setSending(false)
-				setProgress([])
-				announceChanged()
-				if (current) opts.onTurnEnd?.(current)
-			}
+			failure = err instanceof Error ? err.message : "Agent request failed"
 		}
+		if (active.current !== token) return
+		const th = last as AgentThread | null
+		if (th && !th.running) {
+			ended(th)
+			return
+		}
+		if (th) {
+			// The stream ended before the turn did. The turn runs on; read
+			// the thread like any other client would.
+			follow(th.id, token)
+			return
+		}
+		// The server refused the request, so no turn ran and the thread is
+		// as it was — drop the message shown ahead of the server.
+		if (before) await load(before.id, token)
+		else setMessages([])
+		if (active.current !== token) return
+		setSending(false)
+		setError(failure || "The agent did not answer.")
 	}
 
 	// stop cancels the running turn on the server; the stream (or the

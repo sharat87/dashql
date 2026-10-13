@@ -21,9 +21,15 @@ import (
 // a chat request carries only the new message (or approval verdicts), and
 // the reply streams the turn as it runs.
 //
+// What a client shows of a thread is ONE shape, threadState, built in one
+// place: the GET answers it, and every state event of the chat stream is
+// it again. So a page that reloads mid-turn, a page that watched the turn
+// live and a page that opens the thread tomorrow all hold the same thing.
+// Nothing about a thread is told to a live client only.
+//
 //   GET    /api/agent/threads          → {threads}   (?focusKind=&focusId= filters)
 //   POST   /api/agent/threads/chat     → NDJSON stream (see threadChat)
-//   GET    /api/agent/threads/{id}     → {thread, messages, pendingQueries, labels, progress}
+//   GET    /api/agent/threads/{id}     → threadState
 //   DELETE /api/agent/threads/{id}
 //   POST   /api/agent/threads/{id}/stop
 //
@@ -89,8 +95,7 @@ type threadChatRequest struct {
 }
 
 // runningTurn is a turn in flight in this process: how to stop it, and what
-// it is doing right now (the last progress label, for a client that
-// re-attaches by polling).
+// it is doing right now (the current step's label, part of threadState).
 type runningTurn struct {
 	cancel   context.CancelFunc
 	mu       sync.Mutex
@@ -238,9 +243,7 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
 }
 
 // getThread handles GET /api/agent/threads/{id}: the thread, its transcript
-// (checkpointed mid-turn when running), whatever is awaiting approval, a
-// label per tool call, and — while a turn runs in this process — what it is
-// doing right now.
+// (checkpointed mid-turn when running) and the rest of threadState.
 func (s *Server) getThread(w http.ResponseWriter, r *http.Request, id int64) {
 	uid := currentUser(r).ID
 	th, err := s.fetchThread(r.Context(), uid, id)
@@ -253,17 +256,29 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request, id int64) {
 		writeErr(w, err)
 		return
 	}
-	t := &threadTarget{s: s, userID: uid}
-	body := map[string]any{
+	writeJSON(w, http.StatusOK, s.threadState(r.Context(), &threadTarget{s: s, userID: uid}, th, messages))
+}
+
+// threadState is everything a client shows of a thread: the row (running,
+// and how the last turn ended), the transcript, the consent-gated calls
+// awaiting a verdict, a label per tool call, and what a running turn is
+// doing right now. All of it is derived here from the saved thread and
+// transcript (plus the in-flight turn's current step), for the GET and for
+// the chat stream alike — a field added for one is added for both.
+func (s *Server) threadState(ctx context.Context, t *threadTarget, th *agentThread, messages []ChatMessage) map[string]any {
+	progress := ""
+	if th.Running {
+		if rt := runningTurnFor(th.ID); rt != nil {
+			progress = rt.getProgress()
+		}
+	}
+	return map[string]any{
 		"thread":         th,
 		"messages":       messages,
 		"pendingQueries": pendingFor(t, messages),
-		"labels":         t.callLabels(r.Context(), messages),
+		"labels":         t.callLabels(ctx, messages),
+		"progress":       progress,
 	}
-	if rt := runningTurnFor(id); rt != nil {
-		body["progress"] = rt.getProgress()
-	}
-	writeJSON(w, http.StatusOK, body)
 }
 
 // stopThread handles POST /api/agent/threads/{id}/stop: cancels the thread's
@@ -357,17 +372,18 @@ func (s *Server) deleteThread(w http.ResponseWriter, r *http.Request, id int64) 
 // (or resolves the approvals), runs the turn, and streams what happens as
 // newline-delimited JSON — one object per line, flushed as it happens:
 //
-//	{"type":"thread","thread":{...}}          first, always (the id of a new thread)
-//	{"type":"thinking"}                       an LLM call is in flight
-//	{"type":"tool","text":"Creating …"}       a tool call is about to run
-//	{"type":"done","thread":{...},"messages":[...],"stopped":bool,"awaitingApproval":bool,"interrupted":bool,"pendingQueries":[...],"labels":{...}}
-//	{"type":"error","error":"...","thread":{...},"messages":[...],"pendingQueries":[...]}
+//	{"type":"state", ...threadState}          the thread as saved, right now
+//	{"type":"progress","progress":"Creating …"}  the step the turn just started
 //
-// done and error are terminal and carry the transcript as saved and the
-// thread again (a create-page thread's focus is set by the turn that
-// creates the entity; running is cleared). The turn itself runs detached
-// from the request's context (threadTurnTimeout) so a closed tab never
-// leaves half a turn unsaved; the transcript is checkpointed as it grows.
+// A state event is threadState — exactly what a GET would answer at that
+// moment — and is sent whenever what is saved changes: first (the message
+// is on record and the thread is running; a new thread gets its id here),
+// after every checkpoint, and last, when the turn has ended (running is
+// cleared, and thread.lastError says how if it did not end well). There is
+// no separate error event: a failed turn is a state like any other. Once
+// the stream has begun nothing is reported outside it. The turn itself
+// runs detached from the request's context (threadTurnTimeout) so a closed
+// tab never leaves half a turn unsaved.
 func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -469,7 +485,7 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	th.Running = true
+	th.Running, th.LastError = true, ""
 	// Whatever happens below, the thread must not stay marked running: a
 	// stuck mark refuses every later message until a restart repairs it.
 	saveCtx := context.WithoutCancel(ctx)
@@ -505,15 +521,24 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
-	emit(map[string]any{"type": "thread", "thread": th})
+	state := func(transcript []ChatMessage) map[string]any {
+		st := s.threadState(saveCtx, target, th, transcript)
+		st["type"] = "state"
+		return st
+	}
+	emit(state(transcript))
 
 	// Checkpoints and the final save use saveCtx, which outlives a stop:
 	// what a cancelled turn produced must still land.
 	res, turnErr := s.runAgentTurn(turnCtx, apiKey, target, transcript, req.Approvals, threadMaxRounds, func(kind, text string) {
 		rt.setProgress(kind, text)
-		emit(map[string]any{"type": kind, "text": text})
+		emit(map[string]any{"type": "progress", "progress": rt.getProgress()})
 	}, func(transcript []ChatMessage) error {
-		return s.saveChat(saveCtx, th.ID, transcript)
+		if err := s.saveChat(saveCtx, th.ID, transcript); err != nil {
+			return err
+		}
+		emit(state(transcript))
+		return nil
 	})
 	// A turn that didn't run to completion — a stop, the deadline, an
 	// upstream or checkpoint failure — may have left the assistant's calls
@@ -527,15 +552,15 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Save whatever the turn produced — every tool that ran is in it — and
-	// clear the running mark (which bumps the thread's updated_at).
-	if err := s.saveChat(saveCtx, th.ID, res.Transcript); err != nil {
-		log.Printf("thread %d: saving transcript: %v", th.ID, err)
-		emit(map[string]any{"type": "error", "error": "failed to save the conversation: " + err.Error(), "messages": res.Transcript, "pendingQueries": pendingFor(target, res.Transcript)})
-		return
-	}
+	// record how it ended on the thread, which is where a client reads it.
+	saveErr := s.saveChat(saveCtx, th.ID, res.Transcript)
 	th.Running = false
-	// How the turn ended, kept on the thread so a reload still says it.
 	switch {
+	case saveErr != nil:
+		// The one state a reload cannot reproduce: the transcript sent below
+		// is the turn's, not what the database holds.
+		log.Printf("thread %d: saving transcript: %v", th.ID, saveErr)
+		th.LastError = "failed to save the conversation: " + saveErr.Error()
 	case turnErr != nil:
 		th.LastError = turnErr.Error()
 	case res.Interrupted:
@@ -549,30 +574,13 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 			th.FocusID = &id
 		}
 	}
-	if _, err := s.db.Exec(saveCtx, `UPDATE agent_threads SET running_since = NULL, focus_id = $2, last_error = $3 WHERE id = $1`, th.ID, th.FocusID, th.LastError); err != nil {
+	// Clearing the running mark bumps updated_at; the state carries the new one.
+	if err := s.db.QueryRow(saveCtx,
+		`UPDATE agent_threads SET running_since = NULL, focus_id = $2, last_error = $3 WHERE id = $1 RETURNING updated_at`,
+		th.ID, th.FocusID, th.LastError).Scan(&th.UpdatedAt); err != nil {
 		log.Printf("thread %d: finishing thread: %v", th.ID, err)
 	} else {
 		finished = true
 	}
-
-	if turnErr != nil {
-		// What is still awaiting approval travels with the error: a failure
-		// after the verdicts ran leaves nothing pending, and a client still
-		// showing the old approval card would be stuck behind it.
-		emit(map[string]any{"type": "error", "error": turnErr.Error(), "thread": th, "messages": res.Transcript, "pendingQueries": pendingFor(target, res.Transcript), "labels": target.callLabels(saveCtx, res.Transcript)})
-		return
-	}
-	done := map[string]any{
-		"type":             "done",
-		"thread":           th,
-		"messages":         res.Transcript,
-		"stopped":          res.Stopped,
-		"awaitingApproval": res.AwaitingApproval,
-		"interrupted":      res.Interrupted,
-		"labels":           target.callLabels(saveCtx, res.Transcript),
-	}
-	if res.AwaitingApproval {
-		done["pendingQueries"] = pendingFor(target, res.Transcript)
-	}
-	emit(done)
+	emit(state(res.Transcript))
 }

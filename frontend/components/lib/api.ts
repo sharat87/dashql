@@ -11,10 +11,8 @@
 import type {
 	AgentApproval,
 	AgentThread,
-	AgentPendingQuery,
 	Api,
 	ApiCall,
-	ChatMessage,
 	Dashboard,
 	Database,
 	InboundEmail,
@@ -27,6 +25,7 @@ import type {
 	SortSpec,
 	ThreadEvent,
 	ThreadFocus,
+	ThreadState,
 	User,
 } from "../../types"
 
@@ -544,19 +543,8 @@ export async function listThreads(focus?: ThreadFocus): Promise<AgentThread[]> {
 	return data.threads
 }
 
-interface ThreadDetail {
-	thread: AgentThread
-	messages: ChatMessage[]
-	// Consent-gated calls still awaiting the user's verdict (a paused turn).
-	pendingQueries: AgentPendingQuery[] | null
-	// A human label per tool call, by tool_call id.
-	labels: Record<string, string>
-	// What a running turn is doing right now, when this server runs it.
-	progress?: string
-}
-
-export function getThread(id: number | string): Promise<ThreadDetail> {
-	return request<ThreadDetail>(`/api/agent/threads/${id}`)
+export function getThread(id: number | string): Promise<ThreadState> {
+	return request<ThreadState>(`/api/agent/threads/${id}`)
 }
 
 export async function deleteThread(id: number | string): Promise<void> {
@@ -581,7 +569,9 @@ export function announceChanged() {
 // along on every turn so the agent can convert "7pm my time" to UTC cron. A missing threadId starts a new
 // thread with the message (about `focus`, when opened from an entity's
 // page); approvals resume a paused turn. Resolves when the stream ends;
-// rejects on a failed request (the events carry turn errors).
+// rejects on a request the server refused before the turn began, or a
+// stream cut short (a failed turn is not a rejection: its last state says
+// so in thread.lastError).
 export async function threadChat(
 	body: {
 		threadId?: number
