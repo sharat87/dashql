@@ -536,11 +536,11 @@ function TableWidget({
 	}
 
 	const actions: TableActions | null =
-		widget.delete || widget.update
+		widget.canDelete || widget.canEdit
 			? {
 					enabled: !running,
-					canDelete: !!widget.delete,
-					canEdit: !!widget.update,
+					canDelete: !!widget.canDelete,
+					canEdit: !!widget.canEdit,
 					selected,
 					toggle: (i) =>
 						setSelected((prev) => {

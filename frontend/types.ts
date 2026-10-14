@@ -74,14 +74,11 @@ export type Widget =
 	| {
 			id: string
 			type: "table"
-			db: string
-			sql: string
-			// The table's actions, as its code declared them: each is a write
-			// statement run on one row (POST /api/dashboards/:id/action). `edit`
-			// is derived server-side — the update's $names before WHERE, the
-			// edit form's fields.
-			delete?: string
-			update?: string
+			// Which actions the table's code declared; the statements, like
+			// the table's database and SQL, stay on the server. `edit` is the
+			// edit form's fields — the update's $names before WHERE.
+			canDelete?: boolean
+			canEdit?: boolean
 			edit?: string[]
 	  }
 	| { id: string; type: "data"; columns: string[]; rows: unknown[][] }
