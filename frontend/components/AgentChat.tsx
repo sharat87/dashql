@@ -12,15 +12,15 @@ interface AgentChatProps {
 	// No thread is open yet: the pane is a fresh, unsaved one. Going back to
 	// that state (a "New" button) puts the cursor in the composer.
 	fresh: boolean
-	// Pending execute_sql awaiting the user's consent. When present the turn is
-	// paused: every query is shown as one list with a checkbox each, and a
-	// single submit (checked → approve, unchecked → deny) lets the user
-	// continue.
+	// Consent-gated calls (SQL to execute, a script run, a delete) awaiting
+	// the user's verdict. When present the turn is paused: every call is shown
+	// in one list with a checkbox each, and a single submit (checked →
+	// approve, unchecked → deny) lets the user continue.
 	pendingApproval: AgentPendingQuery[] | null
 	onSubmitApprovals: (approvedIds: ReadonlySet<string>) => void
 	onDenyAll: (reason: string) => void
-	// Empty-thread hint and composer placeholder — the dashboard and script
-	// agents describe themselves differently.
+	// Empty-thread hint and composer placeholder — each page introduces the
+	// agent in its own terms.
 	intro: string
 	placeholder: string
 	// The step the in-flight turn is on right now, shown with a spinner under
@@ -64,8 +64,8 @@ export function AgentChat({
 	const textareaRef = useRef<HTMLTextAreaElement>(null)
 	const threadRef = useRef<HTMLDivElement>(null)
 
-	// Autofocus the prompt input when the Agent tab opens (it is the default
-	// tab of the dashboard form and stays mounted while the pane is visible).
+	// Autofocus the prompt input when the chat mounts (the Agent tab is a
+	// sidebar's default, and stays mounted while the pane is visible).
 	useEffect(() => {
 		textareaRef.current?.focus()
 	}, [])
@@ -212,8 +212,8 @@ export function AgentChat({
 	)
 }
 
-// ApprovalList is the inline consent prompt for the pending execute_sql batch.
-// It shows every query the agent wants to run with a checkbox each, so the user
+// ApprovalList is the inline consent prompt for a paused turn's pending calls.
+// It shows every call the agent wants to make with a checkbox each, so the user
 // checks the ones to allow and submits once. While a submit is in flight (busy)
 // the whole card flips to a working state — spinner + message — so it's obvious
 // something is happening, instead of a frozen disabled button.

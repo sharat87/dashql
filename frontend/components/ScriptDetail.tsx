@@ -429,8 +429,9 @@ function EmailTriggerSection({
 					<code>main(event)</code> as an <code>event</code> of type{" "}
 					<code>email</code>: <code>event.from</code>,{" "}
 					<code>event.subject</code>, <code>event.text</code>,{" "}
-					<code>event.html</code>, and <code>event.attachments</code> (names
-					only).
+					<code>event.html</code>, and <code>event.attachments</code> (each
+					readable with <code>await a.text()</code>, <code>a.base64()</code> or{" "}
+					<code>a.bytes()</code>).
 				</>
 			}
 		>
@@ -533,8 +534,8 @@ function RegenerateButton({
 }
 
 // StorageSection shows the script's $storage — its own key/value store,
-// carried across runs, and where a script keeps cursors, counters and API
-// keys/tokens so they never sit in the code.
+// carried across runs: cursors, counters, what it saw last. Credentials are
+// not kept here; those are connections.
 function StorageSection({
 	id,
 	storage,
@@ -552,12 +553,14 @@ function StorageSection({
 			help={
 				<>
 					A script's own key/value store (<code>$storage</code>), carried across
-					runs. This is where a script keeps cursors, counters and — importantly
-					— API keys/tokens, so they never sit in the code.
+					runs. This is where a script keeps cursors, counters and what it saw
+					last.{" "}
 					<code>
 						$storage.set({"{"}k: v{"}"})
 					</code>{" "}
-					writes, <code>$storage.get("k")</code> reads.
+					writes, <code>$storage.get("k")</code> reads. Values are shown here as
+					stored, so an API key or token belongs in a{" "}
+					<a href="/connections">connection</a> instead.
 				</>
 			}
 		>
@@ -704,12 +707,12 @@ function StorageSetForm({
 				<input
 					type="text"
 					class="form-control font-monospace"
-					placeholder='"sk_live_…" or 42'
+					placeholder='"2026-01-31" or 42'
 					value={value}
 					onInput={(e) => setValue((e.target as HTMLInputElement).value)}
 				/>
 				<div class="form-text">
-					JSON, e.g. "sk_live_…" or 42 — quotes matter
+					JSON, e.g. "2026-01-31" or 42 — quotes matter
 				</div>
 				{error && <div class="text-danger small">{error}</div>}
 			</div>

@@ -9,13 +9,12 @@ export interface User {
 	emailVerified: boolean
 }
 
-// A bind parameter: the name of a $placeholder in the query's SQL, plus the
-// display category of its inferred Postgres type. The set of params is always
-// exactly the set of $placeholders (names derived from the SQL); the type is
-// inferred by the server from the target schema at save time and cached — a UI
-// hint for the run form's input widget, never affecting run correctness.
-// `type` is absent while live-editing SQL (names only) and present on a fetched
-// dashboard/API (the cached inference); "" / absent are both treated as "text".
+// A bind parameter: the name of a $placeholder in a dashboard table's or an
+// API's SQL, plus the display category of its inferred Postgres type. The set
+// of params is always exactly the set of $placeholders (names derived from
+// the SQL); the type is inferred by the server from the target schema at save
+// time and cached — a UI hint for the run form's input widget, never
+// affecting run correctness. "" / absent are both treated as "text".
 export interface Param {
 	name: string
 	type?: "bool" | "date" | "number" | "text" | ""

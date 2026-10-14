@@ -130,8 +130,9 @@ export async function logout(): Promise<void> {
 // --- dashboards ------------------------------------------------------------
 //
 // Dashboards and APIs are distinct entities with distinct endpoints and
-// payloads. Dashboards are read-only SELECT views run live in the app; APIs
-// are write endpoints with a name slug and an API key.
+// payloads. A dashboard is JavaScript returning widgets, shown live in the
+// app; an API is one SQL statement, a read or a write, behind a name slug
+// and an API key.
 //
 // These all require an existing session; App gates them behind /login. A 401
 // here means the session died mid-use, so we bounce the whole page to /login
@@ -294,9 +295,9 @@ export function dashboardAction(
 
 // --- apis --------------------------------------------------------------------
 
-// The spec payload shared by create and update. `name` is create-only; the
-// server ignores it on update. The server infers the param set from the SQL's
-// $placeholders, so the client sends no `params`.
+// The spec payload shared by create and update — an update may rename the
+// endpoint. The server infers the param set from the SQL's $placeholders, so
+// the client sends no `params`.
 export interface ApiSpec {
 	name: string
 	title: string

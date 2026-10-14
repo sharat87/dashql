@@ -24,7 +24,7 @@ export function DashboardsPage() {
 				<div class="vstack gap-1 flex-grow-1">
 					<h1 class="h3 mb-0">Dashboards</h1>
 					<p class="text-body-secondary mb-0 small">
-						Saved JS dashboards that currently render one SQL-backed table.
+						JavaScript that lays out tables and notes over your data.
 					</p>
 				</div>
 				<a role="button" class="btn-primary small" href="/d/new">

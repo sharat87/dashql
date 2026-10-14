@@ -12,7 +12,7 @@ import { createScript, updateScript } from "./lib/api"
 import { autoResize } from "./lib/autoResize"
 import { CodeEditor } from "./lib/codeEditor"
 
-const STARTER_CODE = `// Runs in a sandbox: fetch, console, sleep, btoa/atob, db — nothing else.
+const STARTER_CODE = `// Runs in a sandbox: fetch, console, sleep, btoa/atob, db, $storage, connection — nothing else.
 async function main(event) {
   const res = await fetch("https://api.github.com/repos/sharat87/httpbun")
   const repo = await res.json()
@@ -273,6 +273,20 @@ function SandboxDocs() {
 					in column order); <code>await d.exec(sql, ...args)</code> → rows
 					affected. Parameters are <code>$1, $2, …</code>. Reads and writes. 30s
 					per statement, 10000 rows per query; failures throw.
+				</dd>
+				<dt>
+					<code>$storage</code>
+				</dt>
+				<dd>
+					The script's own key/value store, carried across runs — a cursor, a
+					counter, what it saw last.{" "}
+					<code>
+						await $storage.set({"{"}k: v{"}"})
+					</code>{" "}
+					writes any JSON values, <code>await $storage.get("k")</code> reads one
+					(<code>null</code> when it was never set), and setting a key to{" "}
+					<code>null</code> clears it. Everything in it is shown on the script's
+					page, so it is not the place for a credential.
 				</dd>
 				<dt>
 					<code>connection`Title`</code>
