@@ -8,6 +8,8 @@ interface SchemaPaneProps {
 	loading: boolean
 	error: string
 	schema: SchemaTable[] | null
+	// useSchema's, passed along with the rest by spreading; not used here.
+	reload?: () => void
 }
 
 // The schema of the selected database, for reference while writing SQL or
@@ -72,6 +74,19 @@ export function useDatabases() {
 	return { databases: data ?? [], loaded, error }
 }
 
+// useSchema loads one database's schema (none while `databaseId` is
+// undefined), again on every CHANGED_EVENT — an agent turn may have altered
+// it — and whenever the page calls `reload`. A refetch that fails says so
+// in place of the schema.
+export function useSchema(databaseId: number | undefined) {
+	const { data, loaded, error, stale, reload } = useLoad(
+		databaseId === undefined ? null : () => getSchema(databaseId),
+		"Couldn't load schema",
+		databaseId ?? "",
+	)
+	return { schema: data, loading: !loaded, error: error || stale, reload }
+}
+
 // SchemaBrowser is a sidebar's Schema tab: any configured database's schema,
 // picked here. The picker is a viewing aid only, never saved; it follows the
 // entity's own database (`follow`, described by `help`) whenever that
@@ -88,9 +103,7 @@ export function SchemaBrowser({
 	help: string
 }) {
 	const [databaseId, setDatabaseId] = useState<number | "">("")
-	const [schema, setSchema] = useState<SchemaTable[] | null>(null)
-	const [loading, setLoading] = useState(false)
-	const [error, setError] = useState("")
+	const schema = useSchema(databaseId || undefined)
 
 	useEffect(() => {
 		if (!databasesLoaded) return
@@ -102,33 +115,6 @@ export function SchemaBrowser({
 			prev === "" && databases.length > 0 ? databases[0].id : prev,
 		)
 	}, [follow, databases, databasesLoaded])
-
-	useEffect(() => {
-		if (!databaseId) {
-			setSchema(null)
-			setError("")
-			setLoading(false)
-			return
-		}
-		let cancelled = false
-		setLoading(true)
-		setError("")
-		getSchema(databaseId)
-			.then((tables) => {
-				if (cancelled) return
-				setSchema(tables)
-				setLoading(false)
-			})
-			.catch((err) => {
-				if (cancelled) return
-				setSchema(null)
-				setError(err instanceof Error ? err.message : "Couldn't load schema")
-				setLoading(false)
-			})
-		return () => {
-			cancelled = true
-		}
-	}, [databaseId])
 
 	return (
 		<>
@@ -157,12 +143,7 @@ export function SchemaBrowser({
 					A viewing aid only, not saved. Follows {help}.
 				</div>
 			</div>
-			<SchemaPane
-				hasDatabase={databaseId !== ""}
-				loading={loading}
-				error={error}
-				schema={schema}
-			/>
+			<SchemaPane hasDatabase={databaseId !== ""} {...schema} />
 		</>
 	)
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type { SchemaTable } from "../types"
+import { DeleteButton } from "./Buttons"
 import { DatabaseConsole } from "./DatabaseConsole"
 import { EntityAgentPane, useAgentPane } from "./EntityAgentPane"
 import {
@@ -8,14 +8,14 @@ import {
 	type DatabaseSpec,
 	deleteDatabase,
 	getDatabase,
-	getSchema,
 	updateDatabase,
 } from "./lib/api"
 import { navigate } from "./lib/router"
 import { usePageTitle } from "./lib/title"
 import { Modal } from "./Modal"
-import { SchemaPane } from "./SchemaPane"
+import { SchemaPane, useSchema } from "./SchemaPane"
 import { Tabs } from "./Tabs"
+import { errorMessage } from "./lib/errors"
 
 interface DatabaseFormProps {
 	// The database being edited; absent on /databases/new.
@@ -99,7 +99,6 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 
 	const [loading, setLoading] = useState(!creating)
 	const [saving, setSaving] = useState(false)
-	const [deleting, setDeleting] = useState(false)
 	const [error, setError] = useState("")
 
 	// "Fill from DB URL" modal state.
@@ -108,15 +107,11 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 	const [urlError, setUrlError] = useState("")
 
 	// Edit mode only: which right-hand tab is active, and the schema shown in
-	// it. schemaVersion is bumped after every agent turn (it may have changed
-	// the schema) so the Schema tab's effect refetches.
+	// it — refetched after every agent turn (useSchema) and every console run.
 	const [rightTab, setRightTab] = useState<"agent" | "schema">("agent")
 	const [leftTab, setLeftTab] = useState<"console" | "connection">("console")
 	const [agentShown, toggleAgent] = useAgentPane()
-	const [schema, setSchema] = useState<SchemaTable[] | null>(null)
-	const [schemaLoading, setSchemaLoading] = useState(false)
-	const [schemaError, setSchemaError] = useState("")
-	const [schemaVersion, setSchemaVersion] = useState(0)
+	const schema = useSchema(editId)
 
 	// Focus targets.
 	const titleRef = useRef<HTMLInputElement | null>(null)
@@ -147,41 +142,13 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 			})
 			.catch((err: unknown) => {
 				if (cancelled) return
-				setError(err instanceof Error ? err.message : "Failed to load database")
+				setError(errorMessage(err, "Failed to load database"))
 				setLoading(false)
 			})
 		return () => {
 			cancelled = true
 		}
 	}, [editId])
-
-	// Fetch the schema for the Schema tab in edit mode — on mount, and again
-	// whenever the agent may have changed it (schemaVersion bumps).
-	useEffect(() => {
-		if (!editId) return
-		let cancelled = false
-		setSchemaLoading(true)
-		setSchemaError("")
-
-		getSchema(editId)
-			.then((tables) => {
-				if (cancelled) return
-				setSchema(tables)
-				setSchemaLoading(false)
-			})
-			.catch((err: unknown) => {
-				if (cancelled) return
-				setSchema(null)
-				setSchemaError(
-					err instanceof Error ? err.message : "Couldn't load schema",
-				)
-				setSchemaLoading(false)
-			})
-
-		return () => {
-			cancelled = true
-		}
-	}, [editId, schemaVersion])
 
 	function openUrlModal() {
 		setUrlInput("")
@@ -233,23 +200,9 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 			navigate("/databases")
 			announceChanged()
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to save database")
+			setError(errorMessage(err, "Failed to save database"))
 		} finally {
 			setSaving(false)
-		}
-	}
-
-	async function handleDelete() {
-		if (!editId) return
-		if (!window.confirm("Delete this database? This cannot be undone.")) return
-		setDeleting(true)
-		try {
-			await deleteDatabase(editId)
-			navigate("/databases")
-			announceChanged()
-		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to delete database")
-			setDeleting(false)
 		}
 	}
 
@@ -279,7 +232,7 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 						try {
 							applyUrl()
 						} catch (err) {
-							setUrlError(err instanceof Error ? err.message : "Invalid URL")
+							setUrlError(errorMessage(err, "Invalid URL"))
 						}
 					}
 				}}
@@ -292,7 +245,7 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 					try {
 						applyUrl()
 					} catch (err) {
-						setUrlError(err instanceof Error ? err.message : "Invalid URL")
+						setUrlError(errorMessage(err, "Invalid URL"))
 					}
 				}}
 			>
@@ -422,28 +375,13 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 								: "Save changes"}
 					</button>
 					{!creating && (
-						<button
-							type="button"
+						<DeleteButton
+							confirm="Delete this database? This cannot be undone."
+							onDelete={() => deleteDatabase(editId)}
+							to="/databases"
+							onError={setError}
 							class="btn btn-outline-danger ms-auto"
-							disabled={deleting}
-							onClick={() => void handleDelete()}
-						>
-							{deleting ? (
-								<>
-									<span
-										class="spinner-border spinner-border-sm me-1"
-										role="status"
-										aria-hidden
-									/>
-									Deleting…
-								</>
-							) : (
-								<>
-									<i class="bi bi-trash3" />
-									Delete database
-								</>
-							)}
-						</button>
+						/>
 					)}
 				</div>
 			</form>
@@ -478,7 +416,7 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 									<DatabaseConsole
 										databaseId={editId}
 										active={leftTab === "console"}
-										onRan={() => setSchemaVersion((v) => v + 1)}
+										onRan={schema.reload}
 									/>
 								),
 							},
@@ -517,7 +455,6 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 										children: (
 											<EntityAgentPane
 												focus={{ kind: "database", id: editId }}
-												onChanged={() => setSchemaVersion((v) => v + 1)}
 												intro="Ask me to write a query for the console, explain this database's schema, or change it — add a column, create or drop an index, write or edit a trigger. Anything I run myself I show you first and run only after you approve."
 												placeholder="What should we look at or change?"
 											/>
@@ -527,14 +464,7 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 										key: "schema",
 										label: "Schema",
 										bodyClass: "container py-4",
-										children: (
-											<SchemaPane
-												hasDatabase={true}
-												loading={schemaLoading}
-												error={schemaError}
-												schema={schema}
-											/>
-										),
+										children: <SchemaPane hasDatabase={true} {...schema} />,
 									},
 								]}
 							/>

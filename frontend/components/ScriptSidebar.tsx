@@ -1,12 +1,16 @@
-import { useEffect, useRef, useState } from "preact/hooks"
+import { useEffect, useRef } from "preact/hooks"
 import type { Script } from "../types"
-import { DraftNotice, FormButtons, useDraft } from "./EditSidebar"
-import { EntityAgentPane } from "./EntityAgentPane"
-import { announceChanged, createScript, updateScript } from "./lib/api"
-import { navigate } from "./lib/router"
+import {
+	DraftNotice,
+	EntitySidebar,
+	FormButtons,
+	useDraft,
+	useFocusWhen,
+	useSaveDraft,
+} from "./EditSidebar"
+import { createScript, updateScript } from "./lib/api"
 import { autoResize } from "./lib/autoResize"
 import { CodeEditor } from "./lib/codeEditor"
-import { Tabs } from "./Tabs"
 
 const STARTER_CODE = `// Runs in a sandbox: fetch, console, sleep, btoa/atob, db — nothing else.
 async function main(event) {
@@ -15,8 +19,6 @@ async function main(event) {
   console.log(repo.full_name, "has", repo.stargazers_count, "stars", "— trigger:", event.type)
 }
 `
-
-type SidebarTab = "agent" | "docs" | "form"
 
 // ScriptSidebar is the right half of a script's page while editing
 // (EditSidebar.tsx has the shape): the agent focused on this script, the
@@ -34,54 +36,26 @@ export function ScriptSidebar({
 	prompt?: string
 	onPromptSent?: () => void
 }) {
-	const [tab, setTab] = useState<SidebarTab>("agent")
-	useEffect(() => {
-		if (prompt) setTab("agent")
-	}, [prompt])
 	return (
-		<Tabs
-			label="Sidebar tabs"
-			activeKey={tab}
-			onTabChange={(k) => setTab(k as SidebarTab)}
-			tabs={[
-				{
-					key: "agent",
-					label: "Agent",
-					bodyClass: "d-flex flex-column",
-					children: (
-						<EntityAgentPane
-							focus={{ kind: "script", id: script?.id ?? 0 }}
-							prompt={prompt}
-							onPromptSent={onPromptSent}
-							onCreated={(id) => navigate(`/scripts/${id}/edit`)}
-							intro={
-								script
-									? "Tell me what this script should do. I write and fix the code directly — the page beside me follows. I keep the title, description and schedule right, and can run it (with your approval) to check it works."
-									: "Tell me what this script should do. I write the code, create the script, and this page follows it. I keep the title, description and schedule right, and can run it (with your approval) to check it works."
-							}
-							placeholder="What should this script do?"
-						/>
-					),
-				},
-				{
-					key: "docs",
-					label: "Docs",
-					bodyClass: "container py-3",
-					children: <SandboxDocs />,
-				},
-				{
-					key: "form",
-					label: "Form",
-					bodyClass: "container py-3",
-					children: (
-						<ScriptForm
-							script={script}
-							active={tab === "form"}
-							onDirty={onDirty}
-						/>
-					),
-				},
-			]}
+		<EntitySidebar
+			focus={{ kind: "script", id: script?.id ?? 0 }}
+			editHref={(id) => `/scripts/${id}/edit`}
+			prompt={prompt}
+			onPromptSent={onPromptSent}
+			intro={
+				script
+					? "Tell me what this script should do. I write and fix the code directly — the page beside me follows. I keep the title, description and schedule right, and can run it (with your approval) to check it works."
+					: "Tell me what this script should do. I write the code, create the script, and this page follows it. I keep the title, description and schedule right, and can run it (with your approval) to check it works."
+			}
+			placeholder="What should this script do?"
+			reference={{
+				label: "Docs",
+				bodyClass: "container py-4",
+				children: <SandboxDocs />,
+			}}
+			form={(active) => (
+				<ScriptForm script={script} active={active} onDirty={onDirty} />
+			)}
 		/>
 	)
 }
@@ -111,41 +85,22 @@ function ScriptForm({
 		onDirty,
 	)
 	const { title, description, schedule, enabled, code } = draft.fields
-	const [saving, setSaving] = useState(false)
-	const [error, setError] = useState("")
-
-	const firstFieldRef = useRef<HTMLInputElement>(null)
+	const { saving, error, save } = useSaveDraft(draft, "Failed to save script")
+	const firstFieldRef = useFocusWhen<HTMLInputElement>(active)
 	const descriptionRef = useRef<HTMLTextAreaElement>(null)
-
-	useEffect(() => {
-		if (active) firstFieldRef.current?.focus()
-	}, [active])
 
 	useEffect(() => {
 		const el = descriptionRef.current
 		if (el) autoResize(el)
 	}, [description, active])
 
-	async function handleSubmit(e: Event) {
+	function handleSubmit(e: Event) {
 		e.preventDefault()
-		setError("")
-		setSaving(true)
 		const spec = { title, description, schedule, enabled, code }
-		try {
-			if (script) {
-				await updateScript(script.id, spec)
-				draft.saved()
-				announceChanged()
-			} else {
-				const created = await createScript(spec)
-				navigate(`/scripts/${created.id}/edit`)
-				announceChanged()
-			}
-		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to save script")
-		} finally {
-			setSaving(false)
-		}
+		void save(
+			script && (() => updateScript(script.id, spec)),
+			async () => `/scripts/${(await createScript(spec)).id}/edit`,
+		)
 	}
 
 	return (

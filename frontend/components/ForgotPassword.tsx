@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks"
 import { AuthShell } from "./AuthShell"
 import { forgotPassword } from "./lib/api"
 import { usePageTitle } from "./lib/title"
+import { errorMessage } from "./lib/errors"
 
 // The /forgot page: one email field that asks the server for a reset link.
 // The confirmation is deliberately the same whether or not the address has an
@@ -27,7 +28,7 @@ export function ForgotPassword() {
 			await forgotPassword(email)
 			setSent(true)
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Something went wrong")
+			setError(errorMessage(err, "Something went wrong"))
 		} finally {
 			setLoading(false)
 		}

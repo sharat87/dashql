@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks"
 import type { User } from "../types"
 import { changePassword } from "./lib/api"
 import { usePageTitle } from "./lib/title"
+import { errorMessage } from "./lib/errors"
 
 interface AccountPageProps {
 	user: User
@@ -42,7 +43,7 @@ export function AccountPage({ user }: AccountPageProps) {
 			setNext("")
 			setConfirm("")
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to change password")
+			setError(errorMessage(err, "Failed to change password"))
 		} finally {
 			setSaving(false)
 		}

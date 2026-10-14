@@ -1,50 +1,13 @@
 import { useEffect, useState } from "preact/hooks"
 import type { AgentThread, ThreadFocus } from "../types"
 import { AgentChat } from "./AgentChat"
-import {
-	deleteThread,
-	getApi,
-	getDashboard,
-	getDatabase,
-	getScript,
-	listThreads,
-} from "./lib/api"
+import { deleteThread, listThreads } from "./lib/api"
+import { entities } from "./lib/entities"
 import { navigate } from "./lib/router"
 import { relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
 import { useThread } from "./lib/useThread"
-
-// The icon marking a thread opened from an entity's page.
-const focusIcons: Record<string, string> = {
-	dashboard: "bi-table",
-	script: "bi-code-slash",
-	api: "bi-hdd-network",
-	database: "bi-database",
-}
-
-// A human noun for each focus kind, and where its edit page lives — used to
-// label and link the "linked to X" banner above the composer.
-const focusNouns: Record<ThreadFocus["kind"], string> = {
-	dashboard: "dashboard",
-	script: "script",
-	api: "API",
-	database: "database",
-}
-const focusHrefs: Record<ThreadFocus["kind"], (id: number) => string> = {
-	dashboard: (id) => `/d/${id}/edit`,
-	script: (id) => `/scripts/${id}/edit`,
-	api: (id) => `/apis/${id}/edit`,
-	database: (id) => `/databases/${id}/edit`,
-}
-const focusFetchers: Record<
-	ThreadFocus["kind"],
-	(id: number) => Promise<{ title: string }>
-> = {
-	dashboard: getDashboard,
-	script: getScript,
-	api: getApi,
-	database: getDatabase,
-}
+import { errorMessage } from "./lib/errors"
 
 // The Agents page: every thread with the global agent, the ones opened from
 // an entity's page included (marked with the entity's icon). A thread list
@@ -105,7 +68,8 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 			return
 		}
 		let cancelled = false
-		focusFetchers[focusKind](focusId)
+		entities[focusKind]
+			.fetch(focusId)
 			.then((e) => {
 				if (!cancelled)
 					setFocusEntity({ kind: focusKind, id: focusId, title: e.title })
@@ -143,9 +107,7 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 				})
 				.catch((err: unknown) => {
 					if (cancelled) return
-					setListError(
-						err instanceof Error ? err.message : "Failed to load threads",
-					)
+					setListError(errorMessage(err, "Failed to load threads"))
 					setThreadsLoaded(true)
 				})
 		load()
@@ -172,7 +134,7 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 			setThreads((ts) => ts.filter((x) => x.id !== t.id))
 			if (t.id === threadId) navigate("/agent")
 		} catch (err) {
-			window.alert(err instanceof Error ? err.message : "Delete failed")
+			window.alert(errorMessage(err, "Delete failed"))
 		}
 	}
 
@@ -227,7 +189,7 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 										)}
 										{t.focusKind && (
 											<i
-												class={`bi ${focusIcons[t.focusKind]} me-1 text-body-tertiary`}
+												class={`bi ${entities[t.focusKind].icon} me-1 text-body-tertiary`}
 												title={`Opened from a ${t.focusKind}`}
 											/>
 										)}
@@ -290,14 +252,14 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 						focusInfo={
 							focusEntity
 								? {
-										icon: focusIcons[focusEntity.kind],
-										label: `Linked to ${focusNouns[focusEntity.kind]} “${focusEntity.title || "Untitled"}”`,
-										href: focusHrefs[focusEntity.kind](focusEntity.id),
+										icon: entities[focusEntity.kind].icon,
+										label: `Linked to ${entities[focusEntity.kind].noun} “${focusEntity.title || "Untitled"}”`,
+										href: entities[focusEntity.kind].editHref(focusEntity.id),
 									}
 								: focusMissing && focusKind
 									? {
-											icon: focusIcons[focusKind],
-											label: `Linked to a ${focusNouns[focusKind]} that's since been deleted`,
+											icon: entities[focusKind].icon,
+											label: `Linked to a ${entities[focusKind].noun} that's since been deleted`,
 										}
 									: null
 						}

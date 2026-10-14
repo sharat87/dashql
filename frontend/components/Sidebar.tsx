@@ -1,7 +1,8 @@
 import type { ComponentChildren } from "preact"
-import { useState } from "preact/hooks"
 import type { AgentThread, ThreadFocus, User } from "../types"
-import { listApis, listDashboards, listScripts, logout } from "./lib/api"
+import { listApis, listDashboards, listScripts } from "./lib/api"
+import { useLogout } from "./lib/useLogout"
+import { entities } from "./lib/entities"
 import { detailRoute } from "./lib/slug"
 import { useLoad } from "./lib/useLoad"
 
@@ -48,21 +49,10 @@ export function Sidebar({
 	const dashboards = useList(listDashboards)
 	const scripts = useList(listScripts)
 	const apis = useList(listApis)
-	const [loggingOut, setLoggingOut] = useState(false)
+	const [loggingOut, handleLogout] = useLogout(onLoggedOut)
 	// Whether a running turn's thread was opened from this entity's page.
 	const working = (kind: ThreadFocus["kind"], id: number) =>
 		agentRunning.some((t) => t.focusKind === kind && t.focusId === id)
-
-	async function handleLogout() {
-		setLoggingOut(true)
-		try {
-			await logout()
-		} finally {
-			// Log the user out client-side even if the request failed — an
-			// already-dead session shouldn't strand the user on the page.
-			onLoggedOut()
-		}
-	}
 
 	return (
 		<nav class="vstack h-100" style={{ minWidth: 0 }}>
@@ -97,7 +87,7 @@ export function Sidebar({
 
 				<SidebarLink
 					href="/databases"
-					icon="bi-database"
+					icon={entities.database.icon}
 					active={path.startsWith("/databases")}
 				>
 					Databases
@@ -126,7 +116,7 @@ export function Sidebar({
 					items={dashboards.items.map((q) => ({
 						key: q.id,
 						href: detailRoute(q.id, q.title),
-						icon: "bi-table",
+						icon: entities.dashboard.icon,
 						label: q.title,
 						active: path === `/d/${q.id}` || path.startsWith(`/d/${q.id}/`),
 						working: working("dashboard", q.id),
@@ -144,7 +134,7 @@ export function Sidebar({
 					items={scripts.items.map((sc) => ({
 						key: sc.id,
 						href: `/scripts/${sc.id}`,
-						icon: "bi-code-slash",
+						icon: entities.script.icon,
 						label: sc.title,
 						active:
 							path === `/scripts/${sc.id}` ||
@@ -171,7 +161,7 @@ export function Sidebar({
 					items={apis.items.map((a) => ({
 						key: a.id,
 						href: `/apis/${a.id}`,
-						icon: "bi-hdd-network",
+						icon: entities.api.icon,
 						label: a.title,
 						active:
 							path === `/apis/${a.id}` || path.startsWith(`/apis/${a.id}/`),

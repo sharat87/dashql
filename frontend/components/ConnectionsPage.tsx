@@ -11,7 +11,9 @@ import {
 import { SharedAccount, sharedAccount } from "./lib/connections"
 import { usePageTitle } from "./lib/title"
 import { takeQuery } from "./lib/urlState"
+import { ConfirmDelete } from "./Buttons"
 import { Modal } from "./Modal"
+import { errorMessage } from "./lib/errors"
 
 // The Connections page: the named credentials code uses as
 // connection`Title`. A secret is write-only — the API never returns one — so
@@ -25,10 +27,6 @@ type Dialog =
 	| { type: "rename"; connection: Connection }
 	| { type: "replace"; connection: Connection }
 	| { type: "delete"; connection: Connection }
-
-function message(err: unknown, fallback: string): string {
-	return err instanceof Error ? err.message : fallback
-}
 
 function providerName(providers: ConnectionProvider[], id: string): string {
 	return providers.find((p) => p.id === id)?.name ?? id
@@ -62,7 +60,7 @@ export function ConnectionsPage() {
 			setLoaded(true)
 			setError("")
 		} catch (err) {
-			setError(message(err, "Failed to load connections"))
+			setError(errorMessage(err, "Failed to load connections"))
 		}
 	}
 
@@ -80,7 +78,7 @@ export function ConnectionsPage() {
 				connectionId: c.id,
 			})
 		} catch (err) {
-			setError(message(err, "Could not start the reconnect"))
+			setError(errorMessage(err, "Could not start the reconnect"))
 			setReconnecting(null)
 		}
 	}
@@ -321,13 +319,17 @@ export function ConnectionsPage() {
 			)}
 			{dialog?.type === "delete" && (
 				<ConfirmDelete
-					connection={dialog.connection}
+					title={`Delete ${dialog.connection.title}?`}
 					onClose={() => setDialog(null)}
 					onConfirm={async () => {
 						await deleteConnection(dialog.connection.id)
 						await changed()
 					}}
-				/>
+				>
+					This deletes the connection and its stored{" "}
+					{dialog.connection.kind === "key" ? "key" : "grant"}. It can't be
+					undone.
+				</ConfirmDelete>
 			)}
 		</div>
 	)
@@ -371,7 +373,7 @@ function ConnectionDialog({
 					try {
 						await onSubmit(title.trim(), secret)
 					} catch (err) {
-						setError(message(err, "Request failed"))
+						setError(errorMessage(err, "Request failed"))
 						setBusy(false)
 					}
 				}}
@@ -425,48 +427,6 @@ function ConnectionDialog({
 					{submitLabel}
 				</button>
 			</form>
-		</Modal>
-	)
-}
-
-// ConfirmDelete guards the delete. The server refuses while a script or
-// dashboard still uses the connection, and its message is shown here.
-function ConfirmDelete({
-	connection,
-	onClose,
-	onConfirm,
-}: {
-	connection: Connection
-	onClose: () => void
-	onConfirm: () => Promise<void>
-}) {
-	const [busy, setBusy] = useState(false)
-	const [error, setError] = useState("")
-	return (
-		<Modal title={`Delete ${connection.title}?`} onClose={onClose}>
-			<p class="mb-0">
-				This deletes the connection and its stored{" "}
-				{connection.kind === "key" ? "key" : "grant"}. It can't be undone.
-			</p>
-			{error && <div class="alert alert-danger py-2 mb-0 small">{error}</div>}
-			<button
-				type="button"
-				class="btn-danger align-self-start"
-				disabled={busy}
-				onClick={async () => {
-					setBusy(true)
-					setError("")
-					try {
-						await onConfirm()
-					} catch (err) {
-						setError(message(err, "Delete failed"))
-						setBusy(false)
-					}
-				}}
-			>
-				<i class="bi bi-trash3" />
-				{busy ? "Deleting…" : "Delete"}
-			</button>
 		</Modal>
 	)
 }

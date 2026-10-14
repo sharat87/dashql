@@ -4,6 +4,7 @@ import { AuthShell } from "./AuthShell"
 import { resetPassword } from "./lib/api"
 import { takeQuery } from "./lib/urlState"
 import { usePageTitle } from "./lib/title"
+import { errorMessage } from "./lib/errors"
 
 interface ResetPasswordProps {
 	onAuthenticated: (user: User) => void
@@ -43,7 +44,7 @@ export function ResetPassword({ onAuthenticated }: ResetPasswordProps) {
 		try {
 			onAuthenticated(await resetPassword(token, password))
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Something went wrong")
+			setError(errorMessage(err, "Something went wrong"))
 		} finally {
 			setLoading(false)
 		}

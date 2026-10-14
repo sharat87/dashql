@@ -1,7 +1,7 @@
 import DOMPurify from "dompurify"
 import type { Tokens } from "marked"
 import { marked } from "marked"
-import { highlightSql } from "./lib/sql"
+import { escapeHtml, highlightSql } from "./lib/sql"
 
 // Render an arbitrary string as sanitized markdown. Content (e.g. from the
 // agent LLM) is parsed with `marked` and the resulting HTML is run through
@@ -40,10 +40,6 @@ function renderCode({ text, lang }: Tokens.Code): string {
 	// code block.
 	const langAttr = lang ? ` class="language-${escapeHtml(lang)}"` : ""
 	return `<pre><code${langAttr}>${escapeHtml(text)}</code></pre>`
-}
-
-function escapeHtml(s: string): string {
-	return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 }
 
 // Register the SQL-aware code renderer once, at module load. `marked.use`

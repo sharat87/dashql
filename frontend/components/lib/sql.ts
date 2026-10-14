@@ -38,7 +38,7 @@ const KEYWORDS = new Set(
 
 // escapeHtml makes every source-sourced character inert so only our own <span>
 // tags (added below) can be markup. & first, so the rest aren't re-escaped.
-function escapeHtml(s: string): string {
+export function escapeHtml(s: string): string {
 	return s
 		.replace(/&/g, "&amp;")
 		.replace(/</g, "&lt;")

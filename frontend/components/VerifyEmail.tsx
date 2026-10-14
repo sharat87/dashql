@@ -1,9 +1,11 @@
 import { useEffect, useState } from "preact/hooks"
 import type { User } from "../types"
 import { AuthShell } from "./AuthShell"
-import { logout, resendVerification, verifyEmail } from "./lib/api"
+import { resendVerification, verifyEmail } from "./lib/api"
+import { useLogout } from "./lib/useLogout"
 import { takeQuery } from "./lib/urlState"
 import { usePageTitle } from "./lib/title"
+import { errorMessage } from "./lib/errors"
 
 interface VerifyEmailProps {
 	// Whether a session exists. The success state differs: signed in, App
@@ -35,7 +37,7 @@ export function VerifyEmail({ signedIn, onVerified }: VerifyEmailProps) {
 				if (signedIn) onVerified()
 			})
 			.catch((err) => {
-				setError(err instanceof Error ? err.message : "Something went wrong")
+				setError(errorMessage(err, "Something went wrong"))
 				setStatus("error")
 			})
 		// Mount-only: the token is fixed for the life of the page.
@@ -104,7 +106,7 @@ export function VerifyPending({ user, onLoggedOut }: VerifyPendingProps) {
 	const [sending, setSending] = useState(false)
 	const [sent, setSent] = useState(false)
 	const [error, setError] = useState("")
-	const [loggingOut, setLoggingOut] = useState(false)
+	const [loggingOut, handleLogout] = useLogout(onLoggedOut)
 
 	// "Sent." is a brief acknowledgement, not a permanent state.
 	useEffect(() => {
@@ -120,20 +122,9 @@ export function VerifyPending({ user, onLoggedOut }: VerifyPendingProps) {
 			await resendVerification()
 			setSent(true)
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Something went wrong")
+			setError(errorMessage(err, "Something went wrong"))
 		} finally {
 			setSending(false)
-		}
-	}
-
-	async function handleLogout() {
-		setLoggingOut(true)
-		try {
-			await logout()
-		} finally {
-			// Log the user out client-side even if the request failed — an
-			// already-dead session shouldn't strand the user on the page.
-			onLoggedOut()
 		}
 	}
 

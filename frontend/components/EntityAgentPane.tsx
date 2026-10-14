@@ -9,10 +9,6 @@ interface EntityAgentPaneProps {
 	focus: ThreadFocus
 	intro: string
 	placeholder: string
-	// Fired after a turn on an existing entity: the agent may have changed
-	// the row, so the page reloads it. (A page that refetches on
-	// CHANGED_EVENT, which every turn raises, needs none.)
-	onChanged?: () => void
 	// Fired when a create-page thread's turn created the entity: the page
 	// moves to it.
 	onCreated?: (id: number) => void
@@ -30,7 +26,6 @@ export function EntityAgentPane({
 	focus,
 	intro,
 	placeholder,
-	onChanged,
 	onCreated,
 	prompt,
 	onPromptSent,
@@ -46,7 +41,6 @@ export function EntityAgentPane({
 				return
 			}
 			setThreads((ts) => [t, ...ts.filter((x) => x.id !== t.id)])
-			onChanged?.()
 		},
 	})
 

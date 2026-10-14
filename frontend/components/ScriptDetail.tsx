@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact"
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { InboundEmail, Script, ScriptRun } from "../types"
+import { CopyButton, DeleteButton } from "./Buttons"
 import {
 	EditToggle,
 	EntityLoadError,
@@ -11,7 +12,6 @@ import {
 	useConfirmDiscard,
 } from "./EditSidebar"
 import {
-	announceChanged,
 	deleteScript,
 	getScript,
 	getScriptStorage,
@@ -21,12 +21,12 @@ import {
 	regenerateEmailToken,
 	runScript,
 } from "./lib/api"
-import { navigate } from "./lib/router"
 import { formatDateTime, formatDuration, relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
 import { useLoad } from "./lib/useLoad"
 import { takeQuery } from "./lib/urlState"
 import { ScriptSidebar } from "./ScriptSidebar"
+import { errorMessage } from "./lib/errors"
 
 interface ScriptDetailProps {
 	// Absent on /scripts/new, where there is nothing to show yet.
@@ -112,7 +112,7 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 			const run = await runScript(script.id)
 			setData((d) => ({ ...d, runs: [run, ...d.runs] }))
 		} catch (err) {
-			window.alert(err instanceof Error ? err.message : "Run failed to start")
+			window.alert(errorMessage(err, "Run failed to start"))
 		} finally {
 			setStarting(false)
 		}
@@ -134,7 +134,7 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 			const emailAddress = await regenerateEmailToken(script.id)
 			setData((d) => ({ ...d, script: { ...d.script, emailAddress } }))
 		} catch (err) {
-			window.alert(err instanceof Error ? err.message : "Regenerate failed")
+			window.alert(errorMessage(err, "Regenerate failed"))
 		} finally {
 			setRegenerating(false)
 		}
@@ -258,7 +258,12 @@ function ScriptPage({
 						editHref={`/scripts/${script.id}/edit`}
 						onClose={onClose}
 					/>
-					<DeleteButton id={script.id} />
+					<DeleteButton
+						confirm="Delete this script and its run history?"
+						onDelete={() => deleteScript(script.id)}
+						to="/scripts"
+						class="btn btn-outline-danger small"
+					/>
 				</div>
 				{script.description && (
 					<p class="text-body-secondary mb-0 text-break">
@@ -432,7 +437,7 @@ function EmailTriggerSection({
 			{address ? (
 				<div class="d-flex flex-wrap align-items-center gap-2">
 					<code class="text-break flex-grow-1">{address}</code>
-					<EmailCopyButton text={address} />
+					<CopyButton text={address} />
 					<RegenerateButton
 						label="Regenerate"
 						regenerating={regenerating}
@@ -523,34 +528,6 @@ function RegenerateButton({
 		>
 			<i class="bi bi-arrow-repeat" />
 			{regenerating ? "Working…" : label}
-		</button>
-	)
-}
-
-function EmailCopyButton({ text }: { text: string }) {
-	const [copied, setCopied] = useState(false)
-	async function copy() {
-		try {
-			await navigator.clipboard.writeText(text)
-		} catch {
-			const ta = document.createElement("textarea")
-			ta.value = text
-			document.body.appendChild(ta)
-			ta.select()
-			document.execCommand("copy")
-			document.body.removeChild(ta)
-		}
-		setCopied(true)
-		window.setTimeout(() => setCopied(false), 2000)
-	}
-	return (
-		<button
-			type="button"
-			class="btn btn-outline-secondary text-nowrap"
-			onClick={copy}
-		>
-			<i class="bi bi-clipboard" />
-			{copied ? "Copied" : "Copy"}
 		</button>
 	)
 }
@@ -656,7 +633,7 @@ function StorageRow({
 					try {
 						onChange(await putScriptStorage(id, { [name]: null }))
 					} catch (err) {
-						window.alert(err instanceof Error ? err.message : "Clear failed")
+						window.alert(errorMessage(err, "Clear failed"))
 					} finally {
 						setBusy(false)
 					}
@@ -704,7 +681,7 @@ function StorageSetForm({
 			setKey("")
 			setValue("")
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Set failed")
+			setError(errorMessage(err, "Set failed"))
 		} finally {
 			setBusy(false)
 		}
@@ -892,31 +869,4 @@ export function RunStatus({ status }: { status: ScriptRun["status"] }) {
 				/>
 			)
 	}
-}
-
-function DeleteButton({ id }: { id: number }) {
-	const [busy, setBusy] = useState(false)
-	return (
-		<button
-			type="button"
-			class="btn-outline-danger small"
-			disabled={busy}
-			onClick={async () => {
-				if (!window.confirm("Delete this script and its run history?")) return
-				setBusy(true)
-				try {
-					await deleteScript(id)
-					navigate("/scripts")
-					// The sidebar's script list refetches on it.
-					announceChanged()
-				} catch (err) {
-					window.alert(err instanceof Error ? err.message : "Delete failed")
-					setBusy(false)
-				}
-			}}
-		>
-			<i class="bi bi-trash3" />
-			{busy ? "Deleting…" : "Delete"}
-		</button>
-	)
 }

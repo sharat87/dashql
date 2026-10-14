@@ -1,16 +1,19 @@
-import { useEffect, useRef, useState } from "preact/hooks"
 import type { Api, Database } from "../types"
-import { DraftNotice, FormButtons, useDraft } from "./EditSidebar"
-import { EntityAgentPane } from "./EntityAgentPane"
-import { announceChanged, createApi, updateApi } from "./lib/api"
-import { navigate } from "./lib/router"
+import {
+	DraftNotice,
+	EntitySidebar,
+	FormButtons,
+	NoDatabasesNotice,
+	ParamChips,
+	useDraft,
+	useFocusWhen,
+	useSaveDraft,
+} from "./EditSidebar"
+import { createApi, updateApi } from "./lib/api"
 import { CodeEditor } from "./lib/codeEditor"
 import { SchemaBrowser, useDatabases } from "./SchemaPane"
-import { Tabs } from "./Tabs"
 
 const namePattern = /^[a-z0-9][a-z0-9-]*$/
-
-type SidebarTab = "agent" | "schema" | "form"
 
 // ApiSidebar is the right half of an API's page while editing (EditSidebar.tsx
 // has the shape): the agent focused on this API, the schema of a database,
@@ -22,61 +25,40 @@ export function ApiSidebar({
 	api: Api | null
 	onDirty: (dirty: boolean) => void
 }) {
-	const [tab, setTab] = useState<SidebarTab>("agent")
 	const { databases, loaded, error } = useDatabases()
 
 	return (
-		<Tabs
-			label="Sidebar tabs"
-			activeKey={tab}
-			onTabChange={(k) => setTab(k as SidebarTab)}
-			tabs={[
-				{
-					key: "agent",
-					label: "Agent",
-					bodyClass: "d-flex flex-column",
-					children: (
-						<EntityAgentPane
-							focus={{ kind: "api", id: api?.id ?? 0 }}
-							onCreated={(id) => navigate(`/apis/${id}/edit`)}
-							intro={
-								api
-									? "Tell me what this endpoint should return or record. I write the SELECT (or INSERT/UPDATE/DELETE) and its $parameters directly — the page beside me follows — keep the title and description right, and can read the data (with your approval) to check what I'm writing against."
-									: "Tell me what this endpoint should return or record, and which database it runs against. I write the SELECT (or INSERT/UPDATE/DELETE) and its $parameters, pick a URL path, create the API, and this page follows it."
-							}
-							placeholder="What should this endpoint do?"
-						/>
-					),
-				},
-				{
-					key: "schema",
-					label: "Schema",
-					bodyClass: "container py-4 vstack gap-3",
-					children: (
-						<SchemaBrowser
-							databases={databases}
-							databasesLoaded={loaded}
-							follow={api?.databaseId}
-							help="the database this endpoint runs against"
-						/>
-					),
-				},
-				{
-					key: "form",
-					label: "Form",
-					bodyClass: "container py-4",
-					children: (
-						<ApiForm
-							api={api}
-							active={tab === "form"}
-							databases={databases}
-							databasesLoaded={loaded}
-							databasesError={error}
-							onDirty={onDirty}
-						/>
-					),
-				},
-			]}
+		<EntitySidebar
+			focus={{ kind: "api", id: api?.id ?? 0 }}
+			editHref={(id) => `/apis/${id}/edit`}
+			intro={
+				api
+					? "Tell me what this endpoint should return or record. I write the SELECT (or INSERT/UPDATE/DELETE) and its $parameters directly — the page beside me follows — keep the title and description right, and can read the data (with your approval) to check what I'm writing against."
+					: "Tell me what this endpoint should return or record, and which database it runs against. I write the SELECT (or INSERT/UPDATE/DELETE) and its $parameters, pick a URL path, create the API, and this page follows it."
+			}
+			placeholder="What should this endpoint do?"
+			reference={{
+				label: "Schema",
+				bodyClass: "container py-4 vstack gap-3",
+				children: (
+					<SchemaBrowser
+						databases={databases}
+						databasesLoaded={loaded}
+						follow={api?.databaseId}
+						help="the database this endpoint runs against"
+					/>
+				),
+			}}
+			form={(active) => (
+				<ApiForm
+					api={api}
+					active={active}
+					databases={databases}
+					databasesLoaded={loaded}
+					databasesError={error}
+					onDirty={onDirty}
+				/>
+			)}
 		/>
 	)
 }
@@ -113,21 +95,18 @@ function ApiForm({
 		onDirty,
 	)
 	const { name, title, description, databaseId, sql } = draft.fields
-	const [saving, setSaving] = useState(false)
-	const [error, setError] = useState("")
-	const firstFieldRef = useRef<HTMLInputElement>(null)
+	const { saving, error, setError, save } = useSaveDraft(
+		draft,
+		"Failed to save API",
+	)
+	const firstFieldRef = useFocusWhen<HTMLInputElement>(active)
 
 	const nameValid = namePattern.test(name)
 	const origin = window.location.origin
 	const params = api?.params ?? []
 
-	useEffect(() => {
-		if (active) firstFieldRef.current?.focus()
-	}, [active])
-
-	async function handleSubmit(e: Event) {
+	function handleSubmit(e: Event) {
 		e.preventDefault()
-		setError("")
 
 		if (!nameValid) {
 			setError(
@@ -141,22 +120,10 @@ function ApiForm({
 		}
 
 		const spec = { name, title, description, databaseId, sql }
-		setSaving(true)
-		try {
-			if (api) {
-				await updateApi(api.id, spec)
-				draft.saved()
-				announceChanged()
-			} else {
-				const res = await createApi(spec)
-				navigate(`/apis/${res.api.id}/edit`)
-				announceChanged()
-			}
-		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to save API")
-		} finally {
-			setSaving(false)
-		}
+		void save(
+			api && (() => updateApi(api.id, spec)),
+			async () => `/apis/${(await createApi(spec)).api.id}/edit`,
+		)
 	}
 
 	return (
@@ -174,13 +141,7 @@ function ApiForm({
 			/>
 
 			{!api && databases.length === 0 && databasesLoaded && (
-				<div class="alert alert-warning py-2 mb-0 small">
-					No databases configured yet.{" "}
-					<a href="/databases/new" class="alert-link">
-						Add a database
-					</a>{" "}
-					first — every API runs against one.
-				</div>
+				<NoDatabasesNotice what="API" />
 			)}
 
 			<div>
@@ -316,19 +277,7 @@ function ApiForm({
 					</p>
 				)}
 
-				<div class="d-flex flex-wrap gap-2">
-					{params.map((p) => (
-						<span
-							key={p.name}
-							class="border rounded px-2 py-1 d-inline-flex align-items-center gap-2"
-						>
-							<span class="font-monospace small fw-bold">${p.name}</span>
-							{p.type && (
-								<span class="text-body-secondary small">{p.type}</span>
-							)}
-						</span>
-					))}
-				</div>
+				<ParamChips params={params} sigil />
 			</section>
 
 			<FormButtons

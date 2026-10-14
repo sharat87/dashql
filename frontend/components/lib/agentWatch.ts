@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks"
 import type { AgentThread } from "../../types"
 import { CHANGED_EVENT, listThreads } from "./api"
+import { entities } from "./entities"
 
 // How often the thread list is re-read while any turn is running.
 const WATCH_INTERVAL_MS = 3000
@@ -30,19 +31,8 @@ export function markViewing(id: number): () => void {
 // opened from (whose agent pane opens its newest thread — the one that just
 // ran), or the Agents page.
 export function threadHref(t: AgentThread): string {
-	if (!t.focusId) return `/agent/${t.id}`
-	switch (t.focusKind) {
-		case "dashboard":
-			return `/d/${t.focusId}/edit`
-		case "script":
-			return `/scripts/${t.focusId}/edit`
-		case "api":
-			return `/apis/${t.focusId}/edit`
-		case "database":
-			return `/databases/${t.focusId}/edit`
-		default:
-			return `/agent/${t.id}`
-	}
+	if (!t.focusId || !t.focusKind) return `/agent/${t.id}`
+	return entities[t.focusKind].editHref(t.focusId)
 }
 
 // useAgentWatch follows the agent's turns across the whole app, so leaving

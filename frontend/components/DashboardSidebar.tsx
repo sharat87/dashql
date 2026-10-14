@@ -1,18 +1,20 @@
-import { useEffect, useRef, useState } from "preact/hooks"
+import { useState } from "preact/hooks"
 import type { Dashboard, Database } from "../types"
-import { DraftNotice, FormButtons, useDraft } from "./EditSidebar"
-import { EntityAgentPane } from "./EntityAgentPane"
+import { DeleteButton } from "./Buttons"
 import {
-	announceChanged,
-	createDashboard,
-	deleteDashboard,
-	updateDashboard,
-} from "./lib/api"
+	DraftNotice,
+	EntitySidebar,
+	FormButtons,
+	NoDatabasesNotice,
+	ParamChips,
+	useDraft,
+	useFocusWhen,
+	useSaveDraft,
+} from "./EditSidebar"
+import { createDashboard, deleteDashboard, updateDashboard } from "./lib/api"
 import { CodeEditor } from "./lib/codeEditor"
-import { navigate } from "./lib/router"
 import { editRoute } from "./lib/slug"
 import { SchemaBrowser, useDatabases } from "./SchemaPane"
-import { Tabs } from "./Tabs"
 
 // codePlaceholder is the code textarea's hint for a new dashboard, naming
 // dbTitle with the same db`Title` template tag scripts use.
@@ -27,8 +29,6 @@ function codePlaceholder(dbTitle: string): string {
 // for in scripts.
 const dbTagRe = /\bdb`([^`$]+)`/
 
-type SidebarTab = "agent" | "schema" | "form"
-
 // DashboardSidebar is the right half of a dashboard page while editing: the
 // agent (the global agent focused on this dashboard — it edits the saved row
 // directly), the schema of a database, and the form for editing by hand.
@@ -40,8 +40,6 @@ export function DashboardSidebar({
 	dashboard: Dashboard | null
 	onDirty: (dirty: boolean) => void
 }) {
-	// Controlled, so the Form tab's "Fix it" can switch to the agent.
-	const [tab, setTab] = useState<SidebarTab>("agent")
 	// A message the "Fix it" button hands to the agent pane.
 	const [fixPrompt, setFixPrompt] = useState("")
 	const {
@@ -54,65 +52,44 @@ export function DashboardSidebar({
 	const follow = tag ? databases.find((d) => d.title === tag[1])?.id : undefined
 
 	return (
-		<Tabs
-			label="Sidebar tabs"
-			activeKey={tab}
-			onTabChange={(k) => setTab(k as SidebarTab)}
-			tabs={[
-				{
-					key: "agent",
-					label: "Agent",
-					bodyClass: "d-flex flex-column",
-					children: (
-						<EntityAgentPane
-							focus={{ kind: "dashboard", id: dashboard?.id ?? 0 }}
-							prompt={fixPrompt}
-							onPromptSent={() => setFixPrompt("")}
-							onCreated={(id) => navigate(editRoute(id, ""))}
-							intro={
-								dashboard
-									? "Ask me to change this dashboard. I edit it directly, and the view beside me shows each new version. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
-									: "Tell me what this dashboard should show. I write the code, create the dashboard, and this page follows it. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
-							}
-							placeholder="Ask me to write or tweak the dashboard…"
-						/>
-					),
-				},
-				{
-					key: "schema",
-					label: "Schema",
-					bodyClass: "container py-4 vstack gap-3",
-					children: (
-						<SchemaBrowser
-							databases={databases}
-							databasesLoaded={databasesLoaded}
-							follow={follow}
-							help="the first db`Title` reference in the dashboard's code"
-						/>
-					),
-				},
-				{
-					key: "form",
-					label: "Form",
-					bodyClass: "container py-4",
-					children: (
-						<DashboardForm
-							dashboard={dashboard}
-							active={tab === "form"}
-							databases={databases}
-							databasesLoaded={databasesLoaded}
-							databasesError={databasesError}
-							onDirty={onDirty}
-							onFixIt={(message) => {
-								setTab("agent")
-								setFixPrompt(
-									`Saving this dashboard failed with: ${message}\n\nPlease fix the dashboard code so it runs.`,
-								)
-							}}
-						/>
-					),
-				},
-			]}
+		<EntitySidebar
+			focus={{ kind: "dashboard", id: dashboard?.id ?? 0 }}
+			editHref={(id) => editRoute(id, "")}
+			prompt={fixPrompt}
+			onPromptSent={() => setFixPrompt("")}
+			intro={
+				dashboard
+					? "Ask me to change this dashboard. I edit it directly, and the view beside me shows each new version. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
+					: "Tell me what this dashboard should show. I write the code, create the dashboard, and this page follows it. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
+			}
+			placeholder="Ask me to write or tweak the dashboard…"
+			reference={{
+				label: "Schema",
+				bodyClass: "container py-4 vstack gap-3",
+				children: (
+					<SchemaBrowser
+						databases={databases}
+						databasesLoaded={databasesLoaded}
+						follow={follow}
+						help="the first db`Title` reference in the dashboard's code"
+					/>
+				),
+			}}
+			form={(active) => (
+				<DashboardForm
+					dashboard={dashboard}
+					active={active}
+					databases={databases}
+					databasesLoaded={databasesLoaded}
+					databasesError={databasesError}
+					onDirty={onDirty}
+					onFixIt={(message) =>
+						setFixPrompt(
+							`Saving this dashboard failed with: ${message}\n\nPlease fix the dashboard code so it runs.`,
+						)
+					}
+				/>
+			)}
 		/>
 	)
 }
@@ -149,60 +126,28 @@ function DashboardForm({
 		onDirty,
 	)
 	const { title, description, code } = draft.fields
-	const [saving, setSaving] = useState(false)
-	const [deleting, setDeleting] = useState(false)
-	// The server's save-time verification failure, shown with a "Fix it"
-	// button that hands it to the agent.
-	const [saveError, setSaveError] = useState<string | null>(null)
+	// The server's save-time verification failure is `saveError`, shown with a
+	// "Fix it" button that hands it to the agent.
+	const {
+		saving,
+		error: saveError,
+		setError: setSaveError,
+		save,
+	} = useSaveDraft(draft, "Failed to save dashboard")
 	const [error, setError] = useState("")
-	const firstFieldRef = useRef<HTMLInputElement>(null)
+	const firstFieldRef = useFocusWhen<HTMLInputElement>(active)
 
-	useEffect(() => {
-		if (active) firstFieldRef.current?.focus()
-	}, [active])
-
-	async function handleSave(e: Event) {
+	// Saving IS the verify: the server evaluates the code, resolves every
+	// db`Title`, and parses each table's SQL against its database; any
+	// failure comes back as the message.
+	function handleSave(e: Event) {
 		e.preventDefault()
 		setError("")
-		setSaveError(null)
-		// Saving IS the verify: the server evaluates the code, resolves every
-		// db`Title`, and parses each table's SQL against its database; any
-		// failure comes back as the message.
 		const spec = { title, description, code }
-		setSaving(true)
-		try {
-			if (dashboard) {
-				await updateDashboard(dashboard.id, spec)
-				draft.saved()
-				announceChanged()
-			} else {
-				const res = await createDashboard(spec)
-				navigate(editRoute(res.dashboard.id, title))
-				announceChanged()
-			}
-		} catch (err) {
-			setSaveError(
-				err instanceof Error ? err.message : "Failed to save dashboard",
-			)
-		} finally {
-			setSaving(false)
-		}
-	}
-
-	async function handleDelete() {
-		if (!dashboard) return
-		if (!window.confirm("Delete this dashboard?")) return
-		setDeleting(true)
-		try {
-			await deleteDashboard(dashboard.id)
-			navigate("/dashboards")
-			announceChanged()
-		} catch (err) {
-			setError(
-				err instanceof Error ? err.message : "Failed to delete dashboard",
-			)
-			setDeleting(false)
-		}
+		void save(
+			dashboard && (() => updateDashboard(dashboard.id, spec)),
+			async () => editRoute((await createDashboard(spec)).dashboard.id, title),
+		)
 	}
 
 	const params = dashboard?.params ?? []
@@ -220,18 +165,12 @@ function DashboardForm({
 				dirty={draft.dirty}
 				onLoad={() => {
 					draft.load()
-					setSaveError(null)
+					setSaveError("")
 				}}
 			/>
 
 			{!dashboard && databases.length === 0 && databasesLoaded && (
-				<div class="alert alert-warning py-2 mb-0 small">
-					No databases configured yet.{" "}
-					<a href="/databases/new" class="alert-link">
-						Add a database
-					</a>{" "}
-					first — every dashboard runs against one.
-				</div>
+				<NoDatabasesNotice what="dashboard" />
 			)}
 
 			<div>
@@ -311,19 +250,7 @@ function DashboardForm({
 					</p>
 				)}
 
-				<div class="d-flex flex-wrap gap-2">
-					{params.map((p) => (
-						<span
-							key={p.name}
-							class="border rounded px-2 py-1 d-inline-flex align-items-center gap-2"
-						>
-							<span class="font-monospace small fw-bold">${p.name}</span>
-							{p.type && (
-								<span class="text-body-secondary small">{p.type}</span>
-							)}
-						</span>
-					))}
-				</div>
+				<ParamChips params={params} sigil />
 			</section>
 
 			{saveError && (
@@ -349,21 +276,18 @@ function DashboardForm({
 				dirty={draft.dirty}
 				onRevert={() => {
 					draft.load()
-					setSaveError(null)
+					setSaveError("")
 				}}
 			>
 				{dashboard && (
 					<>
 						<span class="flex-grow-1" />
-						<button
-							type="button"
-							class="btn btn-outline-danger"
-							disabled={deleting}
-							onClick={() => void handleDelete()}
-						>
-							<i class="bi bi-trash3" />
-							{deleting ? "Deleting…" : "Delete"}
-						</button>
+						<DeleteButton
+							confirm="Delete this dashboard?"
+							onDelete={() => deleteDashboard(dashboard.id)}
+							to="/dashboards"
+							onError={setError}
+						/>
 					</>
 				)}
 			</FormButtons>

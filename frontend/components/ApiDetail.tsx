@@ -1,26 +1,22 @@
 import { useState } from "preact/hooks"
 import type { Api, ApiCall, Param } from "../types"
 import { ApiSidebar } from "./ApiSidebar"
+import { CopyButton, DeleteButton } from "./Buttons"
 import {
 	EditToggle,
 	EntityLoadError,
 	EntityLoading,
 	NewEntityNotice,
+	ParamChips,
 	SidebarPage,
 	StaleNotice,
 	useConfirmDiscard,
 } from "./EditSidebar"
-import {
-	announceChanged,
-	deleteApi,
-	getApi,
-	listApiCalls,
-	regenerateApiKey,
-} from "./lib/api"
-import { navigate } from "./lib/router"
+import { deleteApi, getApi, listApiCalls, regenerateApiKey } from "./lib/api"
 import { formatDateTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
 import { useLoad } from "./lib/useLoad"
+import { errorMessage } from "./lib/errors"
 
 interface ApiDetailProps {
 	// Absent on /apis/new, where there is nothing to show yet.
@@ -35,7 +31,7 @@ interface ApiDetailProps {
 // to pin. While editing, the sidebar sits beside it (EditSidebar.tsx).
 export function ApiDetail({ id, editing }: ApiDetailProps) {
 	// Both fetched together so the page never shows one without the other.
-	const { data, loaded, error, stale } = useLoad(
+	const { data, loaded, error, stale, setData } = useLoad(
 		id === undefined
 			? null
 			: () =>
@@ -75,7 +71,12 @@ export function ApiDetail({ id, editing }: ApiDetailProps) {
 					>
 						<StaleNotice stale={stale} />
 						<Header api={api} editing={editing} onClose={confirmClose} />
-						<EndpointDetail api={api} />
+						<EndpointDetail
+							api={api}
+							onKey={(apiKey) =>
+								setData((d) => ({ ...d, api: { ...d.api, apiKey } }))
+							}
+						/>
 						<CallsSection calls={data?.calls ?? null} />
 					</div>
 				) : (
@@ -110,7 +111,12 @@ function Header({
 					editHref={`/apis/${api.id}/edit`}
 					onClose={onClose}
 				/>
-				<DeleteButton id={api.id} />
+				<DeleteButton
+					confirm="Delete this API?"
+					onDelete={() => deleteApi(api.id)}
+					to="/apis"
+					class="btn btn-outline-danger small"
+				/>
 			</div>
 			{api.description && (
 				<p class="text-body-secondary mb-0 text-break">{api.description}</p>
@@ -130,43 +136,16 @@ function Header({
 	)
 }
 
-function DeleteButton({ id }: { id: number }) {
-	const [busy, setBusy] = useState(false)
-
-	return (
-		<button
-			type="button"
-			class="btn btn-outline-danger small"
-			disabled={busy}
-			onClick={async () => {
-				// Confirm via the native dialog (same as the Databases page),
-				// rather than inline buttons — see AGENTS.md (no unsettling
-				// inline confirm/cancel swaps).
-				if (!window.confirm("Delete this API?")) {
-					return
-				}
-				setBusy(true)
-				try {
-					await deleteApi(id)
-					// After deleting, land on the APIs list.
-					navigate("/apis")
-					announceChanged()
-				} catch (err) {
-					// Surface the failure loudly rather than silently swallow it.
-					window.alert(err instanceof Error ? err.message : "Delete failed")
-					setBusy(false)
-				}
-			}}
-		>
-			<i class="bi bi-trash3" />
-			{busy ? "Deleting…" : "Delete"}
-		</button>
-	)
-}
-
-function EndpointDetail({ api }: { api: Api }) {
+function EndpointDetail({
+	api,
+	onKey,
+}: {
+	api: Api
+	// A regenerated key replaces the row's in place.
+	onKey: (apiKey: string) => void
+}) {
 	// The key as stored — a regenerate swaps it for a new one in place.
-	const [apiKey, setApiKey] = useState(api.apiKey ?? "")
+	const apiKey = api.apiKey ?? ""
 	const [regenerating, setRegenerating] = useState(false)
 
 	async function handleRegenerate() {
@@ -180,9 +159,9 @@ function EndpointDetail({ api }: { api: Api }) {
 		}
 		setRegenerating(true)
 		try {
-			setApiKey(await regenerateApiKey(api.id))
+			onKey(await regenerateApiKey(api.id))
 		} catch (err) {
-			window.alert(err instanceof Error ? err.message : "Regenerate failed")
+			window.alert(errorMessage(err, "Regenerate failed"))
 		} finally {
 			setRegenerating(false)
 		}
@@ -279,19 +258,7 @@ function EndpointDetail({ api }: { api: Api }) {
 						This endpoint takes no parameters.
 					</p>
 				) : (
-					<div class="d-flex flex-wrap gap-2">
-						{(api.params ?? []).map((p) => (
-							<span
-								key={p.name}
-								class="border rounded px-2 py-1 d-inline-flex align-items-center gap-2"
-							>
-								<span class="font-monospace small fw-bold">{p.name}</span>
-								{p.type && (
-									<span class="text-body-secondary small">{p.type}</span>
-								)}
-							</span>
-						))}
-					</div>
+					<ParamChips params={api.params ?? []} />
 				)}
 			</section>
 		</div>
@@ -376,36 +343,5 @@ function CallStatus({ status }: { status: number }) {
 		>
 			{status}
 		</span>
-	)
-}
-
-// A copy-to-clipboard button with transient "copied" feedback.
-function CopyButton({ text }: { text: string }) {
-	const [copied, setCopied] = useState(false)
-
-	async function copy() {
-		try {
-			await navigator.clipboard.writeText(text)
-		} catch {
-			const ta = document.createElement("textarea")
-			ta.value = text
-			document.body.appendChild(ta)
-			ta.select()
-			document.execCommand("copy")
-			document.body.removeChild(ta)
-		}
-		setCopied(true)
-		window.setTimeout(() => setCopied(false), 2000)
-	}
-
-	return (
-		<button
-			type="button"
-			class="btn btn-outline-secondary text-nowrap"
-			onClick={copy}
-		>
-			<i class={`bi ${copied ? "bi-check-lg" : "bi-clipboard"} me-1`} />
-			{copied ? "Copied" : "Copy"}
-		</button>
 	)
 }

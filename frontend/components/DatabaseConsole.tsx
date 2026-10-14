@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks"
 import { DataWidget } from "./DashboardView"
 import { type ConsoleResult, queryDatabase } from "./lib/api"
 import { CodeEditor } from "./lib/codeEditor"
+import { errorMessage } from "./lib/errors"
 
 // The database page's SQL console: the owner types SQL, runs it (the button
 // or Cmd/Ctrl+Enter), and sees the last statement's result beneath. It runs
@@ -60,7 +61,7 @@ export function DatabaseConsole({
 			onRan()
 		} catch (err) {
 			setResult(null)
-			setError(err instanceof Error ? err.message : "Query failed")
+			setError(errorMessage(err, "Query failed"))
 		} finally {
 			setRunning(false)
 		}

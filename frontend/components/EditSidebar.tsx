@@ -1,5 +1,11 @@
 import type { ComponentChildren } from "preact"
-import { useEffect, useState } from "preact/hooks"
+import { useEffect, useRef, useState } from "preact/hooks"
+import type { Param, ThreadFocus } from "../types"
+import { EntityAgentPane } from "./EntityAgentPane"
+import { announceChanged } from "./lib/api"
+import { errorMessage } from "./lib/errors"
+import { navigate } from "./lib/router"
+import { Tabs } from "./Tabs"
 
 // The shape every entity page with an agent shares (dashboards, scripts,
 // APIs): the entity's own page, and — at its /edit URL — a sidebar beside it
@@ -46,6 +52,68 @@ export function SidebarPage({
 				)}
 			</div>
 		</div>
+	)
+}
+
+// EntitySidebar is the sidebar itself, the same three tabs for every kind:
+// the agent focused on this entity (id 0 on a create page — the page moves to
+// `editHref` of whatever the agent creates), a reference tab, and the form.
+// `prompt` is a message the page hands the agent (a run's "Send to agent", a
+// failed save's "Fix it"): it switches to the Agent tab and is sent once,
+// then onPromptSent clears it. `form` is told whether its tab is showing.
+export function EntitySidebar({
+	focus,
+	editHref,
+	intro,
+	placeholder,
+	prompt,
+	onPromptSent,
+	reference,
+	form,
+}: {
+	focus: ThreadFocus
+	editHref: (id: number) => string
+	intro: string
+	placeholder: string
+	prompt?: string
+	onPromptSent?: () => void
+	reference: { label: string; bodyClass: string; children: ComponentChildren }
+	form: (active: boolean) => ComponentChildren
+}) {
+	const [tab, setTab] = useState<"agent" | "reference" | "form">("agent")
+	useEffect(() => {
+		if (prompt) setTab("agent")
+	}, [prompt])
+	return (
+		<Tabs
+			label="Sidebar tabs"
+			activeKey={tab}
+			onTabChange={(k) => setTab(k as typeof tab)}
+			tabs={[
+				{
+					key: "agent",
+					label: "Agent",
+					bodyClass: "d-flex flex-column",
+					children: (
+						<EntityAgentPane
+							focus={focus}
+							prompt={prompt}
+							onPromptSent={onPromptSent}
+							onCreated={(id) => navigate(editHref(id))}
+							intro={intro}
+							placeholder={placeholder}
+						/>
+					),
+				},
+				{ key: "reference", ...reference },
+				{
+					key: "form",
+					label: "Form",
+					bodyClass: "container py-4",
+					children: form(tab === "form"),
+				},
+			]}
+		/>
 	)
 }
 
@@ -284,4 +352,84 @@ export function StaleNotice({
 }) {
 	if (!stale) return null
 	return <div class={`alert alert-warning py-2 small mb-0 ${cls}`}>{stale}</div>
+}
+
+// useFocusWhen gives a ref whose element is focused whenever `active` turns
+// true — a form's first field, when its tab is shown.
+export function useFocusWhen<E extends HTMLElement>(active: boolean) {
+	const ref = useRef<E>(null)
+	useEffect(() => {
+		if (active) ref.current?.focus()
+	}, [active])
+	return ref
+}
+
+// useSaveDraft is a draft form's Save. With a row, `save` updates it, marks
+// the draft as saved and announces the change, so the page reloads; without
+// one it creates the entity and moves to the edit page `create` answers.
+// Saving IS the verify: a refusal comes back as `error`.
+export function useSaveDraft(draft: { saved: () => void }, fallback: string) {
+	const [saving, setSaving] = useState(false)
+	const [error, setError] = useState("")
+	async function save(
+		update: (() => Promise<unknown>) | null,
+		create: () => Promise<string>,
+	) {
+		setError("")
+		setSaving(true)
+		try {
+			if (update) {
+				await update()
+				draft.saved()
+			} else {
+				navigate(await create())
+			}
+			announceChanged()
+		} catch (err) {
+			setError(errorMessage(err, fallback))
+		} finally {
+			setSaving(false)
+		}
+	}
+	return { saving, error, setError, save }
+}
+
+// ParamChips lists an entity's $params, each with its inferred type.
+// `sigil` is true where the name is shown as written in SQL ($name).
+export function ParamChips({
+	params,
+	sigil = false,
+}: {
+	params: Param[]
+	sigil?: boolean
+}) {
+	return (
+		<div class="d-flex flex-wrap gap-2">
+			{params.map((p) => (
+				<span
+					key={p.name}
+					class="border rounded px-2 py-1 d-inline-flex align-items-center gap-2"
+				>
+					<span class="font-monospace small fw-bold">
+						{sigil && "$"}
+						{p.name}
+					</span>
+					{p.type && <span class="text-body-secondary small">{p.type}</span>}
+				</span>
+			))}
+		</div>
+	)
+}
+
+// NoDatabasesNotice tells a create form there is nothing to run against yet.
+export function NoDatabasesNotice({ what }: { what: string }) {
+	return (
+		<div class="alert alert-warning py-2 mb-0 small">
+			No databases configured yet.{" "}
+			<a href="/databases/new" class="alert-link">
+				Add a database
+			</a>{" "}
+			first — every {what} runs against one.
+		</div>
+	)
 }

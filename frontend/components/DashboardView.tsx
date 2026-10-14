@@ -11,7 +11,9 @@ import { titleSlug } from "./lib/slug"
 import { readQuery, useQueryProjection } from "./lib/urlState"
 import { localTimeZoneAbbr } from "./lib/time"
 import { Markdown } from "./Markdown"
+import { ConfirmDelete } from "./Buttons"
 import { Modal } from "./Modal"
+import { errorMessage } from "./lib/errors"
 
 // The dashboard view (DashboardDetail puts its header on top): a shared param
 // form above a scrolling pane of widgets, each SQL table running, sorting and
@@ -465,7 +467,7 @@ function TableWidget({
 			setResult(r)
 			setSelected(new Set())
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to run dashboard")
+			setError(errorMessage(err, "Failed to run dashboard"))
 		} finally {
 			setRunning(false)
 			onRunningChange(false)
@@ -587,7 +589,11 @@ function TableWidget({
 			)}
 			{result && deleting && (
 				<ConfirmDelete
-					count={deleting.length}
+					title={
+						deleting.length === 1
+							? "Delete row?"
+							: `Delete ${deleting.length} rows?`
+					}
 					onClose={closeDialog}
 					onConfirm={() =>
 						applyAction(
@@ -595,7 +601,11 @@ function TableWidget({
 							deleting.map((i) => rowObject(result, i)),
 						)
 					}
-				/>
+				>
+					This deletes{" "}
+					{deleting.length === 1 ? "this row" : `these ${deleting.length} rows`}{" "}
+					from the database. It can't be undone.
+				</ConfirmDelete>
 			)}
 			{result && editing !== null && (
 				<EditRow
@@ -685,51 +695,6 @@ function SelectionBar({
 	)
 }
 
-// ConfirmDelete is the one guard on a delete: there is no undo, so every
-// delete — one row or many — is confirmed here first.
-function ConfirmDelete({
-	count,
-	onClose,
-	onConfirm,
-}: {
-	count: number
-	onClose: () => void
-	onConfirm: () => Promise<void>
-}) {
-	const [busy, setBusy] = useState(false)
-	const [error, setError] = useState("")
-	const noun = count === 1 ? "this row" : `these ${count} rows`
-	return (
-		<Modal
-			title={count === 1 ? "Delete row?" : `Delete ${count} rows?`}
-			onClose={onClose}
-		>
-			<p class="mb-0">
-				This deletes {noun} from the database. It can't be undone.
-			</p>
-			{error && <div class="alert alert-danger py-2 mb-0">{error}</div>}
-			<button
-				type="button"
-				class="btn btn-danger align-self-start"
-				disabled={busy}
-				onClick={async () => {
-					setBusy(true)
-					setError("")
-					try {
-						await onConfirm()
-					} catch (err) {
-						setError(err instanceof Error ? err.message : "Delete failed")
-						setBusy(false)
-					}
-				}}
-			>
-				<i class="bi bi-trash3" />
-				{busy ? "Deleting…" : "Delete"}
-			</button>
-		</Modal>
-	)
-}
-
 // fieldText is a cell as the edit form's starting text: empty for NULL, JSON
 // for a json value, the bare date for a date.
 function fieldText(cell: unknown, type: string): string {
@@ -791,7 +756,7 @@ function EditRow({
 					try {
 						await onSave(edited())
 					} catch (err) {
-						setError(err instanceof Error ? err.message : "Save failed")
+						setError(errorMessage(err, "Save failed"))
 						setBusy(false)
 					}
 				}}
@@ -1062,7 +1027,7 @@ function CsvButton({ onExport }: { onExport: () => Promise<void> | void }) {
 		try {
 			await onExport()
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Download failed")
+			setError(errorMessage(err, "Download failed"))
 		} finally {
 			setBusy(false)
 		}

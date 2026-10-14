@@ -9,6 +9,7 @@ import {
 	startConnectionOAuth,
 } from "./lib/api"
 import { SharedAccount, sharedAccount } from "./lib/connections"
+import { errorMessage } from "./lib/errors"
 
 // ConnectCard is what the agent's request_connection call looks like in the
 // chat: the way to set up the one connection it named. Nothing about it is
@@ -35,7 +36,7 @@ export function ConnectCard({
 		const load = () =>
 			listConnections()
 				.then(setList)
-				.catch((e) => setError(e instanceof Error ? e.message : String(e)))
+				.catch((e) => setError(errorMessage(e, String(e))))
 		load()
 		window.addEventListener(CHANGED_EVENT, load)
 		return () => window.removeEventListener(CHANGED_EVENT, load)
@@ -47,7 +48,7 @@ export function ConnectCard({
 		try {
 			await fn()
 		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e))
+			setError(errorMessage(e, String(e)))
 			setBusy(false)
 		}
 	}

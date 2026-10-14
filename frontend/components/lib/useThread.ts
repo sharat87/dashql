@@ -9,6 +9,7 @@ import type {
 } from "../../types"
 import { announceTurnStarted, markViewing } from "./agentWatch"
 import { announceChanged, getThread, stopThread, threadChat } from "./api"
+import { errorMessage } from "./errors"
 
 // How often a thread that is running elsewhere (another tab, before a
 // reload) is re-read to follow its progress.
@@ -91,9 +92,7 @@ export function useThread(opts: UseThreadOptions) {
 				})
 				.catch((err: unknown) => {
 					if (active.current !== token) return
-					setError(
-						err instanceof Error ? err.message : "Failed to follow the thread",
-					)
+					setError(errorMessage(err, "Failed to follow the thread"))
 					setTimeout(tick, FOLLOW_INTERVAL_MS)
 				})
 		}
@@ -110,7 +109,7 @@ export function useThread(opts: UseThreadOptions) {
 		} catch (err) {
 			if (active.current !== token) return
 			setSending(false)
-			setError(err instanceof Error ? err.message : "Failed to load thread")
+			setError(errorMessage(err, "Failed to load thread"))
 		}
 	}
 
@@ -171,7 +170,7 @@ export function useThread(opts: UseThreadOptions) {
 				},
 			)
 		} catch (err) {
-			failure = err instanceof Error ? err.message : "Agent request failed"
+			failure = errorMessage(err, "Agent request failed")
 		}
 		if (active.current !== token) return
 		const th = last as AgentThread | null
@@ -199,7 +198,7 @@ export function useThread(opts: UseThreadOptions) {
 	function stop() {
 		if (!thread || !sending) return
 		stopThread(thread.id).catch((err: unknown) => {
-			setError(err instanceof Error ? err.message : "Failed to stop")
+			setError(errorMessage(err, "Failed to stop"))
 		})
 	}
 

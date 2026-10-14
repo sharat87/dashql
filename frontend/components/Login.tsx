@@ -3,6 +3,7 @@ import type { User } from "../types"
 import { AuthShell } from "./AuthShell"
 import { login, signup } from "./lib/api"
 import { usePageTitle } from "./lib/title"
+import { errorMessage } from "./lib/errors"
 
 interface LoginProps {
 	mode: "login" | "signup"
@@ -34,7 +35,7 @@ export function Login({ mode, onAuthenticated }: LoginProps) {
 					: await signup(email, password)
 			onAuthenticated(user)
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Something went wrong")
+			setError(errorMessage(err, "Something went wrong"))
 		} finally {
 			setLoading(false)
 		}
