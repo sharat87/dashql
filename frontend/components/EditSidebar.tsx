@@ -33,12 +33,12 @@ export function SidebarPage({
 }) {
 	return (
 		<div class="h-100 overflow-auto">
-			<div class="query-form-split">
-				<div class="query-form-pane d-flex flex-column">{main}</div>
+			<div class="split-page">
+				<div class="split-pane d-flex flex-column">{main}</div>
 				{editing && (
 					<>
-						<div class="query-form-divider d-print-none" aria-hidden="true" />
-						<div class="query-form-pane d-flex flex-column position-relative d-print-none">
+						<div class="split-divider d-print-none" aria-hidden="true" />
+						<div class="split-pane d-flex flex-column position-relative d-print-none">
 							<a
 								class="btn-close agent-pane-close d-block"
 								href={closeHref}

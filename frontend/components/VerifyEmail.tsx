@@ -149,7 +149,7 @@ export function VerifyPending({ user, onLoggedOut }: VerifyPendingProps) {
 						{sending ? "Sending…" : "Resend email"}
 					</button>
 					{sent && (
-						<span class="small text-success" role="status">
+						<span class="small text-success-emphasis" role="status">
 							Sent.
 						</span>
 					)}

@@ -399,9 +399,9 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 
 	return (
 		<div class="h-100 overflow-auto">
-			<div class="query-form-split">
+			<div class="split-page">
 				{/* Left: the console and the connection form. */}
-				<div class="query-form-pane d-flex flex-column">
+				<div class="split-pane d-flex flex-column">
 					<h1 class="h5 px-3 pt-3 mb-0 text-truncate">{savedTitle}</h1>
 					<Tabs
 						label="Database"
@@ -434,8 +434,8 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 				    closed (useAgentPane remembers which). */}
 				{agentShown ? (
 					<>
-						<div class="query-form-divider" aria-hidden="true" />
-						<div class="query-form-pane d-flex flex-column position-relative">
+						<div class="split-divider" aria-hidden="true" />
+						<div class="split-pane d-flex flex-column position-relative">
 							<button
 								type="button"
 								class="btn-close agent-pane-close"

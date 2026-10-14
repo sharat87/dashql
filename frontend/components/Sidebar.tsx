@@ -168,7 +168,7 @@ export function Sidebar({
 						working: working("api", a.id),
 						trailing: !a.hasApiKey && (
 							<i
-								class="bi bi-exclamation-triangle-fill text-warning ms-auto ps-2"
+								class="bi bi-exclamation-triangle-fill text-warning-emphasis ms-auto ps-2"
 								title="No API key"
 							/>
 						),

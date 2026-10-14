@@ -199,7 +199,7 @@ a, button, .btn, [role="button"], label, summary
 	align-items: center
 	align-self: stretch
 
-@for $i from 0 through 4
+@for $i from 1 through 4
 	.gap-#{$i}
 		gap: #{$i * .25rem} !important
 
@@ -232,6 +232,10 @@ a, button, .btn, [role="button"], label, summary
 		margin-top: #{$i * .25rem} !important
 @each $i in 0, 1, 2, 4
 	.mb-#{$i}
+		margin-bottom: #{$i * .25rem} !important
+@each $i in 1
+	.my-#{$i}
+		margin-top: #{$i * .25rem} !important
 		margin-bottom: #{$i * .25rem} !important
 @each $i in 1, 2
 	.ms-#{$i}
@@ -302,6 +306,8 @@ a, button, .btn, [role="button"], label, summary
 	border-top: var(--border-width) solid var(--border-color) !important
 .border-end
 	border-right: var(--border-width) solid var(--border-color) !important
+.border-bottom
+	border-bottom: var(--border-width) solid var(--border-color) !important
 
 .rounded
 	border-radius: var(--border-radius) !important
@@ -347,6 +353,8 @@ a, button, .btn, [role="button"], label, summary
 
 .fw-normal
 	font-weight: 400 !important
+.fw-semibold
+	font-weight: 600 !important
 .fw-bold
 	font-weight: 700 !important
 .fs-4
@@ -592,13 +600,8 @@ a, button, .btn, [role="button"], label, summary
 		outline: 0
 		box-shadow: 0 0 0 .25rem color-mix(in srgb, var(--primary) 25%, transparent)
 
-.form-select.is-invalid
-	border-color: var(--danger)
-	&:focus
-		box-shadow: 0 0 0 .25rem color-mix(in srgb, var(--danger) 25%, transparent)
-
 // Error state applied alongside .form-control.
-.form-control.is-invalid, .is-invalid.form-control
+.form-control.is-invalid
 	border-color: var(--danger)
 	&:focus
 		box-shadow: 0 0 0 .25rem color-mix(in srgb, var(--danger) 25%, transparent)
@@ -952,17 +955,6 @@ a, button, .btn, [role="button"], label, summary
 	flex: 1 1 auto
 	padding: 1rem
 
-.modal-footer
-	display: flex
-	flex-shrink: 0
-	flex-wrap: wrap
-	align-items: center
-	justify-content: flex-end
-	padding: .75rem
-	border-top: var(--border-width) solid var(--border-color)
-	border-bottom-right-radius: calc(var(--border-radius) - 1px)
-	border-bottom-left-radius: calc(var(--border-radius) - 1px)
-
 /* ===========================================================================
 	App-specific custom rules
 	=========================================================================== */
@@ -984,11 +976,12 @@ a, button, .btn, [role="button"], label, summary
 		opacity: 0.5
 		border-right-color: var(--border-color)
 
-// Query/dashboard form: split into two halves. On lg+ the form (left) and the
-// schema reference (right) sit side by side, each scrolling independently,
-// with a vertical divider between them. Below lg the halves stack and the
-// page scrolls as a whole — no fixed-height panes that would clip content.
-.query-form-divider
+// An entity page split into two halves (SidebarPage, and the database page).
+// On lg+ the page (left) and its sidebar (right) sit side by side, each
+// scrolling independently, with a vertical divider between them. Below lg
+// the halves stack and the page scrolls as a whole — no fixed-height panes
+// that would clip content.
+.split-divider
 	// On small screens: a short horizontal rule between the stacked halves.
 	height: var(--border-width)
 	background-color: var(--border-color)
@@ -1019,18 +1012,18 @@ a, button, .btn, [role="button"], label, summary
 	box-shadow: 0 .25rem .75rem rgba(0, 0, 0, .3)
 
 @media (min-width: 992px)
-	.query-form-split
+	.split-page
 		display: flex
 		flex-direction: row
 		height: 100%
 		overflow: hidden
 
-	.query-form-split .query-form-pane
+	.split-page .split-pane
 		flex: 1 1 0
 		min-width: 0
 		overflow-y: auto
 
-	.query-form-divider
+	.split-divider
 		// Full-height vertical line between the side-by-side panes.
 		height: auto
 		align-self: stretch
@@ -1209,7 +1202,7 @@ details > summary
 		color-scheme: light
 	.d-print-none
 		display: none !important
-	html, body, #app, .h-100, .min-h-0, .overflow-auto, .overflow-hidden, .overflow-y-auto, .query-form-split, .query-form-pane, .table-responsive
+	html, body, #app, .h-100, .min-h-0, .overflow-auto, .overflow-hidden, .overflow-y-auto, .split-page, .split-pane, .table-responsive
 		height: auto !important
 		max-height: none !important
 		overflow: visible !important

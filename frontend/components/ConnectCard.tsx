@@ -71,7 +71,7 @@ export function ConnectCard({
 	if (existing) {
 		return frame(
 			<div class="small">
-				<div class="text-success d-flex align-items-center gap-1">
+				<div class="text-success-emphasis d-flex align-items-center gap-1">
 					<i class="bi bi-check-circle" />
 					Connected{existing.account ? ` as ${existing.account}` : ""}
 				</div>

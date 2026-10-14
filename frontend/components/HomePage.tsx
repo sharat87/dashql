@@ -189,7 +189,7 @@ function Section({
 			<header class="d-flex align-items-center gap-2">
 				<h2 class="h5 mb-0 flex-grow-1">
 					{href ? (
-						<a class="text-decoration-none text-body" href={href}>
+						<a class="text-decoration-none text-reset" href={href}>
 							{title}
 						</a>
 					) : (
