@@ -99,17 +99,6 @@ func (t *threadTarget) noteCreated(kind string, id int64) {
 	}
 }
 
-// needsApproval: anything that runs user-visible code or SQL, and anything
-// that can't be undone by another tool call.
-func needsApproval(tool string) bool {
-	switch tool {
-	case toolExecuteSQL, toolRunScript, toolSetScriptStorage,
-		"delete_dashboard", "delete_script", "delete_api", "delete_database":
-		return true
-	}
-	return false
-}
-
 // --- prompt -----------------------------------------------------------------
 
 // threadSystemPrompt tells the agent what it can do, plus
@@ -336,8 +325,61 @@ func threadSystemPrompt() string {
 
 // --- tools ------------------------------------------------------------------
 
-func threadTool(name, desc, params string) chatTool {
-	return chatTool{Type: "function", Function: chatToolFunc{Name: name, Description: desc, Parameters: json.RawMessage(params)}}
+// agentTool is one tool, declared once: what the model is told (name, desc,
+// params — a JSON schema), whether it needs the user's consent, how it runs
+// and how a call to it is labelled. Everything about a tool derives from its
+// entry in agentTools: the list sent upstream (threadTools), the dispatch
+// (runTool), the consent gate (needsApproval) and the labels (describeCall,
+// describePending).
+type agentTool struct {
+	name, desc, params string
+	// gated: anything that runs user-visible code or SQL, and anything that
+	// can't be undone by another tool call. A gated tool runs only on the
+	// user's approval.
+	gated bool
+	// needsID: the call must carry the entity's `id`; one without is answered
+	// before run is reached.
+	needsID bool
+	run     func(t *threadTarget, ctx context.Context, args threadArgs) string
+	// label names a call for the progress stream and the transcript.
+	label func(t *threadTarget, args threadArgs) string
+	// pending, when set, is how a gated call is shown in the approval list;
+	// the default is its label.
+	pending func(t *threadTarget, args threadArgs) agentPendingQuery
+}
+
+// agentTools is every tool, in the order the model is given them. It is
+// filled in init because the tools' functions reach back to it.
+var (
+	agentTools      []agentTool
+	agentToolByName = map[string]*agentTool{}
+)
+
+func init() {
+	agentTools = buildAgentTools()
+	for i := range agentTools {
+		agentToolByName[agentTools[i].name] = &agentTools[i]
+	}
+}
+
+// entityLabeller labels a call "{verb} {the entity}", the entity being the
+// call's id of the given kind — or of the call's own `kind` when kind is "".
+func entityLabeller(verb, kind string) func(*threadTarget, threadArgs) string {
+	return func(t *threadTarget, args threadArgs) string {
+		k := kind
+		if k == "" {
+			k = args.kind()
+		}
+		id, _ := args.id()
+		return verb + " " + t.entityLabel(k, id)
+	}
+}
+
+// titleLabeller labels a create call by the title it was given.
+func titleLabeller(verb string) func(*threadTarget, threadArgs) string {
+	return func(t *threadTarget, args threadArgs) string {
+		return verb + " “" + args.text("title") + "”"
+	}
 }
 
 // connectionProviderEnum is connectionProviderIDs as a JSON array, for the
@@ -349,77 +391,288 @@ func connectionProviderEnum() string {
 
 const threadIDParam = `"id":{"type":"integer","description":"The entity's id, as listed under # WORKSPACE."}`
 
-func threadTools() []chatTool {
-	return []chatTool{
-		threadTool("get_dashboard", "Read a dashboard in full: title, description, code, params and the databases its code names.",
-			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
-		threadTool("get_script", "Read a script in full: title, description, schedule with its next runs, enabled flag, inbound email address, code, and a summary of its last run.",
-			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
-		threadTool("get_script_runs", "Read a script's recent runs, newest first: trigger, status, when, duration, error and the tail of each log. A run triggered by email also carries the message it received (id, from, to, subject); pass the id to get_email for the body.",
-			`{"type":"object","properties":{`+threadIDParam+`,"limit":{"type":"integer","description":"How many runs (default 5, at most 20)."}},"required":["id"]}`),
-		threadTool("get_script_run", "Read one run in full by its run id (from get_script_runs): the whole log (last 20000 chars), the result main returned, and the email it received if any.",
-			`{"type":"object","properties":{"run":{"type":"integer","description":"The run's id."}},"required":["run"]}`),
-		threadTool("get_script_storage", "Read every key of a script's $storage: its cursors, counters and whatever else it keeps across runs.",
-			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
-		threadTool(toolSetScriptStorage, "Write keys into a script's $storage (any JSON value; null clears a key; other keys are untouched). For a script's cursors and counters — a credential belongs in a connection, not here. Never runs without the user's approval.",
-			`{"type":"object","properties":{`+threadIDParam+`,"values":{"type":"object","description":"Keys to set, e.g. {\"lastSeenId\": 4211, \"cursor\": null}.","additionalProperties":true}},"required":["id","values"]}`),
-		threadTool("request_connection", "Show the user a card, right here in the chat, that sets up a connection the code needs: a Connect button for an OAuth provider, or a field for an API key that goes straight to the server (you never see it). Call it once per missing connection, after writing the code that names it. It does not wait: the result says whether the card is shown, and the user connects when they choose.",
-			`{"type":"object","properties":{"title":{"type":"string","description":"The connection's title, exactly as the code names it in connection`+"`Title`"+`."},"provider":{"type":"string","enum":`+connectionProviderEnum()+`,"description":"\"key\" for a service that takes an API key; else the OAuth provider."}},"required":["title","provider"]}`),
-		threadTool("get_inbound_emails", "List inbound mail receipts, newest first. With `script`: every message that reached that script's address, each with the run it started or why it was skipped (script disabled). Without `script`: mail that matched no script at all — a stale or mistyped address — so a missing message can be found.",
-			`{"type":"object","properties":{"script":{"type":"integer","description":"A script id (see # WORKSPACE); omit for mail no script owns."},"limit":{"type":"integer","description":"How many (default 5, at most 20)."}},"required":[]}`),
-		threadTool("get_email", "Fetch an inbound email in full from Resend: from, to, subject, when it arrived, its text and html bodies (each cut at 20000 characters) and attachment names. Only emails that ran one of the user's scripts can be read; the id is on an email-triggered run (get_script_runs, get_script_run, get_script) and on a receipt (get_inbound_emails).",
-			`{"type":"object","properties":{"id":{"type":"string","description":"The email's id, as shown on an email-triggered run."}},"required":["id"]}`),
-		threadTool("get_api", "Read an API in full: name (URL path), title, description, kind (read or write), database, SQL and params. The key is not included (the user sees it on the API's page).",
-			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
-		threadTool("get_api_calls", "Read an API's recent calls, newest first: when, the status answered, the error if any, the JSON body the caller sent and the rows affected (for a read API, the rows returned).",
-			`{"type":"object","properties":{`+threadIDParam+`,"limit":{"type":"integer","description":"How many calls (default 5, at most 20)."}},"required":["id"]}`),
-		threadTool("run_dashboard", "Run one widget of a dashboard as the view page would: a table's SQL on its database (read-only, first 20 rows, with the param values given), or a data/markdown widget's content. The result also lists every widget so another index can be chosen.",
-			`{"type":"object","properties":{`+threadIDParam+`,"widget":{"type":"integer","description":"Index into the dashboard's widgets (default 0)."},"params":{"type":"object","description":"Values for the dashboard's $name params, by name.","additionalProperties":true}},"required":["id"]}`),
-		threadTool("get_code_history", "List an entity's saved code versions, newest first (the newest is the current code): version id, when, size.",
-			`{"type":"object","properties":{"kind":{"type":"string","enum":["dashboard","script","api"]},`+threadIDParam+`},"required":["kind","id"]}`),
-		threadTool("get_code_version", "Read one saved version of an entity's code (a dashboard's or script's JavaScript, an API's SQL), by version id from get_code_history.",
-			`{"type":"object","properties":{"kind":{"type":"string","enum":["dashboard","script","api"]},`+threadIDParam+`,"version":{"type":"integer","description":"The version id."}},"required":["kind","id","version"]}`),
-		threadTool(toolGetTableSchema, "Show the full CREATE TABLE of the named tables — column types, nullability, defaults, constraints, indexes and triggers. The schema index you already have lists every table's columns and foreign keys; call this when you need types (before binding $params, casting or doing arithmetic on a column) or constraints. Name every table you need in one call.",
-			`{"type":"object","properties":{"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},"tables":{"type":"array","items":{"type":"string"},"description":"Table names exactly as they appear in the schema index (schema-qualified when the index shows them that way)."}},"required":["database","tables"]}`),
-
-		threadTool("create_dashboard", "Create a dashboard from complete JavaScript code. The code is run and every table's SQL verified before the dashboard is saved; on failure nothing is created and the error is reported.",
-			`{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string","description":"One or two sentences on what the dashboard shows."},"code":{"type":"string","description":"The complete dashboard JavaScript source."}},"required":["title","code"]}`),
-		threadTool("update_dashboard", "Change a dashboard's title, description and/or code (any subset). New code replaces the whole source and is verified before it is applied.",
-			`{"type":"object","properties":{`+threadIDParam+`,"title":{"type":"string"},"description":{"type":"string"},"code":{"type":"string","description":"The complete new dashboard JavaScript source."}},"required":["id"]}`),
-		threadTool("create_script", "Create a script from complete JavaScript code. The code is syntax-checked and the schedule validated; the result reports the next run times.",
-			`{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string","description":"One or two sentences on what the script does and why."},"code":{"type":"string","description":"The complete JavaScript source defining main(event)."},"schedule":{"type":"string","description":"UTC cron (5 fields or @hourly/@daily/@weekly); empty or omitted = run by hand only."}},"required":["title","code"]}`),
-		threadTool("update_script", "Change a script's title, description, code, schedule and/or enabled flag (any subset). New code replaces the whole source and is syntax-checked; a schedule is validated and the next runs reported.",
-			`{"type":"object","properties":{`+threadIDParam+`,"title":{"type":"string"},"description":{"type":"string"},"code":{"type":"string","description":"The complete new JavaScript source."},"schedule":{"type":"string","description":"UTC cron; empty = run by hand only."},"enabled":{"type":"boolean","description":"false pauses the schedule (the script stays runnable by hand)."}},"required":["id"]}`),
-		threadTool("create_api", "Create an API: a public endpoint at POST /api/q/{name} running one statement against a database — a SELECT (read API: answers the rows, at most 1000) or an INSERT/UPDATE/DELETE (write API: answers the rows affected). The SQL is prepared against the database (never executed) before the API is saved.",
-			`{"type":"object","properties":{"name":{"type":"string","description":"URL path slug matching ^[a-z0-9][a-z0-9-]*$, e.g. report-error."},"title":{"type":"string"},"description":{"type":"string","description":"What the endpoint returns or records and what its fields mean."},"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},"sql":{"type":"string","description":"One Postgres SELECT, INSERT, UPDATE or DELETE using $name bind parameters."}},"required":["name","title","database","sql"]}`),
-		threadTool("update_api", "Change an API's name, title, description, database and/or SQL (any subset). New SQL replaces the statement and is prepared against the database before it is applied.",
-			`{"type":"object","properties":{`+threadIDParam+`,"name":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"database":{"type":"string","description":"The database's title."},"sql":{"type":"string","description":"The complete new statement (SELECT, INSERT, UPDATE or DELETE)."}},"required":["id"]}`),
-		threadTool(toolReplaceInCode, "Replace the single exact occurrence of `old` in an entity's current code (a dashboard's or script's JavaScript, an API's SQL) with `new`. `old` must occur exactly once; it fails otherwise. Consecutive calls on the same entity in one message are applied and verified together.",
-			`{"type":"object","properties":{"kind":{"type":"string","enum":["dashboard","script","api"]},`+threadIDParam+`,"old":{"type":"string","description":"Exact substring of the current code to replace (must occur exactly once)."},"new":{"type":"string","description":"The replacement text."}},"required":["kind","id","old","new"]}`),
-
-		threadTool(toolExecuteSQL, "Run SQL against one of the user's databases, by title: a SELECT to inspect data (first 20 rows returned), DML, or DDL. May hold several statements; they run in one transaction, all or nothing. Never runs without the user's approval; if they deny it, adjust and do not retry the same SQL.",
-			`{"type":"object","properties":{"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},"sql":{"type":"string","description":"One or more Postgres statements, without BEGIN/COMMIT. LIMIT any SELECT."}},"required":["database","sql"]}`),
-		threadTool(toolRunScript, "Run a script's saved code now (recorded as a manual run) and return its log and outcome. Use it to verify code you wrote or changed. Pass event to hand main(event) a specific event instead of the default {type:\"manual\"} — that is how you exercise an email-triggered script's code without waiting for real mail. Never runs without the user's approval.",
-			`{"type":"object","properties":{`+threadIDParam+`,`+
-				`"event":{"type":"object","description":"The event main(event) receives. Omit for a plain manual run.","properties":{`+
-				`"type":{"type":"string","enum":["manual","email"],"description":"Event type."},`+
-				`"from":{"type":"string","description":"email: sender address."},`+
-				`"to":{"type":"array","items":{"type":"string"},"description":"email: recipient addresses."},`+
-				`"subject":{"type":"string","description":"email: subject line."},`+
-				`"text":{"type":"string","description":"email: plain-text body."},`+
-				`"html":{"type":"string","description":"email: HTML body."},`+
-				`"attachments":{"type":"array","description":"email: attachments; give text to make its content readable by the script's a.text()/a.base64().","items":{"type":"object","properties":{"filename":{"type":"string"},"contentType":{"type":"string"},"text":{"type":"string","description":"The attachment's content as text (a CSV, JSON, …)."}},"required":["filename"]}}`+
-				`},"required":["type"]}`+
-				`},"required":["id"]}`),
-		threadTool("delete_dashboard", "Delete a dashboard, permanently. Never runs without the user's approval.",
-			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
-		threadTool("delete_script", "Delete a script and its run history, permanently. Never runs without the user's approval.",
-			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
-		threadTool("delete_api", "Delete an API, permanently; its key stops working at once. Never runs without the user's approval.",
-			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
-		threadTool("delete_database", "Remove a database connection (the database itself is untouched). Only possible when no dashboard, script or API uses it. Never runs without the user's approval.",
-			`{"type":"object","properties":{`+threadIDParam+`},"required":["id"]}`),
+func buildAgentTools() []agentTool {
+	return []agentTool{
+		{
+			name:    "get_dashboard",
+			desc:    "Read a dashboard in full: title, description, code, params and the databases its code names.",
+			params:  `{"type":"object","properties":{` + threadIDParam + `},"required":["id"]}`,
+			needsID: true,
+			run:     (*threadTarget).getDashboard,
+			label:   entityLabeller("Reading", "dashboard"),
+		},
+		{
+			name:    "get_script",
+			desc:    "Read a script in full: title, description, schedule with its next runs, enabled flag, inbound email address, code, and a summary of its last run.",
+			params:  `{"type":"object","properties":{` + threadIDParam + `},"required":["id"]}`,
+			needsID: true,
+			run:     (*threadTarget).getScript,
+			label:   entityLabeller("Reading", "script"),
+		},
+		{
+			name:    "get_script_runs",
+			desc:    "Read a script's recent runs, newest first: trigger, status, when, duration, error and the tail of each log. A run triggered by email also carries the message it received (id, from, to, subject); pass the id to get_email for the body.",
+			params:  `{"type":"object","properties":{` + threadIDParam + `,"limit":{"type":"integer","description":"How many runs (default 5, at most 20)."}},"required":["id"]}`,
+			needsID: true,
+			run:     (*threadTarget).getScriptRuns,
+			label:   entityLabeller("Reading runs of", "script"),
+		},
+		{
+			name:   "get_script_run",
+			desc:   "Read one run in full by its run id (from get_script_runs): the whole log (last 20000 chars), the result main returned, and the email it received if any.",
+			params: `{"type":"object","properties":{"run":{"type":"integer","description":"The run's id."}},"required":["run"]}`,
+			run:    (*threadTarget).getScriptRun,
+			label: func(t *threadTarget, args threadArgs) string {
+				run, _ := args.integer("run")
+				return "Reading run #" + strconv.FormatInt(run, 10)
+			},
+		},
+		{
+			name:    "get_script_storage",
+			desc:    "Read every key of a script's $storage: its cursors, counters and whatever else it keeps across runs.",
+			params:  `{"type":"object","properties":{` + threadIDParam + `},"required":["id"]}`,
+			needsID: true,
+			run:     (*threadTarget).getScriptStorage,
+			label:   entityLabeller("Reading storage of", "script"),
+		},
+		{
+			name:    toolSetScriptStorage,
+			desc:    "Write keys into a script's $storage (any JSON value; null clears a key; other keys are untouched). For a script's cursors and counters — a credential belongs in a connection, not here. Never runs without the user's approval.",
+			params:  `{"type":"object","properties":{` + threadIDParam + `,"values":{"type":"object","description":"Keys to set, e.g. {\"lastSeenId\": 4211, \"cursor\": null}.","additionalProperties":true}},"required":["id","values"]}`,
+			gated:   true,
+			needsID: true,
+			run:     (*threadTarget).setScriptStorage,
+			label: func(t *threadTarget, args threadArgs) string {
+				id, _ := args.id()
+				values, _ := args["values"].(map[string]any)
+				return "Setting storage keys " + storageKeys(values) + " on " + t.entityLabel("script", id)
+			},
+		},
+		{
+			name:   "request_connection",
+			desc:   "Show the user a card, right here in the chat, that sets up a connection the code needs: a Connect button for an OAuth provider, or a field for an API key that goes straight to the server (you never see it). Call it once per missing connection, after writing the code that names it. It does not wait: the result says whether the card is shown, and the user connects when they choose.",
+			params: `{"type":"object","properties":{"title":{"type":"string","description":"The connection's title, exactly as the code names it in connection` + "`Title`" + `."},"provider":{"type":"string","enum":` + connectionProviderEnum() + `,"description":"\"key\" for a service that takes an API key; else the OAuth provider."}},"required":["title","provider"]}`,
+			run:    (*threadTarget).requestConnection,
+			label: func(t *threadTarget, args threadArgs) string {
+				return "Asking you to set up the connection “" + args.text("title") + "”"
+			},
+		},
+		{
+			name:   "get_inbound_emails",
+			desc:   "List inbound mail receipts, newest first. With `script`: every message that reached that script's address, each with the run it started or why it was skipped (script disabled). Without `script`: mail that matched no script at all — a stale or mistyped address — so a missing message can be found.",
+			params: `{"type":"object","properties":{"script":{"type":"integer","description":"A script id (see # WORKSPACE); omit for mail no script owns."},"limit":{"type":"integer","description":"How many (default 5, at most 20)."}},"required":[]}`,
+			run:    (*threadTarget).getInboundEmails,
+			label: func(t *threadTarget, args threadArgs) string {
+				if sid, ok := args.integer("script"); ok && sid > 0 {
+					return "Reading mail received by " + t.entityLabel("script", sid)
+				}
+				return "Reading mail no script owns"
+			},
+		},
+		{
+			name:   "get_email",
+			desc:   "Fetch an inbound email in full from Resend: from, to, subject, when it arrived, its text and html bodies (each cut at 20000 characters) and attachment names. Only emails that ran one of the user's scripts can be read; the id is on an email-triggered run (get_script_runs, get_script_run, get_script) and on a receipt (get_inbound_emails).",
+			params: `{"type":"object","properties":{"id":{"type":"string","description":"The email's id, as shown on an email-triggered run."}},"required":["id"]}`,
+			run:    (*threadTarget).getEmail,
+			label:  func(t *threadTarget, args threadArgs) string { return "Reading inbound email " + args.text("id") },
+		},
+		{
+			name:    "get_api",
+			desc:    "Read an API in full: name (URL path), title, description, kind (read or write), database, SQL and params. The key is not included (the user sees it on the API's page).",
+			params:  `{"type":"object","properties":{` + threadIDParam + `},"required":["id"]}`,
+			needsID: true,
+			run:     (*threadTarget).getApi,
+			label:   entityLabeller("Reading", "api"),
+		},
+		{
+			name:    "get_api_calls",
+			desc:    "Read an API's recent calls, newest first: when, the status answered, the error if any, the JSON body the caller sent and the rows affected (for a read API, the rows returned).",
+			params:  `{"type":"object","properties":{` + threadIDParam + `,"limit":{"type":"integer","description":"How many calls (default 5, at most 20)."}},"required":["id"]}`,
+			needsID: true,
+			run:     (*threadTarget).getApiCalls,
+			label:   entityLabeller("Reading calls of", "api"),
+		},
+		{
+			name:    "run_dashboard",
+			desc:    "Run one widget of a dashboard as the view page would: a table's SQL on its database (read-only, first 20 rows, with the param values given), or a data/markdown widget's content. The result also lists every widget so another index can be chosen.",
+			params:  `{"type":"object","properties":{` + threadIDParam + `,"widget":{"type":"integer","description":"Index into the dashboard's widgets (default 0)."},"params":{"type":"object","description":"Values for the dashboard's $name params, by name.","additionalProperties":true}},"required":["id"]}`,
+			needsID: true,
+			run:     (*threadTarget).runDashboard,
+			label:   entityLabeller("Running", "dashboard"),
+		},
+		{
+			name:    "get_code_history",
+			desc:    "List an entity's saved code versions, newest first (the newest is the current code): version id, when, size.",
+			params:  `{"type":"object","properties":{"kind":{"type":"string","enum":["dashboard","script","api"]},` + threadIDParam + `},"required":["kind","id"]}`,
+			needsID: true,
+			run:     (*threadTarget).getCodeHistory,
+			label:   entityLabeller("Reading history of", ""),
+		},
+		{
+			name:    "get_code_version",
+			desc:    "Read one saved version of an entity's code (a dashboard's or script's JavaScript, an API's SQL), by version id from get_code_history.",
+			params:  `{"type":"object","properties":{"kind":{"type":"string","enum":["dashboard","script","api"]},` + threadIDParam + `,"version":{"type":"integer","description":"The version id."}},"required":["kind","id","version"]}`,
+			needsID: true,
+			run:     (*threadTarget).getCodeVersion,
+			label:   entityLabeller("Reading a version of", ""),
+		},
+		{
+			name:   toolGetTableSchema,
+			desc:   "Show the full CREATE TABLE of the named tables — column types, nullability, defaults, constraints, indexes and triggers. The schema index you already have lists every table's columns and foreign keys; call this when you need types (before binding $params, casting or doing arithmetic on a column) or constraints. Name every table you need in one call.",
+			params: `{"type":"object","properties":{"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},"tables":{"type":"array","items":{"type":"string"},"description":"Table names exactly as they appear in the schema index (schema-qualified when the index shows them that way)."}},"required":["database","tables"]}`,
+			run:    (*threadTarget).getTableSchema,
+			label:  func(t *threadTarget, args threadArgs) string { return "Reading schema of " + args.text("database") },
+		},
+		{
+			name:   "create_dashboard",
+			desc:   "Create a dashboard from complete JavaScript code. The code is run and every table's SQL verified before the dashboard is saved; on failure nothing is created and the error is reported.",
+			params: `{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string","description":"One or two sentences on what the dashboard shows."},"code":{"type":"string","description":"The complete dashboard JavaScript source."}},"required":["title","code"]}`,
+			run:    (*threadTarget).createDashboard,
+			label:  titleLabeller("Creating dashboard"),
+		},
+		{
+			name:    "update_dashboard",
+			desc:    "Change a dashboard's title, description and/or code (any subset). New code replaces the whole source and is verified before it is applied.",
+			params:  `{"type":"object","properties":{` + threadIDParam + `,"title":{"type":"string"},"description":{"type":"string"},"code":{"type":"string","description":"The complete new dashboard JavaScript source."}},"required":["id"]}`,
+			needsID: true,
+			run:     (*threadTarget).updateDashboard,
+			label:   entityLabeller("Updating", "dashboard"),
+		},
+		{
+			name:   "create_script",
+			desc:   "Create a script from complete JavaScript code. The code is syntax-checked and the schedule validated; the result reports the next run times.",
+			params: `{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string","description":"One or two sentences on what the script does and why."},"code":{"type":"string","description":"The complete JavaScript source defining main(event)."},"schedule":{"type":"string","description":"UTC cron (5 fields or @hourly/@daily/@weekly); empty or omitted = run by hand only."}},"required":["title","code"]}`,
+			run:    (*threadTarget).createScript,
+			label:  titleLabeller("Creating script"),
+		},
+		{
+			name:    "update_script",
+			desc:    "Change a script's title, description, code, schedule and/or enabled flag (any subset). New code replaces the whole source and is syntax-checked; a schedule is validated and the next runs reported.",
+			params:  `{"type":"object","properties":{` + threadIDParam + `,"title":{"type":"string"},"description":{"type":"string"},"code":{"type":"string","description":"The complete new JavaScript source."},"schedule":{"type":"string","description":"UTC cron; empty = run by hand only."},"enabled":{"type":"boolean","description":"false pauses the schedule (the script stays runnable by hand)."}},"required":["id"]}`,
+			needsID: true,
+			run:     (*threadTarget).updateScript,
+			label:   entityLabeller("Updating", "script"),
+		},
+		{
+			name:   "create_api",
+			desc:   "Create an API: a public endpoint at POST /api/q/{name} running one statement against a database — a SELECT (read API: answers the rows, at most 1000) or an INSERT/UPDATE/DELETE (write API: answers the rows affected). The SQL is prepared against the database (never executed) before the API is saved.",
+			params: `{"type":"object","properties":{"name":{"type":"string","description":"URL path slug matching ^[a-z0-9][a-z0-9-]*$, e.g. report-error."},"title":{"type":"string"},"description":{"type":"string","description":"What the endpoint returns or records and what its fields mean."},"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},"sql":{"type":"string","description":"One Postgres SELECT, INSERT, UPDATE or DELETE using $name bind parameters."}},"required":["name","title","database","sql"]}`,
+			run:    (*threadTarget).createApi,
+			label:  titleLabeller("Creating API"),
+		},
+		{
+			name:    "update_api",
+			desc:    "Change an API's name, title, description, database and/or SQL (any subset). New SQL replaces the statement and is prepared against the database before it is applied.",
+			params:  `{"type":"object","properties":{` + threadIDParam + `,"name":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"database":{"type":"string","description":"The database's title."},"sql":{"type":"string","description":"The complete new statement (SELECT, INSERT, UPDATE or DELETE)."}},"required":["id"]}`,
+			needsID: true,
+			run:     (*threadTarget).updateApi,
+			label:   entityLabeller("Updating", "api"),
+		},
+		{
+			name:   toolReplaceInCode,
+			desc:   "Replace the single exact occurrence of `old` in an entity's current code (a dashboard's or script's JavaScript, an API's SQL) with `new`. `old` must occur exactly once; it fails otherwise. Consecutive calls on the same entity in one message are applied and verified together.",
+			params: `{"type":"object","properties":{"kind":{"type":"string","enum":["dashboard","script","api"]},` + threadIDParam + `,"old":{"type":"string","description":"Exact substring of the current code to replace (must occur exactly once)."},"new":{"type":"string","description":"The replacement text."}},"required":["kind","id","old","new"]}`,
+			run: func(t *threadTarget, ctx context.Context, args threadArgs) string {
+				// One call is a batch of one; the loop hands consecutive calls
+				// to executeBatch itself.
+				id, _ := args.id()
+				return t.replaceIn(ctx, args.kind(), id, []threadArgs{args})[0]
+			},
+			label: entityLabeller("Editing", ""),
+		},
+		{
+			name:   toolExecuteSQL,
+			desc:   "Run SQL against one of the user's databases, by title: a SELECT to inspect data (first 20 rows returned), DML, or DDL. May hold several statements; they run in one transaction, all or nothing. Never runs without the user's approval; if they deny it, adjust and do not retry the same SQL.",
+			params: `{"type":"object","properties":{"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},"sql":{"type":"string","description":"One or more Postgres statements, without BEGIN/COMMIT. LIMIT any SELECT."}},"required":["database","sql"]}`,
+			gated:  true,
+			run:    (*threadTarget).executeSQL,
+			label:  func(t *threadTarget, args threadArgs) string { return "Running SQL on " + args.text("database") },
+			pending: func(t *threadTarget, args threadArgs) agentPendingQuery {
+				return agentPendingQuery{SQL: args.text("sql"), Database: args.text("database")}
+			},
+		},
+		{
+			name: toolRunScript,
+			desc: "Run a script's saved code now (recorded as a manual run) and return its log and outcome. Use it to verify code you wrote or changed. Pass event to hand main(event) a specific event instead of the default {type:\"manual\"} — that is how you exercise an email-triggered script's code without waiting for real mail. Never runs without the user's approval.",
+			params: `{"type":"object","properties":{` + threadIDParam + `,` +
+				`"event":{"type":"object","description":"The event main(event) receives. Omit for a plain manual run.","properties":{` +
+				`"type":{"type":"string","enum":["manual","email"],"description":"Event type."},` +
+				`"from":{"type":"string","description":"email: sender address."},` +
+				`"to":{"type":"array","items":{"type":"string"},"description":"email: recipient addresses."},` +
+				`"subject":{"type":"string","description":"email: subject line."},` +
+				`"text":{"type":"string","description":"email: plain-text body."},` +
+				`"html":{"type":"string","description":"email: HTML body."},` +
+				`"attachments":{"type":"array","description":"email: attachments; give text to make its content readable by the script's a.text()/a.base64().","items":{"type":"object","properties":{"filename":{"type":"string"},"contentType":{"type":"string"},"text":{"type":"string","description":"The attachment's content as text (a CSV, JSON, …)."}},"required":["filename"]}}` +
+				`},"required":["type"]}` +
+				`},"required":["id"]}`,
+			gated:   true,
+			needsID: true,
+			run:     (*threadTarget).runScript,
+			label:   entityLabeller("Running", "script"),
+			pending: func(t *threadTarget, args threadArgs) agentPendingQuery {
+				id, _ := args.id()
+				label := "Run " + t.entityLabel("script", id)
+				if ev, err := args.event(); err == nil && ev.Type == "email" {
+					label += " with an email event"
+					if ev.EmailSubject != "" {
+						label += " (" + ev.EmailSubject + ")"
+					}
+				}
+				return agentPendingQuery{Label: label}
+			},
+		},
+		{
+			name:    "delete_dashboard",
+			desc:    "Delete a dashboard, permanently. Never runs without the user's approval.",
+			params:  `{"type":"object","properties":{` + threadIDParam + `},"required":["id"]}`,
+			gated:   true,
+			needsID: true,
+			run:     deleter("dashboard", "dashboards"),
+			label:   entityLabeller("Deleting", "dashboard"),
+		},
+		{
+			name:    "delete_script",
+			desc:    "Delete a script and its run history, permanently. Never runs without the user's approval.",
+			params:  `{"type":"object","properties":{` + threadIDParam + `},"required":["id"]}`,
+			gated:   true,
+			needsID: true,
+			run:     deleter("script", "scripts"),
+			label:   entityLabeller("Deleting", "script"),
+		},
+		{
+			name:    "delete_api",
+			desc:    "Delete an API, permanently; its key stops working at once. Never runs without the user's approval.",
+			params:  `{"type":"object","properties":{` + threadIDParam + `},"required":["id"]}`,
+			gated:   true,
+			needsID: true,
+			run:     deleter("api", "apis"),
+			label:   entityLabeller("Deleting", "api"),
+		},
+		{
+			name:    "delete_database",
+			desc:    "Remove a database connection (the database itself is untouched). Only possible when no dashboard, script or API uses it. Never runs without the user's approval.",
+			params:  `{"type":"object","properties":{` + threadIDParam + `},"required":["id"]}`,
+			gated:   true,
+			needsID: true,
+			run:     (*threadTarget).deleteDatabase,
+			label:   entityLabeller("Deleting", "database"),
+		},
 	}
+}
+
+// threadTools is the tool list as the model is given it.
+func threadTools() []chatTool {
+	out := make([]chatTool, len(agentTools))
+	for i, tool := range agentTools {
+		out[i] = chatTool{Type: "function", Function: chatToolFunc{Name: tool.name, Description: tool.desc, Parameters: json.RawMessage(tool.params)}}
+	}
+	return out
+}
+
+// needsApproval reports whether a tool is consent-gated.
+func needsApproval(tool string) bool {
+	tl := agentToolByName[tool]
+	return tl != nil && tl.gated
 }
 
 // --- workspace context ------------------------------------------------------
@@ -798,6 +1051,12 @@ func (a threadArgs) id() (int64, bool) {
 	return id, ok && id > 0
 }
 
+// kind is the `kind` argument of a tool that works on any entity,
+// normalized.
+func (a threadArgs) kind() string {
+	return strings.ToLower(strings.TrimSpace(a.text("kind")))
+}
+
 // text is a string argument, "" when absent or mistyped.
 func (a threadArgs) text(key string) string {
 	v, _ := a.str(key)
@@ -829,67 +1088,37 @@ func (a threadArgs) strings(key string) []string {
 
 // execute runs one tool call. Every write persists itself; the result is
 // what the model reads.
+// execute runs a call the loop may run on its own. A gated tool never runs
+// here: the loop pauses before reaching it, and runTool refuses it.
 func (t *threadTarget) execute(ctx context.Context, call ChatToolCall) string {
+	return t.runTool(ctx, call, false)
+}
+
+// runApproved runs a call the user approved — the only way a gated tool runs.
+func (t *threadTarget) runApproved(ctx context.Context, call ChatToolCall) string {
+	return t.runTool(ctx, call, true)
+}
+
+// runTool is the one dispatch: the tool by name, refused unless its gate
+// matches how the call got here.
+func (t *threadTarget) runTool(ctx context.Context, call ChatToolCall, approved bool) string {
+	tool := agentToolByName[call.Function.Name]
+	switch {
+	case tool == nil:
+		return "error: unknown tool"
+	case tool.gated && !approved:
+		return "error: this tool requires user approval and cannot run autonomously"
+	case !tool.gated && approved:
+		return "error: this tool does not take an approval"
+	}
 	args, ok := parseThreadArgs(call)
 	if !ok {
 		return "error: invalid arguments"
 	}
-	switch call.Function.Name {
-	case "get_dashboard":
-		return t.getDashboard(ctx, args)
-	case "get_script":
-		return t.getScript(ctx, args)
-	case "get_script_runs":
-		return t.getScriptRuns(ctx, args)
-	case "get_inbound_emails":
-		return t.getInboundEmails(ctx, args)
-	case "get_email":
-		return t.getEmail(ctx, args)
-	case "get_script_run":
-		return t.getScriptRun(ctx, args)
-	case "get_script_storage":
-		return t.getScriptStorage(ctx, args)
-	case "request_connection":
-		return t.requestConnection(ctx, args)
-	case "get_api_calls":
-		return t.getApiCalls(ctx, args)
-	case "run_dashboard":
-		return t.runDashboard(ctx, args)
-	case "get_code_history":
-		return t.getCodeHistory(ctx, args)
-	case "get_code_version":
-		return t.getCodeVersion(ctx, args)
-	case "get_api":
-		return t.getApi(ctx, args)
-	case toolGetTableSchema:
-		title, _ := args.str("database")
-		dbID, err := t.resolveDatabase(ctx, title)
-		if err != nil {
-			return "error: " + err.Error()
-		}
-		return t.s.getTableSchemaResult(ctx, t.userID, dbID, args.strings("tables"))
-	case "create_dashboard":
-		return t.createDashboard(ctx, args)
-	case "update_dashboard":
-		return t.updateDashboard(ctx, args)
-	case "create_script":
-		return t.createScript(ctx, args)
-	case "update_script":
-		return t.updateScript(ctx, args)
-	case "create_api":
-		return t.createApi(ctx, args)
-	case "update_api":
-		return t.updateApi(ctx, args)
-	case toolReplaceInCode:
-		return t.executeBatch(ctx, []ChatToolCall{call})[0]
-	default:
-		if needsApproval(call.Function.Name) {
-			// Never run here — the loop pauses before reaching execute and
-			// the only resolution is an explicit user approval.
-			return "error: this tool requires user approval and cannot run autonomously"
-		}
-		return "error: unknown tool"
+	if _, ok := args.id(); tool.needsID && !ok {
+		return "error: missing id"
 	}
+	return tool.run(t, ctx, args)
 }
 
 func (t *threadTarget) resolveDatabase(ctx context.Context, title string) (int64, error) {
@@ -936,10 +1165,7 @@ func (t *threadTarget) dashboardForAgent(ctx context.Context, id int64) (map[str
 }
 
 func (t *threadTarget) getDashboard(ctx context.Context, args threadArgs) string {
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+	id, _ := args.id()
 	out, err := jsonOf(t.dashboardForAgent(ctx, id))
 	if err != nil {
 		return notFoundOr(err, "dashboard")
@@ -1003,10 +1229,7 @@ func (t *threadTarget) scriptForAgent(ctx context.Context, id int64) (map[string
 }
 
 func (t *threadTarget) getScript(ctx context.Context, args threadArgs) string {
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+	id, _ := args.id()
 	out, err := jsonOf(t.scriptForAgent(ctx, id))
 	if err != nil {
 		return notFoundOr(err, "script")
@@ -1050,10 +1273,7 @@ func runSummary(run *ScriptRun, logMax int) map[string]any {
 }
 
 func (t *threadTarget) getScriptRuns(ctx context.Context, args threadArgs) string {
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+	id, _ := args.id()
 	if _, err := t.s.fetchScript(ctx, t.userID, id); err != nil {
 		return notFoundOr(err, "script")
 	}
@@ -1168,10 +1388,7 @@ func (t *threadTarget) getScriptRun(ctx context.Context, args threadArgs) string
 
 // getScriptStorage reads every key of a script's $storage.
 func (t *threadTarget) getScriptStorage(ctx context.Context, args threadArgs) string {
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+	id, _ := args.id()
 	if _, err := t.s.fetchScript(ctx, t.userID, id); err != nil {
 		return notFoundOr(err, "script")
 	}
@@ -1188,10 +1405,7 @@ func (t *threadTarget) getScriptStorage(ctx context.Context, args threadArgs) st
 // setScriptStorage writes keys into a script's $storage; consent-gated,
 // reached only through runApproved.
 func (t *threadTarget) setScriptStorage(ctx context.Context, args threadArgs) string {
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+	id, _ := args.id()
 	if _, err := t.s.fetchScript(ctx, t.userID, id); err != nil {
 		return notFoundOr(err, "script")
 	}
@@ -1261,10 +1475,7 @@ func connectionProviderIDs() []string {
 
 // getApiCalls reads an API's receipts.
 func (t *threadTarget) getApiCalls(ctx context.Context, args threadArgs) string {
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+	id, _ := args.id()
 	if _, err := t.s.fetchApi(ctx, t.userID, id); err != nil {
 		return notFoundOr(err, "api")
 	}
@@ -1296,10 +1507,7 @@ func (t *threadTarget) getApiCalls(ctx context.Context, args threadArgs) string 
 
 // runDashboard runs one widget the way the view page does.
 func (t *threadTarget) runDashboard(ctx context.Context, args threadArgs) string {
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+	id, _ := args.id()
 	d, err := t.s.fetchDashboard(ctx, t.userID, id)
 	if err != nil {
 		return notFoundOr(err, "dashboard")
@@ -1381,10 +1589,7 @@ func (t *threadTarget) ownsEntity(ctx context.Context, kind string, id int64) st
 // getCodeHistory lists an entity's saved code versions.
 func (t *threadTarget) getCodeHistory(ctx context.Context, args threadArgs) string {
 	kind, _ := args.str("kind")
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+	id, _ := args.id()
 	if msg := t.ownsEntity(ctx, kind, id); msg != "" {
 		return msg
 	}
@@ -1409,10 +1614,7 @@ func (t *threadTarget) getCodeHistory(ctx context.Context, args threadArgs) stri
 // getCodeVersion reads one saved version's code.
 func (t *threadTarget) getCodeVersion(ctx context.Context, args threadArgs) string {
 	kind, _ := args.str("kind")
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+	id, _ := args.id()
 	version, ok := args.integer("version")
 	if !ok || version <= 0 {
 		return "error: missing version"
@@ -1500,10 +1702,7 @@ func (t *threadTarget) apiForAgent(ctx context.Context, id int64) (map[string]an
 }
 
 func (t *threadTarget) getApi(ctx context.Context, args threadArgs) string {
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+	id, _ := args.id()
 	out, err := jsonOf(t.apiForAgent(ctx, id))
 	if err != nil {
 		return notFoundOr(err, "api")
@@ -1545,10 +1744,7 @@ func (t *threadTarget) createDashboard(ctx context.Context, args threadArgs) str
 }
 
 func (t *threadTarget) updateDashboard(ctx context.Context, args threadArgs) string {
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+	id, _ := args.id()
 	d, err := t.s.fetchDashboard(ctx, t.userID, id)
 	if err != nil {
 		return notFoundOr(err, "dashboard")
@@ -1586,10 +1782,7 @@ func (t *threadTarget) createScript(ctx context.Context, args threadArgs) string
 }
 
 func (t *threadTarget) updateScript(ctx context.Context, args threadArgs) string {
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+	id, _ := args.id()
 	sc, err := t.s.fetchScript(ctx, t.userID, id)
 	if err != nil {
 		return notFoundOr(err, "script")
@@ -1628,10 +1821,7 @@ func (t *threadTarget) createApi(ctx context.Context, args threadArgs) string {
 }
 
 func (t *threadTarget) updateApi(ctx context.Context, args threadArgs) string {
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+	id, _ := args.id()
 	a, err := t.s.fetchApi(ctx, t.userID, id)
 	if err != nil {
 		return notFoundOr(err, "api")
@@ -1655,34 +1845,32 @@ func (t *threadTarget) updateApi(ctx context.Context, args threadArgs) string {
 
 // --- replace_in_code --
 
-// replaceKey identifies the entity a replace_in_code call targets.
-func replaceKey(call ChatToolCall) (kind string, id int64) {
-	args, ok := parseThreadArgs(call)
-	if !ok {
-		return "", 0
-	}
-	kind, _ = args.str("kind")
-	id, _ = args.id()
-	return strings.ToLower(strings.TrimSpace(kind)), id
-}
-
 // executeBatch applies consecutive replace_in_code calls. Calls on the same
 // entity (consecutive, same kind and id) are one all-or-nothing change:
 // applied to a working copy in order, verified once, persisted once. A run
 // on a different entity is its own change.
 func (t *threadTarget) executeBatch(ctx context.Context, calls []ChatToolCall) []string {
+	// A call whose arguments do not parse keeps nil args: it groups with
+	// nothing and applyReplacements reports it.
+	batch := make([]threadArgs, len(calls))
+	for i, call := range calls {
+		batch[i], _ = parseThreadArgs(call)
+	}
+	key := func(a threadArgs) (string, int64) {
+		id, _ := a.id()
+		return a.kind(), id
+	}
 	results := make([]string, len(calls))
-	for i := 0; i < len(calls); {
-		kind, id := replaceKey(calls[i])
+	for i := 0; i < len(batch); {
+		kind, id := key(batch[i])
 		j := i + 1
-		for j < len(calls) {
-			k, d := replaceKey(calls[j])
-			if k != kind || d != id {
+		for j < len(batch) {
+			if k, d := key(batch[j]); k != kind || d != id {
 				break
 			}
 			j++
 		}
-		copy(results[i:j], t.replaceIn(ctx, kind, id, calls[i:j]))
+		copy(results[i:j], t.replaceIn(ctx, kind, id, batch[i:j]))
 		i = j
 	}
 	return results
@@ -1715,7 +1903,7 @@ func (t *threadTarget) loadCode(ctx context.Context, kind string, id int64) (cod
 	return "", nil, errors.New(`kind must be "dashboard", "script" or "api"`)
 }
 
-func (t *threadTarget) replaceIn(ctx context.Context, kind string, id int64, calls []ChatToolCall) []string {
+func (t *threadTarget) replaceIn(ctx context.Context, kind string, id int64, calls []threadArgs) []string {
 	if id <= 0 {
 		return sameResult(len(calls), "error: missing id")
 	}
@@ -1735,65 +1923,58 @@ func (t *threadTarget) replaceIn(ctx context.Context, kind string, id int64, cal
 
 // --- consent-gated tools ------------------------------------------------------
 
-// runApproved runs a call the user approved — the only place these run.
-func (t *threadTarget) runApproved(ctx context.Context, call ChatToolCall) string {
-	args, ok := parseThreadArgs(call)
-	if !ok {
-		return "error: invalid arguments"
+func (t *threadTarget) getTableSchema(ctx context.Context, args threadArgs) string {
+	dbID, err := t.resolveDatabase(ctx, args.text("database"))
+	if err != nil {
+		return "error: " + err.Error()
 	}
-	switch call.Function.Name {
-	case toolExecuteSQL:
-		title, _ := args.str("database")
-		dbID, err := t.resolveDatabase(ctx, title)
-		if err != nil {
-			return "error: " + err.Error()
-		}
-		sql, _ := args.str("sql")
-		return t.s.executeDatabaseSQL(ctx, t.userID, dbID, sql)
-	case toolSetScriptStorage:
-		return t.setScriptStorage(ctx, args)
-	case toolRunScript:
-		id, ok := args.id()
-		if !ok {
-			return "error: missing id"
-		}
-		sc, err := t.s.fetchScript(ctx, t.userID, id)
-		if err != nil {
-			return notFoundOr(err, "script")
-		}
-		ev, err := args.event()
-		if err != nil {
-			return "error: " + err.Error()
-		}
-		return t.s.runScriptForAgent(ctx, t.userID, sc, ev)
-	case "delete_dashboard":
-		return t.deleteRow(ctx, args, "dashboard", "dashboards")
-	case "delete_script":
-		return t.deleteRow(ctx, args, "script", "scripts")
-	case "delete_api":
-		return t.deleteRow(ctx, args, "api", "apis")
-	case "delete_database":
-		// A missing id falls through to deleteRow, which reports it.
+	return t.s.getTableSchemaResult(ctx, t.userID, dbID, args.strings("tables"))
+}
+
+func (t *threadTarget) executeSQL(ctx context.Context, args threadArgs) string {
+	dbID, err := t.resolveDatabase(ctx, args.text("database"))
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	return t.s.executeDatabaseSQL(ctx, t.userID, dbID, args.text("sql"))
+}
+
+func (t *threadTarget) runScript(ctx context.Context, args threadArgs) string {
+	id, _ := args.id()
+	sc, err := t.s.fetchScript(ctx, t.userID, id)
+	if err != nil {
+		return notFoundOr(err, "script")
+	}
+	ev, err := args.event()
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	return t.s.runScriptForAgent(ctx, t.userID, sc, ev)
+}
+
+// deleteDatabase refuses while anything still uses the connection.
+func (t *threadTarget) deleteDatabase(ctx context.Context, args threadArgs) string {
+	id, _ := args.id()
+	n, err := t.s.databaseInUse(ctx, t.userID, id)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if n > 0 {
+		return fmt.Sprintf("error: this database is still used by %d dashboard(s), api(s) or script(s); move or delete them first", n)
+	}
+	return t.deleteRow(ctx, id, "database", "databases")
+}
+
+// deleter is the run of a delete_* tool that only deletes the row.
+func deleter(kind, table string) func(*threadTarget, context.Context, threadArgs) string {
+	return func(t *threadTarget, ctx context.Context, args threadArgs) string {
 		id, _ := args.id()
-		n, err := t.s.databaseInUse(ctx, t.userID, id)
-		if err != nil {
-			return "error: " + err.Error()
-		}
-		if n > 0 {
-			return fmt.Sprintf("error: this database is still used by %d dashboard(s), api(s) or script(s); move or delete them first", n)
-		}
-		return t.deleteRow(ctx, args, "database", "databases")
-	default:
-		return "error: unknown tool"
+		return t.deleteRow(ctx, id, kind, table)
 	}
 }
 
 // deleteRow deletes the user's row id from table, reporting a miss as such.
-func (t *threadTarget) deleteRow(ctx context.Context, args threadArgs, kind, table string) string {
-	id, ok := args.id()
-	if !ok {
-		return "error: missing id"
-	}
+func (t *threadTarget) deleteRow(ctx context.Context, id int64, kind, table string) string {
 	tag, err := t.s.db.Exec(ctx, `DELETE FROM `+table+` WHERE id = $1 AND user_id = $2`, id, t.userID)
 	if err != nil {
 		return "error: " + err.Error()
@@ -1805,98 +1986,27 @@ func (t *threadTarget) deleteRow(ctx context.Context, args threadArgs, kind, tab
 }
 
 // describePending renders a consent-gated call for the approval list: the
-// SQL and its database, or a label for a run or a delete.
+// SQL and its database, or a label for a run, a delete or a storage write.
 func (t *threadTarget) describePending(call ChatToolCall) agentPendingQuery {
-	args, _ := parseThreadArgs(call)
-	switch call.Function.Name {
-	case toolExecuteSQL:
-		return agentPendingQuery{ToolCallID: call.ID, SQL: args.text("sql"), Database: args.text("database")}
-	case toolRunScript:
-		id, _ := args.id()
-		label := "Run " + t.entityLabel("script", id)
-		if ev, err := args.event(); err == nil && ev.Type == "email" {
-			label += " with an email event"
-			if ev.EmailSubject != "" {
-				label += " (" + ev.EmailSubject + ")"
-			}
-		}
-		return agentPendingQuery{ToolCallID: call.ID, Label: label}
-	default:
-		return agentPendingQuery{ToolCallID: call.ID, Label: t.describeCall(call)}
+	p := agentPendingQuery{Label: t.describeCall(call)}
+	if tool := agentToolByName[call.Function.Name]; tool != nil && tool.pending != nil {
+		args, _ := parseThreadArgs(call)
+		p = tool.pending(t, args)
 	}
+	p.ToolCallID = call.ID
+	return p
 }
 
 // describeCall labels a tool call for the progress stream and the rendered
-// transcript, naming the entity when the title is known.
+// transcript, naming the entity when the title is known; "" for a tool that
+// does not exist.
 func (t *threadTarget) describeCall(call ChatToolCall) string {
-	name := call.Function.Name
-	args, _ := parseThreadArgs(call)
-	id, _ := args.id()
-	switch name {
-	case "get_dashboard":
-		return "Reading " + t.entityLabel("dashboard", id)
-	case "get_script":
-		return "Reading " + t.entityLabel("script", id)
-	case "get_script_runs":
-		return "Reading runs of " + t.entityLabel("script", id)
-	case "get_inbound_emails":
-		if sid, ok := args.integer("script"); ok && sid > 0 {
-			return "Reading mail received by " + t.entityLabel("script", sid)
-		}
-		return "Reading mail no script owns"
-	case "get_email":
-		return "Reading inbound email " + args.text("id")
-	case "get_script_run":
-		run, _ := args.integer("run")
-		return "Reading run #" + strconv.FormatInt(run, 10)
-	case "get_script_storage":
-		return "Reading storage of " + t.entityLabel("script", id)
-	case "request_connection":
-		return "Asking you to set up the connection “" + args.text("title") + "”"
-	case toolSetScriptStorage:
-		values, _ := args["values"].(map[string]any)
-		return "Setting storage keys " + storageKeys(values) + " on " + t.entityLabel("script", id)
-	case "get_api_calls":
-		return "Reading calls of " + t.entityLabel("api", id)
-	case "run_dashboard":
-		return "Running " + t.entityLabel("dashboard", id)
-	case "get_code_history":
-		return "Reading history of " + t.entityLabel(args.text("kind"), id)
-	case "get_code_version":
-		return "Reading a version of " + t.entityLabel(args.text("kind"), id)
-	case "get_api":
-		return "Reading " + t.entityLabel("api", id)
-	case toolGetTableSchema:
-		return "Reading schema of " + args.text("database")
-	case "create_dashboard":
-		return "Creating dashboard “" + args.text("title") + "”"
-	case "create_script":
-		return "Creating script “" + args.text("title") + "”"
-	case "create_api":
-		return "Creating API “" + args.text("title") + "”"
-	case "update_dashboard":
-		return "Updating " + t.entityLabel("dashboard", id)
-	case "update_script":
-		return "Updating " + t.entityLabel("script", id)
-	case "update_api":
-		return "Updating " + t.entityLabel("api", id)
-	case toolReplaceInCode:
-		kind, id := replaceKey(call)
-		return "Editing " + t.entityLabel(kind, id)
-	case toolExecuteSQL:
-		return "Running SQL on " + args.text("database")
-	case toolRunScript:
-		return "Running " + t.entityLabel("script", id)
-	case "delete_dashboard":
-		return "Deleting " + t.entityLabel("dashboard", id)
-	case "delete_script":
-		return "Deleting " + t.entityLabel("script", id)
-	case "delete_api":
-		return "Deleting " + t.entityLabel("api", id)
-	case "delete_database":
-		return "Deleting " + t.entityLabel("database", id)
+	tool := agentToolByName[call.Function.Name]
+	if tool == nil {
+		return ""
 	}
-	return ""
+	args, _ := parseThreadArgs(call)
+	return tool.label(t, args)
 }
 
 // callLabel is describeCall with the tool's own name as the fallback: what a

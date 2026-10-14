@@ -224,7 +224,7 @@ func closeOutInterrupted(transcript []ChatMessage, reason string) []ChatMessage 
 // specific error, and "not applied" for every other call in the batch — the
 // ones before it included, since nothing is applied) and ok=false; on success
 // results is nil.
-func applyReplacements(src string, calls []ChatToolCall) (string, []string, bool) {
+func applyReplacements(src string, calls []threadArgs) (string, []string, bool) {
 	fail := func(i int, msg string) (string, []string, bool) {
 		results := make([]string, len(calls))
 		// The batch is all-or-nothing, so EVERY call in it reports a failure —
@@ -240,9 +240,8 @@ func applyReplacements(src string, calls []ChatToolCall) (string, []string, bool
 		return src, results, false
 	}
 	work := src
-	for i, call := range calls {
-		args, ok := parseThreadArgs(call)
-		if !ok {
+	for i, args := range calls {
+		if args == nil {
 			return fail(i, "error: invalid arguments")
 		}
 		old, ok1 := args.str("old")

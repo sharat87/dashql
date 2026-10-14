@@ -635,7 +635,12 @@ work.
 - The loop (`internal/server/agent_loop.go`) drives the one target,
   `threadTarget` (ephemeral context, how a call applies), with the prompt,
   the tools and `needsApproval(tool)` beside it in `global_agent.go`; consecutive `replace_in_code` calls apply as a
-  batch. Consent-gated tools never run without an approval
+  batch. A tool is declared once, as an entry of `agentTools`
+  (`global_agent.go`): its name, description and schema, whether it is
+  consent-gated, how it runs and how a call is labelled — the list sent to
+  the model, the dispatch, the gate and the labels all derive from that
+  table, so a new tool is one entry (`TestAgentToolTable` pins the names
+  and the gated set). Consent-gated tools never run without an approval
   on a resume request. `runAgentTurn` runs one turn and reports progress
   (an LLM call in flight, a tool about to run — labelled by the target's
   `describeCall`) to a callback, which the chat endpoint keeps as the

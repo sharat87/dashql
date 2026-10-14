@@ -1048,3 +1048,52 @@ func TestThreadTargetGetInboundEmails(t *testing.T) {
 		t.Fatalf("describeCall(no script): %q", l)
 	}
 }
+
+// TestAgentToolTable pins what the model is given — the tools by name, in
+// order — and which of them are consent-gated. Both come from the one table
+// (agentTools), so a tool added, dropped, reordered or ungated shows up here.
+func TestAgentToolTable(t *testing.T) {
+	want := []string{
+		"get_dashboard", "get_script", "get_script_runs", "get_script_run", "get_script_storage",
+		"set_script_storage", "request_connection", "get_inbound_emails", "get_email", "get_api",
+		"get_api_calls", "run_dashboard", "get_code_history", "get_code_version", "get_table_schema",
+		"create_dashboard", "update_dashboard", "create_script", "update_script", "create_api", "update_api",
+		"replace_in_code",
+		"execute_sql", "run_script", "delete_dashboard", "delete_script", "delete_api", "delete_database",
+	}
+	gated := map[string]bool{
+		"set_script_storage": true, "execute_sql": true, "run_script": true,
+		"delete_dashboard": true, "delete_script": true, "delete_api": true, "delete_database": true,
+	}
+	tools := threadTools()
+	if len(tools) != len(want) {
+		t.Fatalf("%d tools declared, want %d", len(tools), len(want))
+	}
+	tg := &threadTarget{}
+	for i, tool := range tools {
+		name := tool.Function.Name
+		if name != want[i] {
+			t.Errorf("tool %d is %s, want %s", i, name, want[i])
+		}
+		entry := agentToolByName[name]
+		if entry == nil || entry.run == nil || entry.label == nil {
+			t.Fatalf("%s has no complete entry in the table", name)
+		}
+		if entry.gated != gated[name] || needsApproval(name) != gated[name] {
+			t.Errorf("%s gated = %v, want %v", name, entry.gated, gated[name])
+		}
+		if !json.Valid([]byte(entry.params)) {
+			t.Errorf("%s: params is not valid JSON", name)
+		}
+		// A gated tool never runs unapproved, and only a gated one takes an
+		// approval.
+		call := threadCall("x", name, map[string]any{})
+		if gated[name] {
+			if r := tg.execute(context.Background(), call); !strings.Contains(r, "requires user approval") {
+				t.Errorf("%s ran without approval: %s", name, r)
+			}
+		} else if r := tg.runApproved(context.Background(), call); !strings.Contains(r, "does not take an approval") {
+			t.Errorf("%s accepted an approval: %s", name, r)
+		}
+	}
+}
