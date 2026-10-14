@@ -151,8 +151,8 @@ func idFromPath(w http.ResponseWriter, r *http.Request, prefix string) (int64, b
 	return id, ok
 }
 
-// pathID parses the trailing integer id out of a `/api/dashboards/<id>/...` or
-// `/api/apis/<id>/...` path. prefix is the segment up to (but not including)
+// pathID parses the integer id out of an `/api/{entity}/<id>/...` path.
+// prefix is the segment up to (but not including)
 // the id, e.g. "/api/apis/". It returns (id, true) on success, or (0, false)
 // if the segment isn't a positive integer (in which case the path is
 // malformed).

@@ -55,11 +55,11 @@ func recordCodeVersion(ctx context.Context, db pgxQueryer, kind string, entityID
 // CodeVersion is one entry of an entity's history. Code is filled only when
 // one version is fetched.
 type CodeVersion struct {
-	ID      int64     `json:"id"`
-	SavedAt time.Time `json:"savedAt"`
-	Chars   int       `json:"chars"`
-	Lines   int       `json:"lines"`
-	Code    string    `json:"code,omitempty"`
+	ID      int64
+	SavedAt time.Time
+	Chars   int
+	Lines   int
+	Code    string
 }
 
 // listCodeVersions reads an entity's history, newest first. Ownership is the

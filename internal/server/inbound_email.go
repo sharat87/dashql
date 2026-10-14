@@ -410,14 +410,15 @@ type inboundScript struct {
 }
 
 // emailLocalPart extracts the local-part (before '@') from an address,
-// lower-cased. Tokens are generated base36, so this compares cleanly.
+// lower-cased: tokens are generated in lowercase base36, and a sender or a
+// relay may change the case of an address on the way.
 func emailLocalPart(addr string) (string, bool) {
 	addr = strings.TrimSpace(addr)
 	i := strings.IndexByte(addr, '@')
 	if i <= 0 {
 		return "", false
 	}
-	return addr[:i], true
+	return strings.ToLower(addr[:i]), true
 }
 
 // resendReceivingURL is the base of Resend's Receiving API; the email id is

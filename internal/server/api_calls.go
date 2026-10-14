@@ -16,9 +16,9 @@ import (
 // pruned after each insert, like script runs.
 const apiCallsRetained = 20
 
-// apiCallBodyMax bounds the request body kept on a receipt. Larger bodies
-// are recorded as NULL with a note in `error`-free receipts' place — the
-// call still counts, only its payload is not retained.
+// apiCallBodyMax bounds the request body kept on a receipt. A larger body
+// is recorded as NULL — the call still counts, only its payload is not
+// retained.
 const apiCallBodyMax = 64 << 10
 
 // ApiCall is one receipt as the API page and the agent see it.

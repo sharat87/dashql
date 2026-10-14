@@ -12,11 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Dashboard is a browsable SELECT against one of the owner's databases, named
-// in its code (sqlToTable(db`Title`, sql)) — there is no database column. It
-// has no `name` (routing uses the numeric id) and no API key — it is never
-// exposed through the public API endpoint. Databases lists the titles the
-// code references, from dashboard_databases.
+// Dashboard is JavaScript whose main() returns widgets: SQL tables over the
+// owner's databases, named in the code (sqlToTable(db`Title`, sql)) — there
+// is no database column — rows the code computed, and markdown. It has no
+// `name` (routing uses the numeric id) and no API key — it is never exposed
+// through the public API endpoint. Databases lists the titles the code
+// references, from dashboard_databases.
 type Dashboard struct {
 	ID          int64       `json:"id"`
 	Title       string      `json:"title"`
@@ -423,13 +424,11 @@ const (
 	pgNumericOID  = 1700
 )
 
-// maxDashboardRows is the page size of a dashboard run. Dashboards are browsed on a phone and page through results a screen at a
-// time, so they cap out well below this in practice.
+// maxDashboardRows is the page size of a dashboard run.
 //
 // This caps OUR memory + JSON payload per run — it does not stop the database
-// from computing the full result set (see AGENTS.md: pick the guard that
-// genuinely protects the thing you care about). If the concern ever shifts to
-// database load, the fix is a statement_timeout, not a bigger row count here.
+// from computing the full result set. If the concern ever shifts to database
+// load, the fix is a statement_timeout, not a bigger row count here.
 const maxDashboardRows = 100
 
 // maxExactCount is the largest total a dashboard run reports exactly — beyond

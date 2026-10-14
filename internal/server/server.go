@@ -34,7 +34,7 @@ func New(db *pgxpool.Pool) *Server {
 
 // isPublicPath reports whether r may proceed without a valid session:
 // health, signup, login, the emailed-link endpoints (verify, forgot, reset —
-// the user is typically signed out when they follow one), the public write
+// the user is typically signed out when they follow one), the public
 // API (/api/q/...), and anything outside /api/ (static assets + the SPA
 // shell, which handle their own auth client-side).
 func isPublicPath(r *http.Request) bool {
@@ -151,8 +151,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.routeDatabases(w, r)
 
 	case r.URL.Path == "/api/databases/schema":
-		// Reconstructed CREATE TABLE statements for a database connection —
-		// for a stored database, by id.
+		// Reconstructed CREATE TABLE statements for a stored database, by id.
 		// Routed before /api/databases/{id} so "schema" isn't parsed as an id.
 		s.handleSchema(w, r)
 

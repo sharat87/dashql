@@ -93,8 +93,8 @@ func (s *Server) readScriptStorage(ctx context.Context, scriptID int64) (map[str
 }
 
 // getScriptStorage handles GET /api/scripts/{id}/storage — every key, as
-// stored. This is where a script's secrets live, so the page shows them
-// only to the owner, like an API's key.
+// stored, to the owner only. Credentials belong in a connection, but
+// whatever a script does keep here is shown as it is.
 func (s *Server) getScriptStorage(w http.ResponseWriter, r *http.Request) {
 	id, ok := idFromPath(w, r, "/api/scripts/")
 	if !ok {

@@ -17,19 +17,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The global agent: one assistant for the whole workspace, reached from the
-// Agents page rather than from an entity's edit page. It runs the same loop
-// (agent_loop.go) and its tools span everything —
+// The agent: one assistant for the whole workspace, reached from the Agents
+// page and from the Agent tab beside every entity. It runs the loop in
+// agent_loop.go and its tools span everything —
 // it reads, creates, edits and deletes dashboards, scripts and APIs, reads
 // schemas, runs SQL and runs scripts — so a conversation can cross entities
 // ("make a script that fills this table and a dashboard over it"). Every
 // tool works directly on the rows through the same verify-then-persist
 // functions the forms use: a code edit that doesn't verify is not applied.
 //
-// There is no form and nothing the loop persists on the target's behalf:
-// each tool persists its own effect, so the loop never reports a change on a
-// tool's behalf. Consent is per tool: SQL, script
-// runs and every delete pause for the user's verdict; reads, creates and
+// Each tool persists its own effect; the loop persists nothing but the
+// transcript. Consent is per tool: SQL, script runs, storage writes and
+// every delete pause for the user's verdict; reads, creates and
 // edits run on their own (an edit is verified, and reversible by another
 // edit; a delete is not).
 //
@@ -37,9 +36,9 @@ import (
 // its first message, stored in llm_messages under thread_id.
 
 const (
-	// threadMaxRounds caps the LLM rounds one message may run. Higher than
-	// a single-entity cap would be too low: a cross-entity task legitimately takes a
-	// dozen steps (inspect, create, run, fix, create the next thing).
+	// threadMaxRounds caps the LLM rounds one message may run. A
+	// cross-entity task legitimately takes a dozen steps (inspect, create,
+	// run, fix, create the next thing).
 	threadMaxRounds = 24
 	// threadRunsDefault/threadRunsMax bound get_script_runs.
 	threadRunsDefault = 5
@@ -63,8 +62,9 @@ const (
 	toolReplaceInCode    = "replace_in_code"
 	toolRunScript        = "run_script"
 	toolSetScriptStorage = "set_script_storage"
-	// scriptAgentLogMax bounds how much of a run's log goes back to the model.
-	scriptAgentLogMax = 4000
+	// threadTestRunLogMax bounds how much of a run_script run's log goes back
+	// to the model.
+	threadTestRunLogMax = 4000
 )
 
 // threadTarget adapts the whole workspace of one user to the agent loop.
@@ -2092,7 +2092,7 @@ func (s *Server) runScriptForAgent(ctx context.Context, userID int64, sc *Script
 	if res.Log == "" {
 		b.WriteString("log: (empty)\n")
 	} else {
-		b.WriteString("log:\n" + tailString(res.Log, scriptAgentLogMax))
+		b.WriteString("log:\n" + tailString(res.Log, threadTestRunLogMax))
 	}
 	return b.String()
 }

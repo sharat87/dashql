@@ -70,7 +70,7 @@ const (
 //   - assistant: {role:"assistant", content?|null, tool_calls?}
 //     (content may be null when the assistant only emits tool_calls)
 //   - tool:      {role:"tool", tool_call_id, name, content} — the result the
-//     client produced by executing an assistant tool call.
+//     server produced by executing an assistant tool call.
 //
 // Content is a *string so an assistant tool-call message can carry null.
 type ChatMessage struct {
@@ -91,16 +91,17 @@ type ChatToolCall struct {
 }
 
 // ChatFunction names the tool and carries its arguments as an opaque JSON
-// string (the client parses them when executing the call).
+// string (the tool's handler parses them when the call runs).
 type ChatFunction struct {
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
 }
 
-// agentApproval is a user's verdict on one pending execute_sql, attached to the
-// request that resumes a paused turn. Approved runs the query and the server
-// appends real rows as the tool result; denied appends a denial message (with
-// the user's optional reason) telling the agent not to proceed.
+// agentApproval is a user's verdict on one pending consent-gated call (SQL, a
+// script run, a storage write, a delete), attached to the request that
+// resumes a paused turn. Approved runs the call and the server appends its
+// real result; denied appends a denial message (with the user's optional
+// reason) telling the agent not to proceed.
 type agentApproval struct {
 	ToolCallID string `json:"toolCallId"`
 	Approved   bool   `json:"approved"`
@@ -124,7 +125,7 @@ type agentPendingQuery struct {
 // context appended to its last message. Only the last message carries the
 // snapshot, and the append is done on a copy — the caller's slice and the
 // stored transcript are untouched, so the injected state never accumulates or
-// persists. The injected suffix describes the current form on every request.
+// persists. The injected suffix is the workspace as it is on this request.
 func appendEphemeralContext(messages []ChatMessage, suffix string) []ChatMessage {
 	if len(messages) == 0 {
 		return messages

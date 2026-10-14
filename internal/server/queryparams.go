@@ -20,7 +20,8 @@ import (
 //     only way to change the set.
 //   - Type is inferred from the target database's schema at save time
 //     (inferParams: prepare the statement, read the parameter OIDs, map to a
-//     coarse category) and cached in the params column. It is a UI hint for
+//     coarse category) and cached in the row's params column (for a
+//     dashboard, the union over its tables). It is a UI hint for
 //     the run form's input widget (bool→checkbox, date→picker, number→numeric,
 //     text→text) — run correctness never depends on it, since Postgres coerces
 //     the bound string at bind time regardless of the cached category.

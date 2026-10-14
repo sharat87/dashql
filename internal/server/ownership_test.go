@@ -26,7 +26,7 @@ import (
 // logged-in user, and a cross-user id is indistinguishable from a missing one
 // (404, never 403 — so ownership is not leaked by a status distinction). It
 // also confirms a dashboard cannot be saved against another user's database
-// (the save-time inference connects via the scoped fetch). The public write API
+// (the save-time inference connects via the scoped fetch). The public API
 // (/api/q/{name}, API-key auth) is out of scope here.
 func TestOwnershipIsolatesUsers(t *testing.T) {
 	dbURL := os.Getenv("DB_URL")

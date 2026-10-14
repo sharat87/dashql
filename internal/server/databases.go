@@ -15,9 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Database is a configured Postgres connection that queries run against. It is
-// the app's own config DB (DB_URL), not one of these — this is the set of
-// *target* databases the admin manages and wants to query through DashQL.
+// Database is a configured Postgres connection that dashboards, scripts and
+// APIs run against. The app's own config DB (DB_URL) is not one of these —
+// this is the set of *target* databases the owner reaches through DashQL.
 type Database struct {
 	ID             int64  `json:"id"`
 	Title          string `json:"title"`
@@ -294,9 +294,9 @@ func (s *Server) getDatabase(w http.ResponseWriter, r *http.Request) {
 // form that doesn't re-type the password doesn't wipe it). An explicitly
 // typed password replaces it.
 //
-// Renaming is a rename everywhere: scripts reference a database by title in
-// their code (db`Title`), so the same transaction rewrites that tag in every
-// script of this user that uses this database. Nothing is left naming a title
+// Renaming is a rename everywhere: scripts and dashboards reference a
+// database by title in their code (db`Title`), so the same transaction
+// rewrites that tag in every one of this user's that uses this database. Nothing is left naming a title
 // that no longer exists.
 func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 	id, ok := idFromPath(w, r, "/api/databases/")

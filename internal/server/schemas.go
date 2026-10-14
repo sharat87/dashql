@@ -42,7 +42,7 @@ type schemaConstraint struct {
 	def  string // full constraint definition from pg_get_constraintdef
 }
 
-// schemaTable is built up from catalog rows, keyed by fully-qualified name.
+// schemaTableBuilder is built up from catalog rows, keyed by fully-qualified name.
 type schemaTableBuilder struct {
 	Schema      string
 	Name        string

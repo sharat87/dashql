@@ -36,7 +36,7 @@ import (
 // the transcript after every round, with the thread marked running in the
 // database (running_since). So a reload shows the turn so far and can
 // follow it by polling; a stop cancels it; and a restart finds the threads
-// it interrupted (repairThreads) and closes them out.
+// it interrupted (RepairThreads) and closes them out.
 
 const (
 	// threadTitleMax bounds the title derived from the first message.

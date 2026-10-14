@@ -16,7 +16,8 @@ import (
 )
 
 // Script is a user-owned piece of JavaScript that runs in the goja sandbox on
-// a cron schedule, or by hand. See migrations/014_create_scripts.sql.
+// a cron schedule, by hand, or when mail arrives at its inbound address. See
+// migrations/014_create_scripts.sql and 028_inbound_email.sql.
 type Script struct {
 	ID          int64  `json:"id"`
 	Title       string `json:"title"`
@@ -460,8 +461,8 @@ func (s *Server) updateScript(w http.ResponseWriter, r *http.Request) {
 
 // regenerateEmailToken handles POST /api/scripts/{id}/regenerate-email. It
 // mints a fresh inbound address local-part; the old one stops matching the
-// moment this returns. Like the API key, the new token is returned once and
-// never shown as plaintext again by any other read.
+// moment this returns. The address is not a secret from its owner: every
+// read of the script carries it.
 func (s *Server) regenerateEmailToken(w http.ResponseWriter, r *http.Request) {
 	id, ok := idFromPath(w, r, "/api/scripts/")
 	if !ok {

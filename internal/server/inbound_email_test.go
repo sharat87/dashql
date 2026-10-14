@@ -137,6 +137,7 @@ func TestEmailLocalPart(t *testing.T) {
 		{"noat", "", false},
 		{"@empty", "", false},
 		{"  pad@x.com  ", "pad", true},
+		{"AbC9@In.Sharats.Me", "abc9", true},
 	}
 	for _, c := range cases {
 		got, ok := emailLocalPart(c.addr)

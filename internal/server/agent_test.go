@@ -170,9 +170,9 @@ func TestAppendEphemeralContext(t *testing.T) {
 	assistantMsg := ChatMessage{
 		Role:      "assistant",
 		Content:   ptr("ok"),
-		ToolCalls: []ChatToolCall{{ID: "call_1", Type: "function", Function: ChatFunction{Name: "set_title", Arguments: `{"title":"X"}`}}},
+		ToolCalls: []ChatToolCall{{ID: "call_1", Type: "function", Function: ChatFunction{Name: "update_dashboard", Arguments: `{"id":1,"title":"X"}`}}},
 	}
-	toolMsg := ChatMessage{Role: "tool", ToolCallID: "call_1", Name: "set_title", Content: ptr("ok")}
+	toolMsg := ChatMessage{Role: "tool", ToolCallID: "call_1", Name: "update_dashboard", Content: ptr("ok")}
 
 	// Last message is a user message.
 	got := appendEphemeralContext([]ChatMessage{userMsg}, suffix)
@@ -229,11 +229,6 @@ func TestCountReplacements(t *testing.T) {
 	}
 }
 
-// TestExecuteReplaceBatchCouple verifies the batch-apply behavior that this
-// change exists for: two replace_in_code calls in one message that are each
-// individually invalid but jointly valid are applied and verified together as
-// one change, so both succeed rather than both failing. DB-backed; skips
-// without DB_URL.
 // testSlug makes a unique, valid api-name slug from a test's name so api name
 // uniqueness can't collide across tests or against leftover rows from a prior
 // run. Lowercases and maps any non-[a-z0-9_-] rune to '_'.

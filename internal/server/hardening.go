@@ -61,7 +61,7 @@ func baseURLIsHTTPS() bool {
 }
 
 // isStateChanging reports whether r is a request that CSRF could abuse: any
-// non-read method against the session-authenticated API. The public write
+// non-read method against the session-authenticated API. The public
 // API is excluded — it is authorized by a Bearer key, never a cookie, so a
 // cross-site call to it carries nothing an attacker doesn't already hold.
 func isStateChanging(r *http.Request) bool {
