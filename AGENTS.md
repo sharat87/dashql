@@ -65,11 +65,12 @@ work.
   `migration_log`. Never `CREATE TABLE` from Go; never hand-`INSERT`/`UPDATE`
   a running instance.
 - `migration_log` and the `update_updated_at()` trigger are created in
-  `001_init.sql`. Each table that needs it gets its own `updated_at` trigger.
+  `001_init.sql`. Each table gets its own `{table}_updated_at` trigger.
 - The DB owns `updated_at` via trigger. Go code never sets it.
 - **Every table has `created_at` and `updated_at`, and `updated_at` is set by
   a trigger function. No exceptions, and never drop them** — not even when
-  nothing reads them today. A new table gets both columns
+  nothing reads them today (migration 042 brought the ten tables that had
+  skipped this into line). A new table gets both columns
   and its own trigger in the migration that creates it. Hiding a column from
   the API is fine; removing it from the schema is not.
 - `filename.sql` (not a numbered prefix) is the convention.
@@ -280,7 +281,8 @@ work.
     interrupted. `lastError` is `agent_threads.last_error` (migration 039):
     the upstream or save error, a stop, the round limit, a restart; the
     next turn's start clears it. Every turn's end raises the client-side `dashql:changed`
-    event, which the sidebar refetches on. The app shell watches every
+    event, which the sidebar and every list and entity page refetch on
+    (`useLoad`, `lib/useLoad.ts`). The app shell watches every
     thread (`useAgentWatch`, `lib/agentWatch.ts`): it reads the list on load,
     when a turn starts or ends here, and every 3s while any runs. The
     sidebar's Agent link spins while one does, as does each dashboard,
@@ -626,8 +628,9 @@ work.
   (`DatabaseForm.tsx`) is a DB client instead: its left pane has two tabs,
   Console (the default — `DatabaseConsole.tsx`, the SQL console above, its
   results in the dashboards' `DataWidget`) and Connection (the form), beside
-  a collapsible agent pane (`AgentSplitPane`, `useAgentPane`) whose Schema
-  tab refetches after every agent turn and console run. The agent's focus on
+  a collapsible agent pane (inline in `DatabaseForm.tsx`, shown or hidden
+  by `useAgentPane`) whose Schema tab refetches after every agent turn
+  (`useSchema`, on `dashql:changed`) and every console run (its `reload`). The agent's focus on
   a database tells it about the console, so a query the user wants to run
   themselves comes back as a sql block to paste — it never writes into the
   console. `/databases/new` stays the plain form. The agent never edits a
@@ -727,21 +730,23 @@ work.
   on `dashql:changed`. Databases live at `/databases` only.
 - When a form is opened, focus its first input once it's ready (not while the
   edit-mode loading gate is up). Wire a ref on the first field and focus it in
-  a `useEffect` gated on `!loading`; see `DatabaseForm` / `QueryForm`.
+  a `useEffect` gated on `!loading`; see `DatabaseForm`, or `useFocusWhen`
+  (`EditSidebar.tsx`), which the three Form tabs use.
 - No switch/toggle widgets. For binary settings use radio buttons with concise
   help text, or plain checkboxes.
 - No Bootstrap cards (`.card`, `card-body`). Use document-style section
   headers with content beneath.
 - The primary interaction surface must never scroll where the controls are.
 - A reload shows what was on screen. What a page shows comes from the
-  server, through ONE loader used by the first load and every refresh (the
-  script page's `load`, the chat's `apply`); view state worth keeping — a
+  server, through ONE loader used by the first load and every refresh
+  (`useLoad`, `lib/useLoad.ts`, for every list and entity page; the chat's
+  `apply`); view state worth keeping — a
   filter, a sort, a page — goes in the URL (`lib/urlState.ts`), never only
   in component state. What may stay in memory is a draft the user has not
   submitted, and then leaving asks first (`useConfirmDiscard`) or the
   draft is remembered in the browser (the SQL console's text). A
-  background refresh that fails says so on the page (`stale` in
-  `ScriptDetail` / `ApiDetail`) instead of leaving old data looking
+  background refresh that fails says so on the page (`useLoad`'s `stale`,
+  shown by `StaleNotice`) instead of leaving old data looking
   current.
 - Every page names itself in the browser tab with `usePageTitle`
   (`frontend/components/lib/title.ts`) → "{title} · DashQL": a static name
@@ -753,8 +758,12 @@ work.
 - Single, obvious, light. If it isn't providing value today, it shouldn't exist.
 - Fail early and loudly. Validate prerequisites. No hidden fallbacks, no
   silently swallowed errors — propagate or fail.
-- The path for the `<a href>` approach is wired globally in `App.tsx`
-  (global same-origin click interceptor + pushState routing).
+- The path for the `<a href>` approach is wired globally: `App.tsx` holds
+  the same-origin click interceptor, and routing is `navigate` / `usePath`
+  in `frontend/components/lib/router.ts` (pushState). Code that moves to
+  another page of the app calls `navigate`; a full-page `window.location`
+  is only for leaving it (a provider's consent page) and the 401 bounce to
+  `/login`.
 - Always commit your work. Don't ask. Please never leave the working copy dirty
   when ending your turn. If there's a follow-up correction from the user, you
   can always amend that commit. But unless explicitly clearly requested, always
