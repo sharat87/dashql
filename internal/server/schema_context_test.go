@@ -265,7 +265,7 @@ func TestSchemaContextAgent(t *testing.T) {
 	if !strings.Contains(ephemeral, "dashboards(") {
 		t.Fatalf("ephemeral should index the dashboards table: %s", ephemeral)
 	}
-	if !strings.Contains(ephemeral, "dashboard_databases(dashboard_id→dashboards, database_id→databases)") {
+	if !strings.Contains(ephemeral, "dashboard_databases(dashboard_id→dashboards, database_id→databases, created_at, updated_at)") {
 		t.Fatalf("ephemeral should show the FK arrows: %s", ephemeral)
 	}
 	if strings.Contains(ephemeral, "CREATE TABLE") {
