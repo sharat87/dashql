@@ -399,7 +399,7 @@ work.
   ``db`Title` `` — read-write, by title only, never credentials; `query` gives
   rows as plain objects, `exec` a row count, and both are bounded (30s per
   statement, 10000 rows per query). The title must be a literal: the server
-  scans the source for the tag (`codeDatabaseRefs`) to keep `script_databases`
+  scans the source for the tag (`codeRef.titles`, `code_links.go`) to keep `script_databases`
   in sync, which drives the databases page's script count, the delete guard,
   and the rewrite of the tag when a database is renamed. jsrun stays
   driver-free — the provider lives in `internal/server/script_db.go`.

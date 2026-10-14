@@ -59,7 +59,7 @@ func TestEvalDashboardScriptOldFormRejected(t *testing.T) {
 // TestEvalDashboardScriptDBTagUsage verifies the db tag rejects both a plain
 // function call (db("X")) and an interpolated title (db`${x}`) with the
 // tag-usage TypeError: the title must be a single literal piece so the server
-// can find it by scanning the source (codeDatabaseRefs).
+// can find it by scanning the source (codeRef.titles).
 func TestEvalDashboardScriptDBTagUsage(t *testing.T) {
 	cases := []string{
 		`function main() { const x = "Local"; return sqlToTable(db(x), "select 1") }`,

@@ -68,9 +68,6 @@ func (ref codeRef) titles(code string) []string {
 	return out
 }
 
-// codeDatabaseRefs returns the database titles a piece of code references.
-func codeDatabaseRefs(code string) []string { return databaseRef.titles(code) }
-
 // syncCodeLinks rewrites a code row's link rows — databases and connections —
 // from its code. A title that is not one of the user's is skipped: it is a
 // runtime error when the code runs, not a reason to refuse a save.
