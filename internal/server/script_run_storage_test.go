@@ -31,7 +31,7 @@ func TestThreadTargetGetScriptRun(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM scripts WHERE id = $1`, id) })
 
-	if r := tg.runApproved(ctx, threadCall("2", toolRunScript, map[string]any{"id": id})); !strings.HasPrefix(r, "status: ok") {
+	if r := tg.execute(ctx, threadCall("2", toolRunScript, map[string]any{"id": id})); !strings.HasPrefix(r, "status: ok") {
 		t.Fatalf("run: %q", r)
 	}
 
@@ -113,11 +113,7 @@ func TestThreadTargetScriptStorage(t *testing.T) {
 	if !needsApproval(toolSetScriptStorage) {
 		t.Fatal("set_script_storage must need approval")
 	}
-	if r := tg.execute(ctx, threadCall("3", toolSetScriptStorage, map[string]any{"id": id, "values": map[string]any{"apiKey": "abc"}})); !strings.Contains(r, "approval") {
-		t.Fatalf("set without approval: %q", r)
-	}
-
-	r = tg.runApproved(ctx, threadCall("4", toolSetScriptStorage, map[string]any{"id": id, "values": map[string]any{"apiKey": "abc", "cursor": float64(1)}}))
+	r = tg.execute(ctx, threadCall("4", toolSetScriptStorage, map[string]any{"id": id, "values": map[string]any{"apiKey": "abc", "cursor": float64(1)}}))
 	if r != "ok: set apiKey, cursor" {
 		t.Fatalf("set: %q", r)
 	}
@@ -129,7 +125,7 @@ func TestThreadTargetScriptStorage(t *testing.T) {
 	}
 
 	// null clears.
-	if r := tg.runApproved(ctx, threadCall("6", toolSetScriptStorage, map[string]any{"id": id, "values": map[string]any{"cursor": nil}})); r != "ok: set cursor" {
+	if r := tg.execute(ctx, threadCall("6", toolSetScriptStorage, map[string]any{"id": id, "values": map[string]any{"cursor": nil}})); r != "ok: set cursor" {
 		t.Fatalf("clear: %q", r)
 	}
 	got = tg.execute(ctx, threadCall("7", "get_script_storage", map[string]any{"id": id}))
@@ -141,7 +137,7 @@ func TestThreadTargetScriptStorage(t *testing.T) {
 	}
 
 	// Empty values is an error.
-	if r := tg.runApproved(ctx, threadCall("8", toolSetScriptStorage, map[string]any{"id": id, "values": map[string]any{}})); !strings.HasPrefix(r, "error: values must be") {
+	if r := tg.execute(ctx, threadCall("8", toolSetScriptStorage, map[string]any{"id": id, "values": map[string]any{}})); !strings.HasPrefix(r, "error: values must be") {
 		t.Fatalf("empty values: %q", r)
 	}
 

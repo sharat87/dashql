@@ -92,11 +92,24 @@ func TestGetDashboardMultiWidget(t *testing.T) {
 	if got.Dashboard.Widgets[0].Type != "markdown" || got.Dashboard.Widgets[0].Text != "## Stats" {
 		t.Fatalf("widget 0 = %#v", got.Dashboard.Widgets[0])
 	}
-	if got.Dashboard.Widgets[1].Type != "table" || got.Dashboard.Widgets[1].SQL != "select 1 as a" {
-		t.Fatalf("widget 1 = %#v", got.Dashboard.Widgets[1])
+	if got.Dashboard.Widgets[1].Type != "table" || got.Dashboard.Widgets[2].Type != "table" {
+		t.Fatalf("widgets 1, 2 = %#v, %#v", got.Dashboard.Widgets[1], got.Dashboard.Widgets[2])
 	}
-	if got.Dashboard.Widgets[2].Type != "table" || got.Dashboard.Widgets[2].SQL != "select 2 as b, $n::int as n" {
-		t.Fatalf("widget 2 = %#v", got.Dashboard.Widgets[2])
+	// The page is not sent a table's database or SQL: it names a table by id.
+	var wire struct {
+		Dashboard struct {
+			Widgets []map[string]any `json:"widgets"`
+		} `json:"dashboard"`
+	}
+	if err := json.Unmarshal(grec.Body.Bytes(), &wire); err != nil {
+		t.Fatalf("decode widgets: %v", err)
+	}
+	for i, w := range wire.Dashboard.Widgets {
+		for _, k := range []string{"db", "sql", "delete", "update"} {
+			if _, ok := w[k]; ok {
+				t.Fatalf("widget %d is sent with %q: %v", i, k, w)
+			}
+		}
 	}
 	if len(got.Dashboard.Params) != 1 || got.Dashboard.Params[0].Name != "n" {
 		t.Fatalf("params = %#v, want [n]", got.Dashboard.Params)

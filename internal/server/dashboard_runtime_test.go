@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -404,5 +405,24 @@ func TestEvalDashboardFetch(t *testing.T) {
 	}
 	if fmt.Sprint(w.Rows[1]) != fmt.Sprint([]any{float64(2), "two"}) {
 		t.Fatalf("row 1 = %#v, want [2 two]", w.Rows[1])
+	}
+}
+
+// TestWidgetWireShape: a table reaches the page as its id and which actions
+// it has — never its database, SQL or action statements.
+func TestWidgetWireShape(t *testing.T) {
+	bs, err := json.Marshal(dashboardWidget{
+		ID: "abc", Type: "table", DB: "Main", SQL: "select 1",
+		Delete: "DELETE FROM t WHERE id = $id", Update: "UPDATE t SET a = $a WHERE id = $id", Edit: []string{"a"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"id":"abc","type":"table","canDelete":true,"canEdit":true,"edit":["a"]}`; string(bs) != want {
+		t.Fatalf("table on the wire:\n got %s\nwant %s", bs, want)
+	}
+	bs, _ = json.Marshal(dashboardWidget{ID: "abc", Type: "table", DB: "Main", SQL: "select 1"})
+	if want := `{"id":"abc","type":"table"}`; string(bs) != want {
+		t.Fatalf("plain table on the wire: %s", bs)
 	}
 }

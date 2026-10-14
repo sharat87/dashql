@@ -49,7 +49,7 @@ func resolveApprovals(ctx context.Context, t *threadTarget, transcript *[]ChatMe
 		var content string
 		if ap.Approved {
 			progress(t.callLabel(*call))
-			content = t.runApproved(ctx, *call)
+			content = t.execute(ctx, *call)
 		} else {
 			content = "denied: " + ap.Reason
 		}

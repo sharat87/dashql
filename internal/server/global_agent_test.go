@@ -146,14 +146,10 @@ func TestThreadTargetDashboards(t *testing.T) {
 		t.Fatalf("bad kind: %v", results)
 	}
 
-	// Deletes never run through execute, only through the consent path.
-	if r := tg.execute(ctx, threadCall("11", "delete_dashboard", map[string]any{"id": id})); !strings.Contains(r, "approval") {
-		t.Fatalf("delete via execute: %q", r)
-	}
-	if r := tg.runApproved(ctx, threadCall("12", "delete_dashboard", map[string]any{"id": id})); r != "ok: deleted dashboard "+jsonNumber(id) {
+	if r := tg.execute(ctx, threadCall("12", "delete_dashboard", map[string]any{"id": id})); r != "ok: deleted dashboard "+jsonNumber(id) {
 		t.Fatalf("delete: %q", r)
 	}
-	if r := tg.runApproved(ctx, threadCall("13", "delete_dashboard", map[string]any{"id": id})); !strings.HasPrefix(r, "error: no dashboard") {
+	if r := tg.execute(ctx, threadCall("13", "delete_dashboard", map[string]any{"id": id})); !strings.HasPrefix(r, "error: no dashboard") {
 		t.Fatalf("second delete: %q", r)
 	}
 }
@@ -182,7 +178,7 @@ func TestThreadTargetRunScriptEvent(t *testing.T) {
 		"subject": "Invoice 7", "text": "body",
 		"attachments": []any{map[string]any{"filename": "inv.pdf", "contentType": "application/pdf"}},
 	}
-	r := tg.runApproved(ctx, threadCall("2", toolRunScript, map[string]any{"id": id, "event": event}))
+	r := tg.execute(ctx, threadCall("2", toolRunScript, map[string]any{"id": id, "event": event}))
 	if !strings.HasPrefix(r, "status: ok") || !strings.Contains(r, "email a@b.com Invoice 7 in@dashql|cc@dashql inv.pdf") {
 		t.Fatalf("email run: %q", r)
 	}
@@ -192,10 +188,10 @@ func TestThreadTargetRunScriptEvent(t *testing.T) {
 		t.Fatalf("runs: %q", runs)
 	}
 
-	if r := tg.runApproved(ctx, threadCall("4", toolRunScript, map[string]any{"id": id, "event": map[string]any{"type": "webhook"}})); !strings.HasPrefix(r, "error: event.type must be") {
+	if r := tg.execute(ctx, threadCall("4", toolRunScript, map[string]any{"id": id, "event": map[string]any{"type": "webhook"}})); !strings.HasPrefix(r, "error: event.type must be") {
 		t.Fatalf("bad event type: %q", r)
 	}
-	if r := tg.runApproved(ctx, threadCall("5", toolRunScript, map[string]any{"id": id, "event": "email"})); r != "error: event must be an object" {
+	if r := tg.execute(ctx, threadCall("5", toolRunScript, map[string]any{"id": id, "event": "email"})); r != "error: event must be an object" {
 		t.Fatalf("non-object event: %q", r)
 	}
 
@@ -251,7 +247,7 @@ func TestThreadTargetScripts(t *testing.T) {
 		t.Fatalf("manual: %q", r)
 	}
 
-	if r := tg.runApproved(ctx, threadCall("8", toolRunScript, map[string]any{"id": id})); !strings.HasPrefix(r, "status: ok") || !strings.Contains(r, "hi manual") {
+	if r := tg.execute(ctx, threadCall("8", toolRunScript, map[string]any{"id": id})); !strings.HasPrefix(r, "status: ok") || !strings.Contains(r, "hi manual") {
 		t.Fatalf("run: %q", r)
 	}
 	r = tg.execute(ctx, threadCall("9", "get_script_runs", map[string]any{"id": id, "limit": 1}))
@@ -266,7 +262,7 @@ func TestThreadTargetScripts(t *testing.T) {
 	if results[0] != "ok" {
 		t.Fatalf("replace: %v", results)
 	}
-	if r := tg.runApproved(ctx, threadCall("11", "delete_script", map[string]any{"id": id})); !strings.HasPrefix(r, "ok: deleted script") {
+	if r := tg.execute(ctx, threadCall("11", "delete_script", map[string]any{"id": id})); !strings.HasPrefix(r, "ok: deleted script") {
 		t.Fatalf("delete: %q", r)
 	}
 	if r := tg.execute(ctx, threadCall("12", "get_script", map[string]any{"id": id})); !strings.HasPrefix(r, "error: no script") {
@@ -327,7 +323,7 @@ func TestThreadTargetApis(t *testing.T) {
 	if err != nil || len(a.Params) != 1 || a.Params[0].Name != "id" {
 		t.Fatalf("params after replace: %+v %v", a, err)
 	}
-	if r := tg.runApproved(ctx, threadCall("8", "delete_api", map[string]any{"id": id})); !strings.HasPrefix(r, "ok: deleted api") {
+	if r := tg.execute(ctx, threadCall("8", "delete_api", map[string]any{"id": id})); !strings.HasPrefix(r, "ok: deleted api") {
 		t.Fatalf("delete: %q", r)
 	}
 }
@@ -341,13 +337,13 @@ func TestThreadTargetDeleteDatabase(t *testing.T) {
 	ctx := context.Background()
 	tg := &threadTarget{s: s, userID: uid}
 
-	if r := tg.runApproved(ctx, threadCall("1", "delete_database", map[string]any{"id": dbID})); !strings.Contains(r, "still used by 1") {
+	if r := tg.execute(ctx, threadCall("1", "delete_database", map[string]any{"id": dbID})); !strings.Contains(r, "still used by 1") {
 		t.Fatalf("guarded delete: %q", r)
 	}
 	if _, err := s.db.Exec(ctx, `DELETE FROM dashboards WHERE id = $1`, dashID); err != nil {
 		t.Fatal(err)
 	}
-	if r := tg.runApproved(ctx, threadCall("2", "delete_database", map[string]any{"id": dbID})); !strings.HasPrefix(r, "ok: deleted database") {
+	if r := tg.execute(ctx, threadCall("2", "delete_database", map[string]any{"id": dbID})); !strings.HasPrefix(r, "ok: deleted database") {
 		t.Fatalf("delete: %q", r)
 	}
 }
@@ -476,10 +472,7 @@ func TestExecuteDatabaseSQL(t *testing.T) {
 		return threadCall(id, toolExecuteSQL, map[string]any{"database": testDBTitle, "sql": q})
 	}
 
-	if r := tg.execute(ctx, sql("0", "SELECT 1")); !strings.Contains(r, "approval") {
-		t.Fatalf("execute_sql must not run autonomously: %q", r)
-	}
-	out := tg.runApproved(ctx, sql("1", `
+	out := tg.execute(ctx, sql("1", `
 		ALTER TABLE db_agent_test ADD COLUMN note text;
 		CREATE INDEX db_agent_test_note_idx ON db_agent_test (note);
 		CREATE OR REPLACE FUNCTION db_agent_test_touch() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -502,7 +495,7 @@ func TestExecuteDatabaseSQL(t *testing.T) {
 		}
 	}
 
-	out = tg.runApproved(ctx, sql("2", `
+	out = tg.execute(ctx, sql("2", `
 		ALTER TABLE db_agent_test ADD COLUMN rolled_back int;
 		ALTER TABLE no_such_table ADD COLUMN y int;
 	`))
@@ -512,17 +505,17 @@ func TestExecuteDatabaseSQL(t *testing.T) {
 	if strings.Contains(tg.ephemeral(ctx), "rolled_back") {
 		t.Fatal("the earlier statement of a failed call must be rolled back")
 	}
-	if out := tg.runApproved(ctx, sql("3", `INSERT INTO db_agent_test (name) VALUES ('a'), ('b')`)); out != "INSERT 0 2" {
+	if out := tg.execute(ctx, sql("3", `INSERT INTO db_agent_test (name) VALUES ('a'), ('b')`)); out != "INSERT 0 2" {
 		t.Fatalf("insert tag: %q", out)
 	}
-	out = tg.runApproved(ctx, sql("4", `SELECT name, note FROM db_agent_test ORDER BY id`))
+	out = tg.execute(ctx, sql("4", `SELECT name, note FROM db_agent_test ORDER BY id`))
 	if !strings.HasPrefix(out, "2 row(s):") || !strings.Contains(out, `{"name":"a","note":null}`) {
 		t.Fatalf("select rows: %q", out)
 	}
-	if out := tg.runApproved(ctx, sql("5", "  ")); !strings.Contains(out, "must not be empty") {
+	if out := tg.execute(ctx, sql("5", "  ")); !strings.Contains(out, "must not be empty") {
 		t.Fatalf("empty sql: %q", out)
 	}
-	if out := tg.runApproved(ctx, threadCall("6", toolExecuteSQL, map[string]any{"database": "Nope", "sql": "SELECT 1"})); !strings.HasPrefix(out, "error: ") {
+	if out := tg.execute(ctx, threadCall("6", toolExecuteSQL, map[string]any{"database": "Nope", "sql": "SELECT 1"})); !strings.HasPrefix(out, "error: ") {
 		t.Fatalf("unknown database: %q", out)
 	}
 }
@@ -853,11 +846,11 @@ func TestThreadTargetGetEmailOnRuns(t *testing.T) {
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM scripts WHERE id = $1`, scriptID) })
 
 	// First run: nothing points a receipt at it.
-	if r := tg.runApproved(ctx, threadCall("2", toolRunScript, map[string]any{"id": scriptID})); !strings.HasPrefix(r, "status: ok") {
+	if r := tg.execute(ctx, threadCall("2", toolRunScript, map[string]any{"id": scriptID})); !strings.HasPrefix(r, "status: ok") {
 		t.Fatalf("run 1: %q", r)
 	}
 	// Second (latest) run: linked to a receipt below.
-	if r := tg.runApproved(ctx, threadCall("3", toolRunScript, map[string]any{"id": scriptID})); !strings.HasPrefix(r, "status: ok") {
+	if r := tg.execute(ctx, threadCall("3", toolRunScript, map[string]any{"id": scriptID})); !strings.HasPrefix(r, "status: ok") {
 		t.Fatalf("run 2: %q", r)
 	}
 	var runID int64
@@ -948,7 +941,7 @@ func TestThreadTargetGetInboundEmails(t *testing.T) {
 	}
 
 	// A run to link a receipt to.
-	if r := tg.runApproved(ctx, threadCall("3", toolRunScript, map[string]any{"id": scriptID})); !strings.HasPrefix(r, "status: ok") {
+	if r := tg.execute(ctx, threadCall("3", toolRunScript, map[string]any{"id": scriptID})); !strings.HasPrefix(r, "status: ok") {
 		t.Fatalf("run: %q", r)
 	}
 	var runID int64
@@ -1069,7 +1062,6 @@ func TestAgentToolTable(t *testing.T) {
 	if len(tools) != len(want) {
 		t.Fatalf("%d tools declared, want %d", len(tools), len(want))
 	}
-	tg := &threadTarget{}
 	for i, tool := range tools {
 		name := tool.Function.Name
 		if name != want[i] {
@@ -1085,15 +1077,116 @@ func TestAgentToolTable(t *testing.T) {
 		if !json.Valid([]byte(entry.params)) {
 			t.Errorf("%s: params is not valid JSON", name)
 		}
-		// A gated tool never runs unapproved, and only a gated one takes an
-		// approval.
-		call := threadCall("x", name, map[string]any{})
-		if gated[name] {
-			if r := tg.execute(context.Background(), call); !strings.Contains(r, "requires user approval") {
-				t.Errorf("%s ran without approval: %s", name, r)
-			}
-		} else if r := tg.runApproved(context.Background(), call); !strings.Contains(r, "does not take an approval") {
-			t.Errorf("%s accepted an approval: %s", name, r)
+	}
+}
+
+// gatedTurn runs one turn in which the model's first answer is calls, and
+// its next (if the turn gets that far) is plain text. It returns the turn and
+// how many times the model was asked.
+func gatedTurn(t *testing.T, tg *threadTarget, transcript []ChatMessage, approvals []agentApproval, calls []ChatToolCall) (agentTurn, int32) {
+	t.Helper()
+	asked := fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []ChatMessage `json:"messages"`
 		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("upstream request: %v", err)
+		}
+		delta := map[string]any{"role": "assistant", "content": "done"}
+		finish := "stop"
+		// The model calls its tools once: when no tool has answered yet.
+		answered := false
+		for _, m := range req.Messages {
+			answered = answered || m.Role == "tool"
+		}
+		if !answered && calls != nil {
+			tcs := []map[string]any{}
+			for i, c := range calls {
+				tcs = append(tcs, map[string]any{"index": i, "id": c.ID, "type": "function", "function": c.Function})
+			}
+			delta = map[string]any{"role": "assistant", "tool_calls": tcs}
+			finish = "tool_calls"
+		}
+		chunk, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": delta, "finish_reason": finish}}})
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n", chunk)
+	})
+	turn, err := runAgentTurn(context.Background(), tg, transcript, approvals, func(string) {}, func([]ChatMessage) error { return nil })
+	if err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	return turn, asked.Load()
+}
+
+// TestGatedToolsWaitForApproval pins the one place consent is enforced: the
+// loop. Whatever gated tool the model calls, the turn pauses with the call
+// unanswered — it did not run — while a plain tool beside it does run. Then,
+// on a real script: a denial leaves it alone, an approval deletes it, and a
+// verdict for anything but a pending gated call is refused.
+func TestGatedToolsWaitForApproval(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	ctx := context.Background()
+	tg := &threadTarget{s: s, userID: uid}
+	t.Setenv("DEEPINFRA_API_KEY", "test")
+	t.Setenv("AGENT_MODEL", "test")
+	hello := "go"
+	start := []ChatMessage{{Role: "user", Content: &hello}}
+
+	for _, tool := range agentTools {
+		if !tool.gated {
+			continue
+		}
+		calls := []ChatToolCall{
+			threadCall("plain", "get_script", map[string]any{"id": 0}),
+			threadCall("gated", tool.name, map[string]any{"id": 0}),
+		}
+		turn, asked := gatedTurn(t, tg, start, nil, calls)
+		if turn.Outcome != turnAwaitingApproval || asked != 1 {
+			t.Fatalf("%s: outcome %v after %d model calls, want a pause after 1", tool.name, turn.Outcome, asked)
+		}
+		var answeredIDs []string
+		for _, m := range turn.Transcript {
+			if m.Role == "tool" {
+				answeredIDs = append(answeredIDs, m.ToolCallID)
+			}
+		}
+		if len(answeredIDs) != 1 || answeredIDs[0] != "plain" {
+			t.Fatalf("%s: answered calls %v, want only the plain one", tool.name, answeredIDs)
+		}
+		if p := pendingApprovals(tg, turn.Transcript); len(p) != 1 || p[0].ToolCallID != "gated" {
+			t.Fatalf("%s: pending %+v, want the gated call", tool.name, p)
+		}
+	}
+
+	var scriptID int64
+	if err := s.db.QueryRow(ctx, `INSERT INTO scripts (title, code, user_id) VALUES ('Gate', 'function main() {}', $1) RETURNING id`, uid).Scan(&scriptID); err != nil {
+		t.Fatal(err)
+	}
+	exists := func() bool {
+		var n int
+		if err := s.db.QueryRow(ctx, `SELECT count(*) FROM scripts WHERE id = $1`, scriptID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 1
+	}
+	del := []ChatToolCall{threadCall("del", "delete_script", map[string]any{"id": scriptID})}
+	paused, _ := gatedTurn(t, tg, start, nil, del)
+	if paused.Outcome != turnAwaitingApproval || !exists() {
+		t.Fatalf("an unapproved delete: outcome %v, script exists %v", paused.Outcome, exists())
+	}
+
+	for _, id := range []string{"nope", "plain"} {
+		tr := append([]ChatMessage{}, paused.Transcript...)
+		if _, err := resolveApprovals(ctx, tg, &tr, []agentApproval{{ToolCallID: id, Approved: true}}, func(string) {}); err == nil {
+			t.Fatalf("a verdict for %q, which is not a pending gated call, was accepted", id)
+		}
+	}
+
+	denied, _ := gatedTurn(t, tg, paused.Transcript, []agentApproval{{ToolCallID: "del", Approved: false, Reason: "no"}}, nil)
+	if denied.Outcome != turnFinished || !exists() {
+		t.Fatalf("a denied delete: outcome %v, script exists %v", denied.Outcome, exists())
+	}
+	approved, _ := gatedTurn(t, tg, paused.Transcript, []agentApproval{{ToolCallID: "del", Approved: true}}, nil)
+	if approved.Outcome != turnFinished || exists() {
+		t.Fatalf("an approved delete: outcome %v, script exists %v", approved.Outcome, exists())
 	}
 }

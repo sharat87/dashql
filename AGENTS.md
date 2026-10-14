@@ -313,7 +313,12 @@ work.
   (`dashboard_actions.go`). The third argument is the table's options
   object, and any future table option becomes a key in it, not another
   argument. Each action is one write statement whose `$names` are columns of the table,
-  bound from the row acted on. The widget also carries `edit`, which is
+  bound from the row acted on. What the page is sent is narrower than what
+  the code returned (`dashboardWidget.MarshalJSON`): a table's `db`, `sql`
+  and action statements never leave the server — the page gets `id`,
+  `canDelete`, `canEdit` and `edit`. (The same GET still carries the
+  dashboard's `code`, which holds all of it; that is the next thing to
+  withhold from a viewer who may not edit.) The widget also carries `edit`, which is
   derived, never authored: the update's `$names` before `WHERE`, which are
   the edit form's fields. The view shows a checkbox column and, at `lg`
   width, per-row edit/delete buttons. On a phone you select rows, and the
@@ -644,7 +649,10 @@ work.
   the model, the dispatch, the gate and the labels all derive from that
   table, so a new tool is one entry (`TestAgentToolTable` pins the names
   and the gated set). Consent-gated tools never run without an approval
-  on a resume request. `runAgentTurn` runs one turn and reports progress
+  on a resume request, and the loop is the ONE place that holds:
+  `runAgentTurn` sets a gated call aside and `resolveApprovals` runs it
+  only on a verdict for a pending gated call. `execute` does not check
+  again; `TestGatedToolsWaitForApproval` pins it for every gated tool. `runAgentTurn` runs one turn and reports progress
   (an LLM call in flight, a tool about to run — labelled by the target's
   `describeCall`) to a callback, which the chat endpoint keeps as the
   turn's current step and streams.

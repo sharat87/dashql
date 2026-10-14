@@ -49,6 +49,9 @@ const dashboardDataMaxRows = 1000
 //
 // ID names the widget to the view page's calls (/run, /export, /action). It
 // is derived, never authored — see widgetID.
+//
+// The json tags are how a widget is read from what main() returned. What the
+// page is sent is narrower — see MarshalJSON.
 type dashboardWidget struct {
 	ID      string   `json:"id"`
 	Type    string   `json:"type"`
@@ -60,6 +63,22 @@ type dashboardWidget struct {
 	Text    string   `json:"text,omitempty"`
 	Columns []string `json:"columns,omitempty"`
 	Rows    [][]any  `json:"rows,omitempty"`
+}
+
+// MarshalJSON is a widget as the page gets it. A table's database, SQL and
+// action statements stay on the server: the page names a table by ID and
+// needs only to know which actions it has.
+func (w dashboardWidget) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		ID        string   `json:"id"`
+		Type      string   `json:"type"`
+		CanDelete bool     `json:"canDelete,omitempty"`
+		CanEdit   bool     `json:"canEdit,omitempty"`
+		Edit      []string `json:"edit,omitempty"`
+		Text      string   `json:"text,omitempty"`
+		Columns   []string `json:"columns,omitempty"`
+		Rows      [][]any  `json:"rows,omitempty"`
+	}{w.ID, w.Type, w.Delete != "", w.Update != "", w.Edit, w.Text, w.Columns, w.Rows})
 }
 
 // dashboardScriptResult is the normalized outcome of evaluating a dashboard's

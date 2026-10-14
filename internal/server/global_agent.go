@@ -329,7 +329,7 @@ func threadSystemPrompt() string {
 // params — a JSON schema), whether it needs the user's consent, how it runs
 // and how a call to it is labelled. Everything about a tool derives from its
 // entry in agentTools: the list sent upstream (threadTools), the dispatch
-// (runTool), the consent gate (needsApproval) and the labels (describeCall,
+// (execute), the consent gate (needsApproval) and the labels (describeCall,
 // describePending).
 type agentTool struct {
 	name, desc, params string
@@ -1087,29 +1087,13 @@ func (a threadArgs) strings(key string) []string {
 // --- execution --------------------------------------------------------------
 
 // execute runs one tool call. Every write persists itself; the result is
-// what the model reads.
-// execute runs a call the loop may run on its own. A gated tool never runs
-// here: the loop pauses before reaching it, and runTool refuses it.
+// what the model reads. It does not ask whether the tool is consent-gated:
+// that is the loop's job (runAgentTurn sets a gated call aside, and
+// resolveApprovals runs it only on the user's verdict).
 func (t *threadTarget) execute(ctx context.Context, call ChatToolCall) string {
-	return t.runTool(ctx, call, false)
-}
-
-// runApproved runs a call the user approved — the only way a gated tool runs.
-func (t *threadTarget) runApproved(ctx context.Context, call ChatToolCall) string {
-	return t.runTool(ctx, call, true)
-}
-
-// runTool is the one dispatch: the tool by name, refused unless its gate
-// matches how the call got here.
-func (t *threadTarget) runTool(ctx context.Context, call ChatToolCall, approved bool) string {
 	tool := agentToolByName[call.Function.Name]
-	switch {
-	case tool == nil:
+	if tool == nil {
 		return "error: unknown tool"
-	case tool.gated && !approved:
-		return "error: this tool requires user approval and cannot run autonomously"
-	case !tool.gated && approved:
-		return "error: this tool does not take an approval"
 	}
 	args, ok := parseThreadArgs(call)
 	if !ok {
@@ -1403,7 +1387,7 @@ func (t *threadTarget) getScriptStorage(ctx context.Context, args threadArgs) st
 }
 
 // setScriptStorage writes keys into a script's $storage; consent-gated,
-// reached only through runApproved.
+// reached only through resolveApprovals.
 func (t *threadTarget) setScriptStorage(ctx context.Context, args threadArgs) string {
 	id, _ := args.id()
 	if _, err := t.s.fetchScript(ctx, t.userID, id); err != nil {

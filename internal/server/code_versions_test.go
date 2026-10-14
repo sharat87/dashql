@@ -90,7 +90,7 @@ func TestCodeVersions(t *testing.T) {
 	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM code_versions WHERE script_id = $1`, scriptID).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("versions before delete: %d (%v)", n, err)
 	}
-	if r := tg.runApproved(ctx, threadCall("9", "delete_script", map[string]any{"id": scriptID})); !strings.HasPrefix(r, "ok: deleted script") {
+	if r := tg.execute(ctx, threadCall("9", "delete_script", map[string]any{"id": scriptID})); !strings.HasPrefix(r, "ok: deleted script") {
 		t.Fatalf("delete: %q", r)
 	}
 	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM code_versions WHERE script_id = $1`, scriptID).Scan(&n); err != nil || n != 0 {
