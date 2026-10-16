@@ -148,7 +148,8 @@ func (s *Server) userConnections(ctx context.Context, userID int64) ([]Connectio
 
 // listConnections handles GET /api/connections: the connections, and the
 // OAuth providers this server knows with whether each is configured (its
-// client id and secret are set), which is what the page offers to connect.
+// client id and secret are set), which is what the page offers to connect,
+// and the two variables that configure it, which the page names when not.
 func (s *Server) listConnections(w http.ResponseWriter, r *http.Request) {
 	list, err := s.userConnections(r.Context(), currentUser(r).ID)
 	if err != nil {
@@ -156,13 +157,19 @@ func (s *Server) listConnections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type provider struct {
-		ID         string `json:"id"`
-		Name       string `json:"name"`
-		Configured bool   `json:"configured"`
+		ID         string   `json:"id"`
+		Name       string   `json:"name"`
+		Configured bool     `json:"configured"`
+		Env        []string `json:"env"`
 	}
 	providers := []provider{}
 	for _, p := range oauthProviders {
-		providers = append(providers, provider{ID: p.ID, Name: p.Name, Configured: p.configured()})
+		providers = append(providers, provider{
+			ID:         p.ID,
+			Name:       p.Name,
+			Configured: p.configured(),
+			Env:        []string{p.env + "_CLIENT_ID", p.env + "_CLIENT_SECRET"},
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"connections": list, "providers": providers})
 }

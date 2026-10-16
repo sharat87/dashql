@@ -365,6 +365,8 @@ a, button, .btn, [role="button"], label, summary
 	font-size: calc(1.3rem + 0.6vw) !important
 .h5
 	font-size: 1.25rem !important
+.h6
+	font-size: 1rem !important
 
 .small
 	font-size: .875rem !important
@@ -541,6 +543,19 @@ a, button, .btn, [role="button"], label, summary
 	margin-bottom: .5rem
 	font-weight: 500
 
+// A fieldset groups a radio list under its legend, which reads as a label.
+fieldset
+	min-width: 0
+	margin: 0
+	padding: 0
+	border: 0
+
+legend
+	float: left
+	width: 100%
+	padding: 0
+	font-size: inherit
+
 .form-control
 	display: block
 	width: 100%
@@ -641,6 +656,33 @@ a, button, .btn, [role="button"], label, summary
 		border-color: color-mix(in srgb, var(--primary) 40%, var(--border-color))
 		box-shadow: 0 0 0 .25rem color-mix(in srgb, var(--primary) 25%, transparent)
 		outline: 0
+
+	&[type="radio"]
+		border-radius: 50%
+		&:checked
+			background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'><circle r='2' fill='%23fff'/></svg>")
+
+	&:disabled
+		opacity: .5
+
+// One option of a radio list drawn as a bordered row, the whole row its
+// label (the Connections page's "what it holds" list): the checked row is
+// outlined, a disabled one is muted. A list of these grows by a row per
+// option, which is why it is used where options are added over time.
+.choice
+	display: flex
+	align-items: flex-start
+	gap: .75rem
+	padding: .5rem .75rem
+	border: var(--border-width) solid var(--border-color)
+	border-radius: var(--border-radius)
+	cursor: pointer
+	&:has(:checked)
+		border-color: var(--primary)
+		background-color: color-mix(in srgb, var(--primary) 6%, transparent)
+	&:has(:disabled)
+		cursor: default
+		color: var(--secondary-color)
 
 // A fixed prefix glued to the left of a text input, so a value that is only
 // the tail of something bigger is edited inside the whole it belongs to (the

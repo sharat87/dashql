@@ -49,11 +49,13 @@ export interface Connection {
 }
 
 // An OAuth provider the server knows. `configured` is false while the server
-// lacks its client id and secret, and then it cannot be connected.
+// lacks its client id and secret — the two variables in `env` — and then it
+// cannot be connected.
 export interface ConnectionProvider {
 	id: string
 	name: string
 	configured: boolean
+	env: string[]
 }
 
 // A widget is one item of a dashboard's rendered output, in order. A "table"

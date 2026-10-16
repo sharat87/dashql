@@ -8,7 +8,7 @@ import {
 	listConnections,
 	startConnectionOAuth,
 } from "./lib/api"
-import { SharedAccount, sharedAccount } from "./lib/connections"
+import { connectionIcon, SharedAccount, sharedAccount } from "./lib/connections"
 import { errorMessage } from "./lib/errors"
 
 // ConnectCard is what the agent's request_connection call looks like in the
@@ -144,7 +144,7 @@ export function ConnectCard({
 					})
 				}
 			>
-				<i class="bi bi-plug" />
+				<i class={`bi ${connectionIcon("oauth", p.id)}`} />
 				Connect {p.name}
 			</button>
 		</div>,

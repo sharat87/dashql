@@ -229,7 +229,8 @@ work.
     without rows. Any failure is a `400` with the message and rolls the whole
     call back; another user's database is a `404`.
   - Connections: `GET /api/connections` (`{connections, providers}` —
-    `providers` is every OAuth provider with `configured`), `POST
+    `providers` is every OAuth provider with `configured` and `env`, the
+    two variables that configure it), `POST
     /api/connections` `{title, secret}` (a key connection; the key is at
     least 8 characters), `GET|PUT|DELETE /api/connections/{id}` (the PUT
     takes `{title, secret?}`, a blank secret keeping the stored one and a
@@ -553,9 +554,14 @@ work.
   server needs) and the catalog lists what is connectable. It does not wait:
   code naming a connection that does not exist yet saves, so the agent
   writes the code first and requests the connection last.
-- The page is `/connections` (`ConnectionsPage.tsx`): the list, an API-key
-  form, and a Connect control per configured provider; an unconfigured one
-  is shown as unavailable with the variables it needs.
+- The page is `/connections` (`ConnectionsPage.tsx`): the list and ONE
+  New connection button, whose dialog first asks what the connection holds
+  — an API key, or one row per OAuth provider (`.choice` radio rows; an
+  unconfigured provider is a disabled row naming its `env` variables). A
+  new provider is a row in that dialog, never another button on the page.
+  Each row's single Edit dialog holds the rest: rename and, for a key, a
+  replacement key in one form, Reconnect for an OAuth grant, and Delete
+  (disabled while code uses it; the server's `409` is the real guard).
 
 ## The agent
 

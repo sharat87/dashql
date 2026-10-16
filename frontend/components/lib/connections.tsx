@@ -1,4 +1,27 @@
-import type { Connection } from "../../types"
+import type { Connection, ConnectionProvider } from "../../types"
+
+// The bootstrap-icons glyph of each provider that has one; any other
+// provider, and every API key, gets a generic one.
+const providerIcons: Record<string, string> = {
+	dropbox: "bi-dropbox",
+	google: "bi-google",
+}
+
+export function connectionIcon(kind: "key" | "oauth", provider: string) {
+	if (kind === "key") return "bi-key"
+	return providerIcons[provider] ?? "bi-plug"
+}
+
+// credentialLabel says what a connection holds: "API key", or the provider
+// and the account it granted.
+export function credentialLabel(
+	providers: ConnectionProvider[],
+	c: Connection,
+): string {
+	if (c.kind === "key") return "API key"
+	const name = providers.find((p) => p.id === c.provider)?.name ?? c.provider
+	return c.account ? `${name} · ${c.account}` : name
+}
 
 // sharedAccount lists the other OAuth connections granted by the same
 // provider account as `c`. Two titles on one account can be on purpose, so
