@@ -1,0 +1,27 @@
+# Marketing assets
+
+Screenshots of a real local instance, and drafts. Nothing here is built or
+served.
+
+- `demo-shop.sql`: the fake coffee shop the screenshots show. Every name is
+  generated.
+- `*.png`: taken in the `demo@dashql.local` workspace (dev build; password
+  `devdevdev`), with `demo_shop` added as the database titled `Shop`.
+  Everything in them was built by the agent from one or two plain requests.
+- `blog-agent-guardrails.md`: a draft post on what keeps the agent safe to
+  hand real work.
+
+To retake them:
+
+    createdb demo_shop && psql demo_shop -f marketing/demo-shop.sql
+    make dev   # sign up demo@dashql.local, add demo_shop as "Shop"
+
+| File | What it shows |
+| --- | --- |
+| `landing.png` | The signed-out landing page |
+| `agent-builds-dashboard.png` | One request → a three-table sales dashboard |
+| `dashboard-actions.png` | The chase list, with per-row edit |
+| `dashboard-phone.png` | The same dashboard at phone width |
+| `agent-asks-approval.png` | The agent asking before it creates a table |
+| `script-scheduled.png` | A daily FX-rates script, its first run and schedule |
+| `api-from-sql.png` | An HTTP endpoint from one SELECT, key and curl example |
