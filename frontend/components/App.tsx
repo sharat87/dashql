@@ -10,6 +10,7 @@ import { DashboardsPage } from "./DashboardsPage"
 import { ConnectionsPage } from "./ConnectionsPage"
 import { DatabaseForm } from "./DatabaseForm"
 import { HomePage } from "./HomePage"
+import { isLegalPath, LandingPage, LegalPage } from "./PublicPages"
 import { DatabasesPage } from "./DatabasesPage"
 import { ForgotPassword } from "./ForgotPassword"
 import { Login } from "./Login"
@@ -98,20 +99,24 @@ export function App() {
 	}, [path])
 
 	// Keep the URL and auth state in sync: bounce signed-out visitors to
-	// /login, and signed-in visitors away from the auth pages. The pages
+	// /login (except from the landing and policy pages), and signed-in
+	// visitors away from the auth pages. The pages
 	// reached from an emailed link (/reset, /verify) are exempt both ways —
 	// whoever clicks the link may or may not be signed in, and the page has to
 	// render either way.
 	const authPage = path === "/login" || path === "/signup" || path === "/forgot"
 	const linkPage = path === "/reset" || path === "/verify"
+	// The policy pages read the same signed in or out; a signed-out `/` is the
+	// landing page.
+	const legalPage = isLegalPath(path)
 	useEffect(() => {
 		if (user === "loading") return
-		if (user === null && !authPage && !linkPage) {
+		if (user === null && !authPage && !linkPage && !legalPage && path !== "/") {
 			navigate("/login")
 		} else if (user !== null && authPage) {
 			navigate("/")
 		}
-	}, [user, authPage, linkPage])
+	}, [user, authPage, linkPage, legalPage, path])
 
 	if (user === "loading") {
 		return (
@@ -119,6 +124,14 @@ export function App() {
 				<div class="spinner-border text-primary" role="status" />
 			</div>
 		)
+	}
+
+	if (legalPage) {
+		return <LegalPage path={path} signedIn={user !== null} />
+	}
+
+	if (user === null && path === "/") {
+		return <LandingPage />
 	}
 
 	if (authPage) {
@@ -349,7 +362,8 @@ function MobileDrawer({
 // sidebar; this decides which page renders in the content pane from the bare
 // pathname. There is no router library — just a handful of patterns. The
 // pages outside the shell are matched in App itself, before it renders: the
-// signed-out ones (/login, /signup, /forgot), the emailed-link ones that
+// public ones (the signed-out `/` landing, /privacy, /terms, /security),
+// the signed-out ones (/login, /signup, /forgot), the emailed-link ones that
 // work in either auth state (/reset, /verify), and the verify-pending gate.
 function ProtectedContent({ path, user }: { path: string; user: User }) {
 	// Account page (change password).

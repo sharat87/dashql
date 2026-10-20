@@ -9,6 +9,10 @@ You configure your databases once. After that everything is authored inside
 the product, in SQL and JavaScript, with an assistant that can write it for
 you.
 
+Signed out, `/` is a short landing page. The Privacy, Terms and Security
+pages (`/privacy`, `/terms`, `/security`, text in
+`frontend/components/legal.ts`) are public.
+
 Signing in lands on **Home**: the enabled scripts whose last run failed,
 each with its error and a "Fix with agent" link that hands that run to the
 agent, then your dashboards and your scripts.

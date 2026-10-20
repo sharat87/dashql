@@ -93,6 +93,13 @@ export function Login({ mode, onAuthenticated }: LoginProps) {
 					{loading ? "Please wait…" : mode === "login" ? "Log in" : "Sign up"}
 				</button>
 
+				{mode === "signup" && (
+					<p class="small text-body-secondary mb-0">
+						By signing up you agree to the <a href="/terms">Terms</a> and the{" "}
+						<a href="/privacy">Privacy Policy</a>.
+					</p>
+				)}
+
 				{/* Small links under the button, left-aligned like everything
 				    else on the page; they wrap onto two lines on a narrow phone
 				    rather than squeezing side by side. */}

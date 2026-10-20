@@ -27,6 +27,8 @@ Update the docs when a change touches any of:
   whether a secret is hashed or stored as itself, which is the kind of trade
   that must stay written down where it can be argued with.
 - **The API contract** — a new endpoint, a changed shape, a changed status.
+- **What is stored, kept or sent to a third party** — the public policy
+  pages (`frontend/components/legal.ts`) promise it to users.
 - **A retired feature.** This is the one that rots hardest: deleting the code
   is only half of it. Grep both files for the feature's name, its tables, and
   its columns, and remove what no longer exists.
@@ -755,6 +757,14 @@ work.
   scripts side by side. It reads only the two list endpoints (the scripts
   list's `lastRun` carries the run's `id` and `error` for it) and refetches
   on `dashql:changed`. Databases live at `/databases` only.
+- Signed out, `/` is the landing page instead (`LandingPage`,
+  `PublicPages.tsx`): what DashQL is, in a few lines, and the way in. Keep it
+  short. `/privacy`, `/terms` and `/security` (`LegalPage`) read the same
+  signed in or out. Their text is `frontend/components/legal.ts`, and every
+  claim in it describes what the code does: what is stored, which third
+  party receives what (DeepInfra gets what the agent reads), how long things
+  are kept. A change to any of those fixes `legal.ts` in the same commit,
+  like these docs, and bumps `LEGAL_UPDATED`.
 - When a form is opened, focus its first input once it's ready (not while the
   edit-mode loading gate is up). Wire a ref on the first field and focus it in
   a `useEffect` gated on `!loading`; see `DatabaseForm`, or `useFocusWhen`
