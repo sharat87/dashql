@@ -640,3 +640,19 @@ func TestConnectionTag(t *testing.T) {
 		t.Fatalf("nil provider: %v", r.Err)
 	}
 }
+
+// TestCheckAwaitHint: await in a plain function is a syntax error goja
+// reports as an unexpected identifier; the message names the cause.
+func TestCheckAwaitHint(t *testing.T) {
+	err := Check("function main() {\n  const r = await fetch(\"https://example.com\")\n}")
+	if err == nil || !strings.Contains(err.Error(), "declare async function main") {
+		t.Fatalf("got %v, want the async hint", err)
+	}
+	if err := Check("async function main() {\n  const r = await fetch(\"https://example.com\")\n}"); err != nil {
+		t.Fatalf("async main: %v", err)
+	}
+	// A syntax error with nothing to do with await gets no hint.
+	if err := Check("function main() { return ) }"); err == nil || strings.Contains(err.Error(), "async") {
+		t.Fatalf("got %v, want a plain syntax error", err)
+	}
+}

@@ -60,6 +60,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -298,7 +299,13 @@ func Check(code string) error {
 func compile(code string) (*goja.Program, error) {
 	prog, err := goja.Compile("script.js", "(async () => {"+code+"\n})()", false)
 	if err != nil {
-		return nil, fmt.Errorf("syntax error: %s", cleanCompileError(err))
+		msg := cleanCompileError(err)
+		// await in a plain function compiles as an unexpected identifier,
+		// which says nothing of the cause.
+		if awaitWord.MatchString(code) && !asyncFunction.MatchString(code) {
+			msg += " — await is only allowed inside an async function: declare async function main(…)"
+		}
+		return nil, fmt.Errorf("syntax error: %s", msg)
 	}
 	return prog, nil
 }
@@ -355,6 +362,11 @@ func formatThrown(v goja.Value) string {
 
 // cleanCompileError strips goja's "SyntaxError: script.js: " prefix noise so
 // the message reads as "Line 3:5 Unexpected token".
+var (
+	awaitWord     = regexp.MustCompile(`\bawait\b`)
+	asyncFunction = regexp.MustCompile(`\basync\s+function\b|\basync\s*\(|\basync\s+\w+\s*=>`)
+)
+
 func cleanCompileError(err error) string {
 	msg := err.Error()
 	msg = strings.TrimPrefix(msg, "SyntaxError: ")

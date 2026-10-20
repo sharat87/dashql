@@ -1723,17 +1723,21 @@ func (t *threadTarget) getApi(ctx context.Context, args threadArgs) string {
 // saveScript, saveApi), which verify and persist. Nothing is checked here
 // that a form's save would not check too.
 
-// saveErrText is a save function's error as a tool result.
+// saveErrText is a save function's error as a tool result. A refusal saves
+// nothing, and says so: told only "verification failed", the model has gone
+// on to undo an edit that never landed.
 func saveErrText(err error, kind string) string {
 	var se *saveError
 	if errors.As(err, &se) {
 		if se.verify {
-			return "error: verification failed: " + se.msg
+			return "error: verification failed: " + se.msg + savedNothing
 		}
-		return "error: " + se.msg
+		return "error: " + se.msg + savedNothing
 	}
 	return notFoundOr(err, kind)
 }
+
+const savedNothing = " (nothing was saved; the saved version is unchanged)"
 
 func (t *threadTarget) dashboardSaved(verb string, d *Dashboard) string {
 	t.remember("dashboard", d.ID, d.Title)
