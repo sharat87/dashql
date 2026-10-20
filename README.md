@@ -264,9 +264,11 @@ DDL on demand.
 
 It creates and edits dashboards, scripts and APIs through the *same*
 verify-then-persist path the forms use, so it cannot save something the UI
-would have rejected. Three things need your explicit approval before they
-run: `execute_sql` (any SQL, DDL included), running a script, and deleting
-anything. It never creates or edits a database connection — credentials stay
+would have rejected. Changing things needs your explicit approval before it
+runs: `execute_sql` (any SQL, DDL included), running a script, setting a
+script's `$storage`, and deleting anything. Reading doesn't: `query_sql`
+runs one statement in a read-only transaction, so Postgres itself refuses
+any write in it. It never creates or edits a database connection — credentials stay
 on the Databases page — though with your approval it can remove one nothing
 uses any more.
 

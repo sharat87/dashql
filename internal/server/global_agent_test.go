@@ -518,6 +518,29 @@ func TestExecuteDatabaseSQL(t *testing.T) {
 	if out := tg.execute(ctx, threadCall("6", toolExecuteSQL, map[string]any{"database": "Nope", "sql": "SELECT 1"})); !strings.HasPrefix(out, "error: ") {
 		t.Fatalf("unknown database: %q", out)
 	}
+
+	// query_sql reads without approval, and nothing it is handed can write:
+	// not a plain write, not a COMMIT that would end the read-only
+	// transaction, not a data-modifying CTE.
+	query := func(id, q string) string {
+		return tg.execute(ctx, threadCall(id, toolQuerySQL, map[string]any{"database": testDBTitle, "sql": q}))
+	}
+	if out := query("q1", `SELECT name FROM db_agent_test ORDER BY id`); out != `2 row(s):
+[{"name":"a"},{"name":"b"}]` {
+		t.Fatalf("query rows: %q", out)
+	}
+	for _, q := range []string{
+		`INSERT INTO db_agent_test (name) VALUES ('w')`,
+		`COMMIT; INSERT INTO db_agent_test (name) VALUES ('w')`,
+		`WITH x AS (INSERT INTO db_agent_test (name) VALUES ('w') RETURNING id) SELECT * FROM x`,
+	} {
+		if out := query("q2", q); !strings.HasPrefix(out, "error: ") {
+			t.Fatalf("query_sql must refuse %q, got %q", q, out)
+		}
+	}
+	if out := query("q3", `SELECT count(*) AS n FROM db_agent_test`); !strings.Contains(out, `"n":2`) {
+		t.Fatalf("a refused write must leave nothing behind: %q", out)
+	}
 }
 
 // TestThreadFocus: a thread opened from an entity's page carries that
@@ -1052,7 +1075,7 @@ func TestAgentToolTable(t *testing.T) {
 		"get_api_calls", "run_dashboard", "get_code_history", "get_code_version", "get_table_schema",
 		"create_dashboard", "update_dashboard", "create_script", "update_script", "create_api", "update_api",
 		"replace_in_code",
-		"execute_sql", "run_script", "delete_dashboard", "delete_script", "delete_api", "delete_database",
+		"query_sql", "execute_sql", "run_script", "delete_dashboard", "delete_script", "delete_api", "delete_database",
 	}
 	gated := map[string]bool{
 		"set_script_storage": true, "execute_sql": true, "run_script": true,

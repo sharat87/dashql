@@ -293,17 +293,20 @@ func threadSystemPrompt() string {
 	b.WriteString("for what it records, e.g. report-error. Renaming moves a live URL, so never rename one unless asked.\n")
 	b.WriteString("- Every SQL change is verified by preparing it against the database — never executed, so verifying ")
 	b.WriteString("writes nothing — and there is no way to test the API by calling it. To check a read API's results, ")
-	b.WriteString("run its SELECT with execute_sql. Keep the title and ")
+	b.WriteString("run its SELECT with query_sql. Keep the title and ")
 	b.WriteString("description accurate for what the SQL does.\n\n")
 
-	b.WriteString("SQL AND DATABASES (execute_sql, get_table_schema, delete_database)\n")
-	b.WriteString("- execute_sql runs any SQL against one database, by title: a SELECT to inspect data, DML, or DDL ")
+	b.WriteString("SQL AND DATABASES (query_sql, execute_sql, get_table_schema, delete_database)\n")
+	b.WriteString("- query_sql reads: one statement in a read-only transaction, no approval needed. Use it for every ")
+	b.WriteString("look at data. Whether a table or column exists is already in the schema index under # WORKSPACE; ")
+	b.WriteString("don't query for it.\n")
+	b.WriteString("- execute_sql changes things and needs approval: DML, or DDL ")
 	b.WriteString("(ALTER TABLE, CREATE INDEX, CREATE TRIGGER, CREATE OR REPLACE FUNCTION, DROP …). A call may hold ")
 	b.WriteString("several statements; they run in ONE transaction, all or nothing, so a multi-step change (add a ")
 	b.WriteString("column, backfill it, set it NOT NULL) is one call. Never write BEGIN, COMMIT or ROLLBACK. Statements ")
 	b.WriteString("that can't run inside a transaction (CREATE INDEX CONCURRENTLY, ALTER TYPE … ADD VALUE, VACUUM) ")
 	b.WriteString("aren't possible here — say so and give the user the statement.\n")
-	b.WriteString("- Inspect data with small SELECTs: distinct values, a few sample rows, key formats. Always LIMIT.\n")
+	b.WriteString("- Inspect data with small query_sql SELECTs: distinct values, a few sample rows, key formats. Always LIMIT.\n")
 	b.WriteString("- These are real databases that dashboards, APIs and scripts read and write. Prefer changes that ")
 	b.WriteString("keep existing data and queries working; spell out the consequence before anything destructive ")
 	b.WriteString("(DROP, TRUNCATE, DELETE or UPDATE without WHERE, changing a column's type). Never run a destructive ")
@@ -588,8 +591,15 @@ func buildAgentTools() []agentTool {
 			label: entityLabeller("Editing", ""),
 		},
 		{
+			name:   toolQuerySQL,
+			desc:   "Read from one of the user's databases, by title: ONE SELECT (or WITH, VALUES, SHOW, EXPLAIN) run in a read-only transaction, first 20 rows returned. Runs without asking, so use it for every look at data. Anything that writes fails here; that is execute_sql's job.",
+			params: `{"type":"object","properties":{"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},"sql":{"type":"string","description":"Exactly one Postgres statement. LIMIT it."}},"required":["database","sql"]}`,
+			run:    (*threadTarget).querySQL,
+			label:  func(t *threadTarget, args threadArgs) string { return "Querying " + args.text("database") },
+		},
+		{
 			name:   toolExecuteSQL,
-			desc:   "Run SQL against one of the user's databases, by title: a SELECT to inspect data (first 20 rows returned), DML, or DDL. May hold several statements; they run in one transaction, all or nothing. Never runs without the user's approval; if they deny it, adjust and do not retry the same SQL.",
+			desc:   "Change one of the user's databases, by title: DML or DDL (a SELECT in it returns its first 20 rows, but reading belongs in query_sql, which needs no approval). May hold several statements; they run in one transaction, all or nothing. Never runs without the user's approval; if they deny it, adjust and do not retry the same SQL.",
 			params: `{"type":"object","properties":{"database":{"type":"string","description":"The database's title, exactly as headed under # WORKSPACE."},"sql":{"type":"string","description":"One or more Postgres statements, without BEGIN/COMMIT. LIMIT any SELECT."}},"required":["database","sql"]}`,
 			gated:  true,
 			run:    (*threadTarget).executeSQL,
@@ -830,7 +840,7 @@ func (t *threadTarget) focusContext(ctx context.Context) string {
 		if row, err = t.s.fetchDatabase(ctx, t.userID, t.focusID); err == nil {
 			body = fmt.Sprintf("db`%s` (id %d) — %s@%s:%d/%s; its schema index is under # WORKSPACE.\n"+
 				"This page has a SQL console where the user runs SQL themselves. When they want a query to run "+
-				"or keep there, give it in a sql code block for them to paste; execute_sql only what they ask you to run.",
+				"or keep there, give it in a sql code block for them to paste; run only what they ask you to run.",
 				row.Title, row.ID, row.User, row.Host, row.Port, row.Database.Database)
 		}
 	}
@@ -1928,6 +1938,14 @@ func (t *threadTarget) executeSQL(ctx context.Context, args threadArgs) string {
 		return "error: " + err.Error()
 	}
 	return t.s.executeDatabaseSQL(ctx, t.userID, dbID, args.text("sql"))
+}
+
+func (t *threadTarget) querySQL(ctx context.Context, args threadArgs) string {
+	dbID, err := t.resolveDatabase(ctx, args.text("database"))
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	return t.s.queryDatabaseSQL(ctx, t.userID, dbID, args.text("sql"))
 }
 
 func (t *threadTarget) runScript(ctx context.Context, args threadArgs) string {

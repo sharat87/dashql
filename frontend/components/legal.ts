@@ -184,9 +184,12 @@ Its only writes are the delete and edit actions you define on a table.
 
 ## The agent
 
-The agent's edits go through the same checks as the forms. Running SQL,
-running a script and deleting anything each wait for your approval. The
-agent never sees a connection's secret or a database's password.
+The agent's edits go through the same checks as the forms. SQL that
+changes your database, running a script and deleting anything each wait
+for your approval. The agent reads data without asking, one statement at a
+time, in a read-only transaction that the database itself keeps from
+writing. The agent never sees a connection's secret or a database's
+password.
 
 ## The web app
 

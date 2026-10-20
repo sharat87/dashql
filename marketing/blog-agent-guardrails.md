@@ -57,11 +57,15 @@ the dispatch, the gate and the labels are all derived from that table. A new
 tool is one entry, and it can't be gated in one place and ungated in
 another.
 
-One honest note: gating by tool name is coarse. The SQL tool is gated even
-for a harmless `SELECT`, and I've watched the agent ask for approval just to
-check whether a table exists, which it could have read from the schema it
-already had. A better line would be read-only versus writing. For now I'd
-rather it ask too often than once too few.
+Where to draw the line took a correction. At first the one SQL tool was
+gated, even for a harmless `SELECT`, and I watched the agent ask for
+approval just to check whether a table existed. Now reading is its own
+tool. It runs exactly one statement inside a `READ ONLY` transaction, so
+the database itself refuses any write: an `INSERT`, a data-modifying CTE,
+even `nextval`. It's one statement because with several, `COMMIT; DELETE
+…` would end the read-only transaction and run the delete outside it. The
+gate is still a tool name, checked in one place. The tool's own guarantee
+is the database's.
 
 ## 3. Every save is a version
 

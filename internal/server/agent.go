@@ -60,6 +60,9 @@ const (
 	// be run autonomously: the only path to resolution is an explicit user
 	// approval carried on a follow-up request.
 	toolExecuteSQL = "execute_sql"
+	// toolQuerySQL is execute_sql's read-only sibling: one statement in a
+	// READ ONLY transaction, so it runs without approval.
+	toolQuerySQL = "query_sql"
 )
 
 // ChatMessage is one OpenAI-format message in a thread's chat transcript. The

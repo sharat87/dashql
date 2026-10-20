@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // executeSQLTimeout bounds one approved execute_sql call, and one run of the
@@ -151,6 +154,84 @@ func (s *Server) executeDatabaseSQL(ctx context.Context, userID, databaseID int6
 		fmt.Fprintf(&sb, "statement %d: %s", i+1, r)
 	}
 	return sb.String()
+}
+
+// queryDatabaseSQL is query_sql: ONE statement run in a READ ONLY
+// transaction, which is why it needs no approval. Postgres refuses any
+// write in it — DML, DDL, a data-modifying CTE, nextval. It is one statement
+// because it goes over the extended protocol, which refuses several: the
+// simple protocol execute_sql uses would let `COMMIT; DELETE …` end the
+// read-only transaction and run the write outside it. Rows come back as
+// JSON objects (values as a script's db query sees them), at most
+// executeSQLMaxRows, each string cut at executeSQLMaxCell.
+func (s *Server) queryDatabaseSQL(ctx context.Context, userID, databaseID int64, sql string) string {
+	if strings.TrimSpace(sql) == "" {
+		return "error: sql must not be empty"
+	}
+	conn, err := s.connectDatabase(ctx, userID, databaseID)
+	if err != nil {
+		return "error: " + userQueryError(err)
+	}
+	defer conn.Close(ctx)
+
+	qctx, cancel := context.WithTimeout(ctx, executeSQLTimeout)
+	defer cancel()
+	fail := func(err error) string {
+		if errors.Is(qctx.Err(), context.DeadlineExceeded) {
+			return fmt.Sprintf("error: timed out after %s", executeSQLTimeout)
+		}
+		return "error: " + userQueryError(err)
+	}
+	tx, err := conn.BeginTx(qctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return fail(err)
+	}
+	defer tx.Rollback(qctx) // read-only: there is nothing to commit
+
+	rows, err := tx.Query(qctx, sql)
+	if err != nil {
+		return fail(err)
+	}
+	defer rows.Close()
+	fds := rows.FieldDescriptions()
+	out := []map[string]any{}
+	truncated := false
+	for rows.Next() {
+		if len(out) == executeSQLMaxRows {
+			truncated = true
+			break
+		}
+		vals, err := rows.Values()
+		if err != nil {
+			return fail(err)
+		}
+		row := make(map[string]any, len(vals))
+		for i, v := range vals {
+			jv, err := scriptDBValue(v, fds[i].DataTypeOID)
+			if err != nil {
+				return fmt.Sprintf("error: column %q: %v", fds[i].Name, err)
+			}
+			if str, ok := jv.(string); ok && utf8.RuneCountInString(str) > executeSQLMaxCell {
+				jv = string([]rune(str)[:executeSQLMaxCell]) + "…"
+			}
+			row[fds[i].Name] = jv
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return fail(err)
+	}
+	if len(fds) == 0 {
+		return rows.CommandTag().String()
+	}
+	bs, err := json.Marshal(out)
+	if err != nil {
+		return "error: could not render rows: " + err.Error()
+	}
+	if truncated {
+		return fmt.Sprintf("First %d rows (more exist):\n%s", len(out), bs)
+	}
+	return fmt.Sprintf("%d row(s):\n%s", len(out), bs)
 }
 
 // textCell renders one simple-protocol cell (text format, nil for NULL),

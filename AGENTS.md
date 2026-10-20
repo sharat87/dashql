@@ -599,9 +599,12 @@ work.
   executed), each of which verifies and then writes the row, its links and
   its code version in one transaction; a refusal is a `saveError`, a 400
   (409 for a taken API name) to a form and an `error:` result to the
-  agent — `get_table_schema` by database title,
-  and the consent-gated `execute_sql` (any SQL, DDL included, one
-  transaction per call, 60s), `run_script`, `set_script_storage` and
+  agent — `get_table_schema` by database title, `query_sql` (ONE statement
+  in a READ ONLY transaction, 60s, 20 rows — ungated because Postgres
+  refuses any write in it; one statement because it goes over the extended
+  protocol, where the simple protocol would let `COMMIT; DELETE …` escape
+  the transaction; `queryDatabaseSQL`, `agent_sql.go`), the consent-gated
+  `execute_sql` (any SQL, DDL included, one transaction per call, 60s), `run_script`, `set_script_storage` and
   `delete_*`. The debugging reads: `run_dashboard(id, widget, params)`
   runs one widget as the view page would (read-only, 20 rows) — save-time
   verification only parses SQL; `get_script_run(run)` is one run in full
