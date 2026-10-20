@@ -69,11 +69,17 @@ export function AccountPage({ user }: AccountPageProps) {
 				{usage.error ? (
 					<div class="alert alert-danger py-2 mb-0 small">{usage.error}</div>
 				) : usage.data ? (
-					<p class="mb-0 small">
-						${usage.data.spentUsd.toFixed(2)} of $
-						{usage.data.budgetUsd.toFixed(2)} used. When it runs out the agent
-						stops answering; everything you built keeps working.
-					</p>
+					usage.data.budgetUsd === null ? (
+						<p class="mb-0 small">
+							${usage.data.spentUsd.toFixed(2)} used. Your plan has no limit.
+						</p>
+					) : (
+						<p class="mb-0 small">
+							${usage.data.spentUsd.toFixed(2)} of $
+							{usage.data.budgetUsd.toFixed(2)} used. When it runs out the agent
+							stops answering; everything you built keeps working.
+						</p>
+					)
 				) : (
 					<p class="mb-0 small text-body-secondary">Loading…</p>
 				)}

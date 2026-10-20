@@ -8,33 +8,36 @@ import (
 	"os"
 )
 
-// agentBudgetUSD is what one user's agent may spend, in total, across every
-// thread they ever had. It is a lifetime cap, not a monthly one: there is no
-// billing, so nothing would pay for a budget that refills.
+// agentBudgetUSD is what one free user's agent may spend, in total, across
+// every thread they ever had. It is a lifetime cap, not a monthly one: there
+// is no billing, so nothing would pay for a budget that refills. An account
+// whose users.plan is 'paid' has no cap (its spend is still recorded).
 const agentBudgetUSD = 5.0
 
 // errAgentBudget ends a turn, or refuses one, once the user's spend has
 // reached agentBudgetUSD.
 var errAgentBudget = fmt.Errorf("the agent's budget of $%.2f for this account is used up", agentBudgetUSD)
 
-// agentSpend is what userID's agent has cost so far, in USD.
-func (s *Server) agentSpend(ctx context.Context, userID int64) (float64, error) {
-	var spent float64
-	err := s.db.QueryRow(ctx,
-		`SELECT COALESCE(SUM(cost_usd), 0)::float8 FROM agent_usage WHERE user_id = $1`, userID,
-	).Scan(&spent)
-	return spent, err
+// agentSpend is what userID's agent has cost so far, in USD, and whether
+// the account is on the paid plan, which has no budget.
+func (s *Server) agentSpend(ctx context.Context, userID int64) (spent float64, paid bool, err error) {
+	err = s.db.QueryRow(ctx, `
+		SELECT COALESCE((SELECT SUM(cost_usd) FROM agent_usage WHERE user_id = u.id), 0)::float8,
+		       u.plan = 'paid'
+		FROM users u WHERE u.id = $1
+	`, userID).Scan(&spent, &paid)
+	return spent, paid, err
 }
 
-// checkAgentBudget fails with errAgentBudget once userID has spent the
-// budget. It is checked before every LLM round, so one turn overshoots by
-// at most the round in flight.
+// checkAgentBudget fails with errAgentBudget once a free userID has spent
+// the budget. It is checked before every LLM round, so one turn overshoots
+// by at most the round in flight.
 func (s *Server) checkAgentBudget(ctx context.Context, userID int64) error {
-	spent, err := s.agentSpend(ctx, userID)
+	spent, paid, err := s.agentSpend(ctx, userID)
 	if err != nil {
 		return err
 	}
-	if spent >= agentBudgetUSD {
+	if !paid && spent >= agentBudgetUSD {
 		return errAgentBudget
 	}
 	return nil
@@ -56,16 +59,21 @@ func (s *Server) recordAgentUsage(ctx context.Context, userID, threadID int64, u
 	return err
 }
 
-// agentUsage handles GET /api/agent/usage → {spentUsd, budgetUsd}.
+// agentUsage handles GET /api/agent/usage → {spentUsd, budgetUsd}, with
+// budgetUsd null on the paid plan.
 func (s *Server) agentUsage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	spent, err := s.agentSpend(r.Context(), currentUser(r).ID)
+	spent, paid, err := s.agentSpend(r.Context(), currentUser(r).ID)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"spentUsd": spent, "budgetUsd": agentBudgetUSD})
+	var budget any = agentBudgetUSD
+	if paid {
+		budget = nil
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"spentUsd": spent, "budgetUsd": budget})
 }

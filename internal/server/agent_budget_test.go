@@ -8,8 +8,9 @@ import (
 	"testing"
 )
 
-// TestAgentBudget pins the cap: every round is charged to the user, and a
-// user whose spend has reached agentBudgetUSD gets no further LLM call.
+// TestAgentBudget pins the cap: every round is charged to the user, a free
+// user whose spend has reached agentBudgetUSD gets no further LLM call, and
+// a paid one does.
 func TestAgentBudget(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	ctx := context.Background()
@@ -25,7 +26,7 @@ func TestAgentBudget(t *testing.T) {
 	if _, err := runAgentTurn(ctx, tg, start, nil, func(string) {}, func([]ChatMessage) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	spent, err := s.agentSpend(ctx, uid)
+	spent, _, err := s.agentSpend(ctx, uid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,5 +44,16 @@ func TestAgentBudget(t *testing.T) {
 	}
 	if asked.Load() != 1 {
 		t.Fatalf("model asked %d times, want 1 (none past the budget)", asked.Load())
+	}
+
+	// The paid plan has no budget.
+	if _, err := s.db.Exec(ctx, `UPDATE users SET plan = 'paid' WHERE id = $1`, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runAgentTurn(ctx, tg, start, nil, func(string) {}, func([]ChatMessage) error { return nil }); err != nil {
+		t.Fatalf("paid plan: %v", err)
+	}
+	if asked.Load() != 2 {
+		t.Fatalf("model asked %d times, want 2 (the paid turn ran)", asked.Load())
 	}
 }

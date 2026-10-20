@@ -294,8 +294,9 @@ work.
     leaves a notice (`AgentNotices.tsx`) linking to the focused entity's
     edit page, or `/agent/{id}`.
   - `GET /api/agent/usage` → `{spentUsd, budgetUsd}`, the account's agent
-    spend against its budget (see *The agent*). A chat message from an
-    account that has spent it is a `403` before anything is saved.
+    spend against its budget (see *The agent*), `budgetUsd` null on the
+    paid plan. A chat message from an account that has spent it is a `403`
+    before anything is saved.
 
 ## Dashboards (JavaScript that describes widgets)
 
@@ -676,6 +677,9 @@ work.
   never a free call. `runAgentTurn` checks the user's total before every
   round, and at `agentBudgetUSD` ($5, lifetime, not monthly) the turn ends
   with that error. A turn overshoots by at most the round in flight.
+  `users.plan` (migration 044) is `free` or `paid`. A paid account has no
+  cap, though its spend is still recorded. There is no billing, so the
+  owner sets `paid` by hand in the database.
   Deleting a thread refunds nothing (`thread_id` goes NULL).
 - Each LLM round is one call to DeepInfra (`callDeepInfra`, `agent.go`),
   always streamed (`stream: true`) — not for the UI, which still sees the

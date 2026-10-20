@@ -290,7 +290,8 @@ general-purpose requests. That is a prompt rule, and a determined user can
 talk past one, so the real bound is money. Every LLM call is charged to
 the account at DeepInfra's own price for it (`agent_usage`), and an account
 gets **$5 of agent use in total** (`agentBudgetUSD`, `agent_budget.go`).
-That is a lifetime figure, not a monthly one. Once it is spent the agent
+That is a lifetime figure, not a monthly one, and it applies to the
+`free` plan. An account whose `users.plan` is `paid` has no cap. Once it is spent the agent
 refuses new turns, while everything already built keeps running. The
 Account page shows the spend.
 

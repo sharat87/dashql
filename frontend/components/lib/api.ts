@@ -124,10 +124,10 @@ export function changePassword(
 }
 
 // fetchAgentUsage is what the signed-in user's agent has cost so far, against
-// the account's lifetime budget (agent_budget.go).
+// the account's lifetime budget (agent_budget.go); null on the paid plan.
 export function fetchAgentUsage(): Promise<{
 	spentUsd: number
-	budgetUsd: number
+	budgetUsd: number | null
 }> {
 	return request("/api/agent/usage")
 }
