@@ -156,6 +156,28 @@ func TestLoginRateLimited(t *testing.T) {
 	}
 }
 
+// TestClientIP pins which address a per-IP limit counts: the first
+// X-Forwarded-For entry (Railway's edge writes it), and the peer address
+// when the header is missing or does not start with an IP.
+func TestClientIP(t *testing.T) {
+	for _, c := range []struct{ xff, want string }{
+		{"", "10.0.0.1"},
+		{"203.0.113.7", "203.0.113.7"},
+		{"203.0.113.7, 100.64.0.2", "203.0.113.7"},
+		{" 2001:db8::1 ,100.64.0.2", "2001:db8::1"},
+		{"garbage, 203.0.113.7", "10.0.0.1"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+		req.RemoteAddr = "10.0.0.1:4444"
+		if c.xff != "" {
+			req.Header.Set("X-Forwarded-For", c.xff)
+		}
+		if got := clientIP(req); got != c.want {
+			t.Errorf("X-Forwarded-For %q: got %q, want %q", c.xff, got, c.want)
+		}
+	}
+}
+
 func TestHashPasswordMinimumLength(t *testing.T) {
 	if _, err := hashPassword("abc"); err == nil || !strings.Contains(err.Error(), "at least") {
 		t.Errorf("short password: err = %v, want a minimum-length error", err)

@@ -102,9 +102,13 @@ work.
 - Rate limits (`internal/server/ratelimit.go`, in-memory fixed windows):
   login 20/min per IP, signup 30/hour per IP, forgot 30/hour per IP and
   5/hour per email,
-  resend-verification 5/hour per user. IP means `RemoteAddr` — behind a
-  proxy that is one address for everyone, on purpose (`X-Forwarded-For` is
-  client-controlled). Over the limit is a `429`.
+  resend-verification 5/hour per user. IP means the first
+  `X-Forwarded-For` entry when it is an IP, else `RemoteAddr` (`clientIP`).
+  Production sits behind Railway's edge, which drops a client's own
+  `X-Forwarded-For` and writes the real address first. Without that
+  proxy, `RemoteAddr` would be the proxy for everyone. The trust is in the
+  edge: a server reached directly lets a client choose its own key with the
+  header. Over the limit is a `429`.
 - Signup is open to any email address. What keeps an account out until it is
   real is verification, below.
 - Email verification: a new signup gets a session immediately but is gated —
