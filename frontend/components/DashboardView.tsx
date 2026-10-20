@@ -992,7 +992,12 @@ function TableWidgetBody({
 											isNumericType(result.types[j]) ? "text-end" : undefined
 										}
 									>
-										{cellDisplay(cell, result.types[j], frac[j])}
+										{cellDisplay(
+											cell,
+											result.types[j],
+											frac[j],
+											result.columns[j],
+										)}
 									</td>
 								))}
 								{actions && (
@@ -1213,7 +1218,12 @@ export function DataWidget({
 						<tr key={i}>
 							{row.map((cell, j) => (
 								<td key={j} class={numeric[j] ? "text-end" : undefined}>
-									{cellDisplay(cell, numeric[j] ? "decimal" : "text", frac[j])}
+									{cellDisplay(
+										cell,
+										numeric[j] ? "decimal" : "text",
+										frac[j],
+										widget.columns[j],
+									)}
 								</td>
 							))}
 						</tr>
@@ -1311,8 +1321,17 @@ function isNumericType(type: string): boolean {
 //
 // Everything else stringifies textually as a Preact expression
 // (numbers/bools/strings all render via String()).
-function cellDisplay(cell: unknown, type: string, frac = 0): string {
+function cellDisplay(
+	cell: unknown,
+	type: string,
+	frac = 0,
+	column = "",
+): string {
 	if (cell === null || cell === undefined) return "∅"
+	// An identifier is a name, not a quantity: order 1023, not 1,023.
+	if (isNumericType(type) && isIdColumn(column) && Number.isInteger(cell)) {
+		return String(cell)
+	}
 	if (type === "number" || type === "decimal") {
 		return formatNumber(cell, type === "decimal" ? frac : 0)
 	}
@@ -1328,6 +1347,13 @@ function cellDisplay(cell: unknown, type: string, frac = 0): string {
 	return String(cell)
 }
 
+// isIdColumn: a column named id, or ending in _id or Id (customer_id,
+// orderId), holds identifiers, which are shown without digit grouping. The
+// camelCase test is case-sensitive, so "paid" and "valid" are not ids.
+function isIdColumn(name: string): boolean {
+	return /^id$|_id$/i.test(name) || /[a-z0-9]Id$/.test(name)
+}
+
 // decimalsPerColumn returns, per result column, the maximum fractional digit
 // count across that column's non-empty cells. Only "decimal" columns matter
 // (integer columns return 0); the value is used to pad decimals so they align.
@@ -1335,6 +1361,13 @@ function decimalsPerColumn(result: RunResult): number[] {
 	const out = new Array(result.columns.length).fill(0)
 	for (let j = 0; j < result.columns.length; j++) {
 		if (result.types[j] !== "decimal") continue
+		// A numeric column's scale comes from the server: the JSON number
+		// has dropped its trailing zeros (4865.00 arrives as 4865).
+		const scale = result.scales?.[j]
+		if (typeof scale === "number") {
+			out[j] = scale
+			continue
+		}
 		let max = 0
 		for (const row of result.rows) {
 			const d = fracDigits(row[j] as number)

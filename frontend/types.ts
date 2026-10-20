@@ -215,6 +215,10 @@ export interface RunResult {
 	// derived from the column's Postgres type OID server-side:
 	// "number" | "decimal" | "timestamp" | "naive" | "date" | "bool" | "text"
 	types: string[]
+	// scales is, per numeric column, the most decimal places a value on the
+	// page carries in Postgres (round(x, 2) → 2), which the JSON number
+	// itself loses; null for every other column.
+	scales: (number | null)[]
 	rows: unknown[][]
 	// offset/limit echo the effective paging of this run; hasMore reports
 	// whether more rows exist past this page (the server fetched limit+1).

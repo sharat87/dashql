@@ -1565,6 +1565,7 @@ func (t *threadTarget) runDashboard(ctx context.Context, args threadArgs) string
 			return "error: " + msg
 		}
 		out["db"] = w.DB
+		delete(resp, "scales") // the page's padding; the values carry their digits
 		for k, v := range resp {
 			out[k] = v
 		}

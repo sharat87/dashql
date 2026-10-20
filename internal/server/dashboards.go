@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Dashboard is JavaScript whose main() returns widgets: SQL tables over the
@@ -537,7 +538,7 @@ func (s *Server) connectWidgetDatabase(ctx context.Context, userID int64, w dash
 // ORDER BY (by column ordinal) + LIMIT/OFFSET are appended to the OUTER
 // query — no SQL parsing. Response:
 //
-//	{ "columns": [...], "types": [...], "rows": [...],
+//	{ "columns": [...], "types": [...], "scales": [...], "rows": [...],
 //	  "offset": <effective offset>, "limit": <effective limit>,
 //	  "hasMore": true|false, "total": <bounded count>,
 //	  "totalExact": true|false }
@@ -625,6 +626,17 @@ func runPagedQuery(
 		columnTypes[i] = columnType(c.DataTypeOID)
 	}
 
+	// scales is, per numeric column, the most decimal places a value on this
+	// page carries — Postgres keeps a value's scale (round(x, 2) is 4865.00),
+	// but a JSON number loses it (4865), so the page pads to this instead of
+	// guessing from the digits it got. nil for every other column.
+	scales := make([]any, len(cols))
+	for i, c := range cols {
+		if c.DataTypeOID == pgNumericOID {
+			scales[i] = 0
+		}
+	}
+
 	// The SQL asks for limit+1 rows (see wrapForPage): a limit+1th row means
 	// more results exist, so we drop it and report hasMore instead.
 	out := [][]any{}
@@ -637,6 +649,13 @@ func runPagedQuery(
 		vals, err := rows.Values()
 		if err != nil {
 			return nil, err
+		}
+		for i, v := range vals {
+			if n, ok := v.(pgtype.Numeric); ok && n.Valid {
+				if cur, ok := scales[i].(int); ok && -int(n.Exp) > cur {
+					scales[i] = -int(n.Exp)
+				}
+			}
 		}
 		out = append(out, vals)
 	}
@@ -671,6 +690,7 @@ func runPagedQuery(
 	return map[string]any{
 		"columns":    columnNames,
 		"types":      columnTypes,
+		"scales":     scales,
 		"rows":       out,
 		"offset":     offset,
 		"limit":      limit,
