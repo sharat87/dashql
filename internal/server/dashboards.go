@@ -35,6 +35,10 @@ type Dashboard struct {
 	// open and the code can be fixed.
 	EvalError string    `json:"evalError,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	// MissingConnections is what a save could not verify past: the
+	// connections the code asks for that do not exist yet. Set by
+	// saveDashboard, for the agent's tool result; never sent.
+	MissingConnections []string `json:"-"`
 }
 
 // dashboardListRow is the lightweight row shape used by list queries (no code
@@ -301,11 +305,21 @@ func (s *Server) saveDashboard(ctx context.Context, userID int64, d *Dashboard) 
 		return invalidSpec(err)
 	}
 	res, err := s.evalDashboard(ctx, userID, d.Code)
-	if err != nil {
+	var missing *missingConnectionsError
+	switch {
+	case errors.As(err, &missing):
+		// The code asks for a connection that does not exist yet: it is
+		// saved, and until the connection is added the view shows the
+		// error naming it. With no widgets to see, nothing past this point
+		// is verified and no params are inferred — the next save does both.
+		d.Params = []BindParam{}
+		d.MissingConnections = missing.titles
+	case err != nil:
 		return &saveError{status: http.StatusBadRequest, msg: err.Error(), verify: true}
-	}
-	if d.Params, err = s.inferParamsForWidgets(ctx, userID, res); err != nil {
-		return verifyFailed(err)
+	default:
+		if d.Params, err = s.inferParamsForWidgets(ctx, userID, res); err != nil {
+			return verifyFailed(err)
+		}
 	}
 
 	tx, err := s.db.Begin(ctx)

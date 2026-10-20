@@ -1743,7 +1743,13 @@ const savedNothing = " (nothing was saved; the saved version is unchanged)"
 
 func (t *threadTarget) dashboardSaved(verb string, d *Dashboard) string {
 	t.remember("dashboard", d.ID, d.Title)
-	return fmt.Sprintf("ok: %s dashboard %d %q (path /d/%d)", verb, d.ID, d.Title, d.ID)
+	out := fmt.Sprintf("ok: %s dashboard %d %q (path /d/%d)", verb, d.ID, d.Title, d.ID)
+	if len(d.MissingConnections) > 0 {
+		out += fmt.Sprintf(". Saved unverified: it needs the connection(s) %q, which do not exist yet, so its "+
+			"widgets could not be checked and it shows that error until they do. Request them with request_connection.",
+			d.MissingConnections)
+	}
+	return out
 }
 
 func (t *threadTarget) createDashboard(ctx context.Context, args threadArgs) string {

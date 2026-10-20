@@ -271,6 +271,10 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if err := linkNamedCode(r.Context(), s.db, databaseRef, uid, id, spec.Title); err != nil {
+		writeErr(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"database": spec.saved(id)})
 }
 

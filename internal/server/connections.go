@@ -208,6 +208,10 @@ func (s *Server) createConnection(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if err := linkNamedCode(r.Context(), s.db, connectionRef, uid, id, title); err != nil {
+		writeErr(w, err)
+		return
+	}
 	c, err := s.fetchConnection(r.Context(), uid, id)
 	if err != nil {
 		writeErr(w, err)
@@ -309,6 +313,15 @@ func (s *Server) deleteConnection(w http.ResponseWriter, r *http.Request, id int
 
 // --- the provider code runs against -----------------------------------------
 
+// noConnectionError is a title the code names that is not one of the
+// user's connections — yet, usually: code is written before the connection
+// it asks for (see saveDashboard).
+type noConnectionError struct{ title string }
+
+func (e noConnectionError) Error() string {
+	return fmt.Sprintf("no connection titled %q (add it on the Connections page)", e.title)
+}
+
 // connectionProvider is jsrun's ConnectionProvider for one user: a title
 // resolves only among their own connections.
 type connectionProvider struct {
@@ -342,7 +355,7 @@ func (p connectionProvider) Token(ctx context.Context, name string) (string, err
 		FROM connections WHERE user_id = $1 AND title = $2 FOR UPDATE`, p.userID, name,
 	).Scan(&id, &kind, &provider, &secret, &access, &expires)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", fmt.Errorf("no connection titled %q (add it on the Connections page)", name)
+		return "", noConnectionError{name}
 	}
 	if err != nil {
 		return "", err

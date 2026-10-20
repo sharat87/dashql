@@ -370,7 +370,13 @@ work.
 - Saving verifies: the code must evaluate, every table's ``db`Title` `` must
   resolve (400 otherwise, user-scoped so another user's title is just
   unknown), and every table's SQL must Parse against its database — as must
-  its actions, each `$name` of which must be a column of the table. The
+  its actions, each `$name` of which must be a column of the table. The one
+  exception: an evaluation that failed after asking for a connection that
+  does not exist (`noticingConnections` → `missingConnectionsError`) saves
+  unverified, with no params, because code is written before the
+  connection it asks for. The view shows the "no connection titled …" error
+  until it is added, and the agent's tool result says the save is
+  unverified and to `request_connection`. The
   form and the agent's tools save through the one function that does this
   (`saveDashboard`).
 - The view page is a fixed header + shared param form with one scrolling
@@ -537,7 +543,9 @@ work.
   (`connectionKeyMin`) so scrubbing cannot eat ordinary log text.
 - `script_connections` / `dashboard_connections` mirror the `*_databases`
   tables: synced from the code on every save (`syncCodeLinks`, `code_links.go`,
-  which does both), they
+  which does both) and, for code that named a title before it existed,
+  when a connection or database is created or renamed to it
+  (`linkNamedCode`), they
   drive the page's counts, the delete guard (`409`) and the rewrite of the
   tag on a rename (`renameConnectionInCode`). An unknown title is a runtime
   error, not a failed save.

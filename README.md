@@ -117,7 +117,8 @@ widgets print in full rather than clipped to one screen.
 Saving verifies the dashboard: the code must evaluate, every ``db`Title` ``
 must resolve to one of your databases, every table's SQL must parse against
 its database, and so must its actions, whose `$names` must be columns of the
-table. The code is re-evaluated on every view, so keep it
+table. A dashboard that needs a connection you haven't added yet still saves,
+and shows which one to connect until you do. The code is re-evaluated on every view, so keep it
 fast — a 30s cap is enforced.
 
 ### Scripts — scheduled JavaScript

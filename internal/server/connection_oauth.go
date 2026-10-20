@@ -395,10 +395,14 @@ func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		_, err = s.db.Exec(ctx, `
+		var id int64
+		err = s.db.QueryRow(ctx, `
 			INSERT INTO connections (user_id, title, kind, provider, secret, access_token, access_expires_at, account)
-			VALUES ($1, $2, 'oauth', $3, $4, $5, $6, $7)`,
-			uid, title, p.ID, tok.RefreshToken, tok.AccessToken, tok.expiresAt(), account)
+			VALUES ($1, $2, 'oauth', $3, $4, $5, $6, $7) RETURNING id`,
+			uid, title, p.ID, tok.RefreshToken, tok.AccessToken, tok.expiresAt(), account).Scan(&id)
+		if err == nil {
+			err = linkNamedCode(ctx, s.db, connectionRef, uid, id, title)
+		}
 	}
 	if isUniqueViolation(err) {
 		fail("A connection with this title already exists.")

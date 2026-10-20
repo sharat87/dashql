@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -114,6 +115,49 @@ func renameInCode(ctx context.Context, q pgxQueryer, ref codeRef, userID, id int
 			  AND position($1 in c.code) > 0`,
 			oldTag, newTag, id, userID); err != nil {
 			return err
+		}
+	}
+	// Code that already named the new title, for a row that did not
+	// exist under it, is linked now.
+	return linkNamedCode(ctx, q, ref, userID, id, newTitle)
+}
+
+// linkNamedCode links row id to every script and dashboard of the user whose
+// code names it — for a row created, or renamed, after the code was saved.
+// Code may name a database or connection before it exists (a script saves;
+// a dashboard saves when the only thing wrong is a missing connection), and
+// syncCodeLinks only links what exists at save time, so without this the
+// counts and the delete guard would miss it.
+func linkNamedCode(ctx context.Context, q pgxQueryer, ref codeRef, userID, id int64, title string) error {
+	for _, owner := range codeOwners {
+		rows, err := q.Query(ctx,
+			`SELECT id, code FROM `+owner.table+` WHERE user_id = $1 AND position($2 in code) > 0`,
+			userID, ref.tag+"`")
+		if err != nil {
+			return err
+		}
+		var ids []int64
+		for rows.Next() {
+			var ownerID int64
+			var code string
+			if err := rows.Scan(&ownerID, &code); err != nil {
+				rows.Close()
+				return err
+			}
+			if slices.Contains(ref.titles(code), title) {
+				ids = append(ids, ownerID)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, ownerID := range ids {
+			if _, err := q.Exec(ctx,
+				`INSERT INTO `+owner.linkTable(ref)+` (`+owner.linkCol()+`, `+ref.col+`) VALUES ($1, $2)
+				 ON CONFLICT DO NOTHING`, ownerID, id); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

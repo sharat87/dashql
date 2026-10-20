@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -132,6 +133,36 @@ func widgetID(code string, i int, w dashboardWidget) string {
 	return hex.EncodeToString(h.Sum(nil))[:12]
 }
 
+// noticingConnections is the connection provider of one evaluation, noting
+// every title it was asked for that does not exist. The error reaches the
+// code as a thrown JS error, a string by the time the run ends, so the
+// provider is the one place that knows the cause.
+type noticingConnections struct {
+	inner   connectionProvider
+	missing []string
+}
+
+func (c *noticingConnections) Token(ctx context.Context, name string) (string, error) {
+	tok, err := c.inner.Token(ctx, name)
+	var nc noConnectionError
+	if errors.As(err, &nc) && !slices.Contains(c.missing, nc.title) {
+		c.missing = append(c.missing, nc.title)
+	}
+	return tok, err
+}
+
+// missingConnectionsError is an evaluation that failed after asking for a
+// connection that does not exist. saveDashboard lets it through: the code
+// is written before the connection it needs, and the view says what to
+// connect until it is.
+type missingConnectionsError struct {
+	titles []string
+	err    error
+}
+
+func (e *missingConnectionsError) Error() string { return e.err.Error() }
+func (e *missingConnectionsError) Unwrap() error { return e.err }
+
 // errWidgetStale is a widget id that names nothing in the dashboard as it
 // now evaluates: the page that sent it shows an older version.
 var errWidgetStale = errors.New("this dashboard has changed since the page loaded it; reload to see the current version")
@@ -191,15 +222,19 @@ func (s *Server) evalDashboard(ctx context.Context, userID int64, code string) (
 if (typeof main !== "function") throw new Error("dashboard code must define function main()")
 return await main()
 `
+	conns := &noticingConnections{inner: connectionProvider{s: s, userID: userID}}
 	res := jsrun.Run(ctx, src, jsrun.Options{
 		Limits: dashboardEvalLimits,
 		DB:     dashboardDBProvider{s: s, userID: userID},
 		// Tokens for the HTTP APIs a dashboard reads (rowsToTable over a
 		// fetch). What it does with one is not read-only by construction the
 		// way its db handle is — that is the remote API's to enforce.
-		Connections: connectionProvider{s: s, userID: userID},
+		Connections: conns,
 	})
 	if res.Err != nil {
+		if len(conns.missing) > 0 {
+			return dashboardScriptResult{}, &missingConnectionsError{titles: conns.missing, err: res.Err}
+		}
 		return dashboardScriptResult{}, res.Err
 	}
 
