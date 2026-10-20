@@ -384,7 +384,9 @@ work.
   and data/markdown widgets render straight from the evaluated layout. Each
   table (SQL or data) sits in its own `.table-responsive` box, so a wide one
   scrolls sideways alone; vertical scrolling stays the pane's alone — a
-  table never gets a vertical scrollbar of its own.
+  table never gets a vertical scrollbar of its own. A cell whose value is one
+  http(s) URL renders as a link opening in a new tab (`withLink`); any
+  other scheme stays text.
   What is on screen is in the URL (`lib/urlState.ts`, written with
   `replaceState`): the params the tables last ran with as `p.{name}`
   (applied values, not ones still being typed; defaults are left out) and

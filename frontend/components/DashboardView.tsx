@@ -992,11 +992,14 @@ function TableWidgetBody({
 											isNumericType(result.types[j]) ? "text-end" : undefined
 										}
 									>
-										{cellDisplay(
+										{withLink(
 											cell,
-											result.types[j],
-											frac[j],
-											result.columns[j],
+											cellDisplay(
+												cell,
+												result.types[j],
+												frac[j],
+												result.columns[j],
+											),
 										)}
 									</td>
 								))}
@@ -1218,11 +1221,14 @@ export function DataWidget({
 						<tr key={i}>
 							{row.map((cell, j) => (
 								<td key={j} class={numeric[j] ? "text-end" : undefined}>
-									{cellDisplay(
+									{withLink(
 										cell,
-										numeric[j] ? "decimal" : "text",
-										frac[j],
-										widget.columns[j],
+										cellDisplay(
+											cell,
+											numeric[j] ? "decimal" : "text",
+											frac[j],
+											widget.columns[j],
+										),
 									)}
 								</td>
 							))}
@@ -1352,6 +1358,21 @@ function cellDisplay(
 // camelCase test is case-sensitive, so "paid" and "valid" are not ids.
 function isIdColumn(name: string): boolean {
 	return /^id$|_id$/i.test(name) || /[a-z0-9]Id$/.test(name)
+}
+
+// webURL matches a cell that is one http(s) URL and nothing else.
+const webURL = /^https?:\/\/[^\s<>"]+$/i
+
+// withLink shows a cell holding a URL as a link to it, opening in a new tab
+// (a dashboard's data points elsewhere, and leaving the dashboard would lose
+// its place). Only http and https: a javascript: or data: value stays text.
+function withLink(cell: unknown, text: string) {
+	if (typeof cell !== "string" || !webURL.test(cell)) return text
+	return (
+		<a href={cell} target="_blank" rel="noopener noreferrer">
+			{text}
+		</a>
+	)
 }
 
 // decimalsPerColumn returns, per result column, the maximum fractional digit
