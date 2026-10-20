@@ -98,13 +98,13 @@ work.
   Svix-signed `/api/inbound/*`. Adding an external asset host means editing
   the CSP there.
 - Rate limits (`internal/server/ratelimit.go`, in-memory fixed windows):
-  login 20/min per IP, forgot 30/hour per IP and 5/hour per email,
+  login 20/min per IP, signup 30/hour per IP, forgot 30/hour per IP and
+  5/hour per email,
   resend-verification 5/hour per user. IP means `RemoteAddr` — behind a
   proxy that is one address for everyone, on purpose (`X-Forwarded-For` is
   client-controlled). Over the limit is a `429`.
-- Signup allowlist: only `shrikantsharat.k@gmail.com` can sign up, enforced in
-  `internal/server/allowlist.go` — the ONE obvious place to relax it. Removing
-  that restriction is a one-line change.
+- Signup is open to any email address. What keeps an account out until it is
+  real is verification, below.
 - Email verification: a new signup gets a session immediately but is gated —
   while `users.email_verified_at` is NULL, every `/api/*` call except
   `me`/`logout`/`resend-verification` returns `403 {"error":"email not
@@ -112,7 +112,7 @@ work.
   the client shows only a "check your inbox" page. Accounts that existed
   before migration 020 are grandfathered as verified. In `-tags dev` builds
   `dev@dashql.local` is created already-verified (no mail can reach a
-  `.local` address) — see `allowlist_dev.go`. Its password on this machine is
+  `.local` address) — see `dev_account_dev.go`. Its password on this machine is
   `devdevdev`; log in with it to drive the local instance in a browser.
 - Forgot-password: `/forgot` emails a one-shot link to `/reset?token=`.
   Consuming it sets the password, marks the email verified, and deletes

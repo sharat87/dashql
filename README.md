@@ -296,9 +296,9 @@ Email + password, bcrypt, an in-house session cookie renewed per request. The
 `sessions` row stores only the cookie token's sha256 — the plaintext exists
 nowhere but the browser.
 
-Signup is allowlisted to a single address, enforced in
-`internal/server/allowlist.go` — the one obvious place to relax it, a one-line
-change. New accounts are gated until they verify their email; forgot-password
+Signup is open to anyone. A new account can do nothing until it verifies its
+email: every API call except "who am I", sign out and resend is refused.
+Forgot-password
 mails a one-shot link that also verifies the address and drops every other
 session.
 

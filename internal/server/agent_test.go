@@ -47,7 +47,7 @@ func newTestAgentServer(t *testing.T) (*Server, int64) {
 		t.Fatalf("run migrations: %v", err)
 	}
 
-	// Inserted directly (bypassing the signup allowlist) so a test can run
+	// Inserted directly (bypassing signup and its verification mail) so a test can run
 	// without touching the owner's credentials. Cascade removes its databases,
 	// dashboards, apis, and their llm_messages.
 	seq := atomic.AddInt64(&testUserSeq, 1)

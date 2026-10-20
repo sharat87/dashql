@@ -206,6 +206,12 @@ func (s *Server) routeAuth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
+	// Signup is open, and every one sends a verification mail, so it is
+	// bounded per IP like forgot-password.
+	if !s.signupLimit.allow(clientIP(r)) {
+		writeRateLimited(w)
+		return
+	}
 	var req struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
@@ -219,13 +225,6 @@ func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid email address")
 		return
 	}
-	// The signup allowlist: only the hardcoded email may create an account.
-	// See allowlist.go — removing that restriction is a one-line change.
-	if !isAllowedEmail(email) {
-		writeJSONError(w, http.StatusForbidden, "signup is not open — this email is not allowed")
-		return
-	}
-
 	hash, err := hashPassword(req.Password)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())

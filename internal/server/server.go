@@ -17,6 +17,7 @@ type Server struct {
 	// Limiters for the endpoints that are public or cheap to abuse; see
 	// ratelimit.go for why they are keyed the way they are.
 	loginLimit       *rateLimiter // per client IP
+	signupLimit      *rateLimiter // per client IP
 	forgotIPLimit    *rateLimiter // per client IP
 	forgotEmailLimit *rateLimiter // per requested email
 	resendLimit      *rateLimiter // per signed-in user
@@ -26,6 +27,7 @@ func New(db *pgxpool.Pool) *Server {
 	return &Server{
 		db:               db,
 		loginLimit:       newRateLimiter(20, time.Minute),
+		signupLimit:      newRateLimiter(30, time.Hour),
 		forgotIPLimit:    newRateLimiter(30, time.Hour),
 		forgotEmailLimit: newRateLimiter(5, time.Hour),
 		resendLimit:      newRateLimiter(5, time.Hour),
