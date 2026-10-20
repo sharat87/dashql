@@ -3,7 +3,7 @@
 *Draft. Every claim below is about how DashQL works today; check the details
 against the code before publishing.*
 
-I've been building [DashQL](https://dashql.sharat.space), a small hosted tool
+I've been building [DashQL](https://dashql.sharats.me), a small hosted tool
 that turns Postgres databases you already have into dashboards, scheduled
 scripts and HTTP endpoints. From early on, most of the authoring in it has
 been done by an agent: you describe what you want, and it reads your schema,
@@ -168,5 +168,5 @@ mistakes are cheap, and making sure the expensive ones can't happen.
 
 ---
 
-*DashQL is at [dashql.sharat.space](https://dashql.sharat.space). If you try
+*DashQL is at [dashql.sharats.me](https://dashql.sharats.me). If you try
 it, I'd like to hear what breaks.*
