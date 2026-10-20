@@ -117,9 +117,11 @@ work.
   verified"}` (see the allow-list next to `isPublicPath` in `server.go`), and
   the client shows only a "check your inbox" page. Accounts that existed
   before migration 020 are grandfathered as verified. In `-tags dev` builds
-  `dev@dashql.local` is created already-verified (no mail can reach a
-  `.local` address) — see `dev_account_dev.go`. Its password on this machine is
-  `devdevdev`; log in with it to drive the local instance in a browser.
+  any `@dashql.local` signup is created already-verified (no mail can reach
+  a `.local` address) — see `dev_account_dev.go`. `dev@dashql.local`'s
+  password on this machine is `devdevdev`; log in with it to drive the
+  local instance in a browser. `demo@dashql.local` (also `devdevdev`) is the
+  clean workspace the marketing screenshots are taken in (`marketing/`).
 - Forgot-password: `/forgot` emails a one-shot link to `/reset?token=`.
   Consuming it sets the password, marks the email verified, and deletes
   every other session for that user.
