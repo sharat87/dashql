@@ -790,7 +790,9 @@ work.
   list's `lastRun` carries the run's `id` and `error` for it) and refetches
   on `dashql:changed`. Databases live at `/databases` only.
 - Signed out, `/` is the landing page instead (`LandingPage`,
-  `PublicPages.tsx`): what DashQL is, in a few lines, and the way in. Keep it
+  `PublicPages.tsx`): what DashQL is, in a few lines, and the way in, with
+  a 14-second silent loop of the agent building a dashboard from one request
+  (`frontend/assets/landing/`, served from `/static/landing/`). Keep it
   short. `/privacy`, `/terms` and `/security` (`LegalPage`) read the same
   signed in or out. Their text is `frontend/components/legal.ts`, and every
   claim in it describes what the code does: what is stored, which third

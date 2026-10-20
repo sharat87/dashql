@@ -80,7 +80,7 @@ export function LandingPage() {
 				<p class="text-body-secondary mb-0">
 					Your Postgres, the APIs you use, or both. Write them in SQL and
 					JavaScript, or describe what you want and the agent builds it: your
-					GitHub repos with their stars and open PRs, last week's orders from
+					GitHub repos with their stars and open issues, last week's orders from
 					your shop's database, a currency rate fetched every morning.
 				</p>
 				<div class="d-flex flex-wrap gap-2">
@@ -90,6 +90,23 @@ export function LandingPage() {
 					</a>
 				</div>
 			</header>
+
+			{/* The agent building a dashboard from one request, sped up through
+			    the wait: silent, looping, and the finished dashboard as the
+			    still until it plays. Recorded in the marketing workspace
+			    (marketing/README.md says how). */}
+			<video
+				class="w-100 h-auto border rounded"
+				src="/static/landing/agent-demo.mp4"
+				poster="/static/landing/agent-demo.jpg"
+				width={1280}
+				height={800}
+				autoplay
+				muted
+				loop
+				playsInline
+				aria-label="Typing a request for a dashboard of GitHub repos, and the agent building it"
+			/>
 
 			<section class="vstack gap-3">
 				<Feature icon="bi-table" title="Dashboards">

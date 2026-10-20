@@ -21,6 +21,7 @@ fs.writeFileSync(path.join(outdir, 'styles.css'), sassResult.css);
 const copyTargets = [
   { src: path.join(__dirname, 'frontend', 'index.html'), dst: path.join(outdir, 'index.html') },
   { src: path.join(__dirname, 'frontend', 'assets', 'brand'), dst: path.join(outdir, 'brand') },
+  { src: path.join(__dirname, 'frontend', 'assets', 'landing'), dst: path.join(outdir, 'landing') },
   { src: path.join(__dirname, 'frontend', 'assets', 'manifest.json'), dst: path.join(outdir, 'manifest.json') },
 ];
 for (const target of copyTargets) {

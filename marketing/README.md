@@ -17,6 +17,16 @@ To retake them:
     createdb demo_shop && psql demo_shop -f marketing/demo-shop.sql
     make dev   # sign up demo@dashql.local, add demo_shop as "Shop"
 
+The landing page's video is `frontend/assets/landing/agent-demo.mp4`
+(poster `agent-demo.jpg`, the last frame). It was recorded with
+`playwright-cli video-start` at 1280×800 on `/d/new` in the demo workspace,
+asking for "A dashboard of my GitHub repos (I'm sharat87): stars, language
+and open issues for each, most-starred first. They're public, no token
+needed.", then clicking Done. ffmpeg cut the agent's wait to a sixth
+(about 20s to 3s) and encoded H.264, CRF 28, no audio. The agent answers
+the same request differently from run to run, so check the result before
+replacing the clip.
+
 | File | What it shows |
 | --- | --- |
 | `landing.png` | The signed-out landing page |
