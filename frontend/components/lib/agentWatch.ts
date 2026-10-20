@@ -27,6 +27,17 @@ export function markViewing(id: number): () => void {
 	}
 }
 
+// The threads whose turn just ended in front of the user: a pane showed
+// the end (useThread's stream or follow). They need no notice even if that
+// pane is gone by the time the watcher reads the list — a create page moves
+// to the entity it just created as the turn ends, and the pane that showed
+// the answer unmounts with it.
+const seenEnded = new Set<number>()
+
+export function markEndedHere(id: number) {
+	seenEnded.add(id)
+}
+
 // threadHref is where a thread is read: the edit page of the entity it was
 // opened from (whose agent pane opens its newest thread — the one that just
 // ran), or the Agents page.
@@ -62,8 +73,13 @@ export function useAgentWatch() {
 					const before = prev
 					if (before) {
 						const ended = ts.filter(
-							(t) => !t.running && before.has(t.id) && !viewing.has(t.id),
+							(t) =>
+								!t.running &&
+								before.has(t.id) &&
+								!viewing.has(t.id) &&
+								!seenEnded.has(t.id),
 						)
+						for (const t of ts) if (!t.running) seenEnded.delete(t.id)
 						if (ended.length > 0)
 							setNotices((ns) => [
 								...ended,

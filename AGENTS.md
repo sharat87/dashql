@@ -296,7 +296,9 @@ work.
     when a turn starts or ends here, and every 3s while any runs. The
     sidebar's Agent link spins while one does, as does each dashboard,
     script or API a running thread is focused on, and a turn that ends on a
-    thread no mounted pane has open (`markViewing`, held by `useThread`)
+    thread no mounted pane has open (`markViewing`, held by `useThread`),
+    and whose end no pane showed (`markEndedHere`: a create page moves to
+    the new entity as the turn ends, unmounting the pane that showed it),
     leaves a notice (`AgentNotices.tsx`) linking to the focused entity's
     edit page, or `/agent/{id}`.
   - `GET /api/agent/usage` → `{spentUsd, budgetUsd}`, the account's agent

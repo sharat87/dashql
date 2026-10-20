@@ -7,7 +7,7 @@ import type {
 	ThreadFocus,
 	ThreadState,
 } from "../../types"
-import { announceTurnStarted, markViewing } from "./agentWatch"
+import { announceTurnStarted, markEndedHere, markViewing } from "./agentWatch"
 import { announceChanged, getThread, stopThread, threadChat } from "./api"
 import { errorMessage } from "./errors"
 
@@ -72,6 +72,7 @@ export function useThread(opts: UseThreadOptions) {
 	}
 
 	function ended(th: AgentThread) {
+		markEndedHere(th.id)
 		announceChanged()
 		opts.onTurnEnd?.(th)
 	}
