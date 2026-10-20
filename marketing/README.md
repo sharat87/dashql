@@ -6,7 +6,8 @@ served.
 - `demo-shop.sql`: the fake coffee shop the screenshots show. Every name is
   generated.
 - `*.png`: taken in the `demo@dashql.local` workspace (dev build; password
-  `devdevdev`), with `demo_shop` added as the database titled `Shop`.
+  `devdevdev`), with `demo_shop` added as the database titled `Shop`. The
+  GitHub one reads live public data, so it changes as the repos do.
   Everything in them was built by the agent from one or two plain requests.
 - `blog-agent-guardrails.md`: a draft post on what keeps the agent safe to
   hand real work.
@@ -19,6 +20,7 @@ To retake them:
 | File | What it shows |
 | --- | --- |
 | `landing.png` | The signed-out landing page |
+| `dashboard-from-api.png` | A dashboard of `sharat87`'s GitHub repos, stars and open PRs, from GitHub's public API with no database |
 | `agent-builds-dashboard.png` | One request → a three-table sales dashboard |
 | `dashboard-actions.png` | The chase list, with per-row edit |
 | `dashboard-phone.png` | The same dashboard at phone width |

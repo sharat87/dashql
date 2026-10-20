@@ -4,13 +4,16 @@
 against the code before publishing.*
 
 I've been building [DashQL](https://dashql.sharats.me), a small hosted tool
-that turns Postgres databases you already have into dashboards, scheduled
-scripts and HTTP endpoints. From early on, most of the authoring in it has
-been done by an agent: you describe what you want, and it reads your schema,
-writes the SQL and JavaScript, saves it and checks that it works.
+for dashboards, scheduled scripts and HTTP endpoints over your data: the
+Postgres databases you already run, the APIs you use, or both. A dashboard
+of my GitHub repos with their stars and open PRs needs no database at all.
+From early on, most of the authoring in it has been done by an agent: you
+describe what you want, and it reads your schema or calls the API, writes
+the SQL and JavaScript, saves it and checks that it works.
 
-That means an LLM writes code that runs on a schedule, serves requests, and
-can change rows in someone's real database. Most of the work wasn't in the
+That means an LLM writes code that runs on a schedule, serves requests,
+calls APIs with your credentials, and can change rows in someone's real
+database. Most of the work wasn't in the
 prompt. It was in deciding where the agent's power stops, and putting each
 limit somewhere that can't be argued with. Here's what held up.
 
