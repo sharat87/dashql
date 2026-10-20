@@ -1006,7 +1006,7 @@ function TableWidgetBody({
 											<button
 												key={label}
 												type="button"
-												class="btn btn-link small"
+												class="btn btn-link small text-decoration-none"
 												disabled={!actions.enabled}
 												onClick={() => actions.onButton(label, [i])}
 											>

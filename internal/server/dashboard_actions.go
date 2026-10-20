@@ -122,7 +122,7 @@ func verifyTableActions(ctx context.Context, conn *pgx.Conn, w dashboardWidget) 
 	for _, a := range actions {
 		for _, n := range parseParamNames(a.sql) {
 			if !columns[n] {
-				return &databaseTitleError{fmt.Sprintf("the %q action's $%s is not a column of the table's SQL — an action's $names are filled from the row, so select it", a.name, n)}
+				return &databaseTitleError{fmt.Sprintf("the %q action's $%s is not a column of the table's SQL — an action's $names are filled from the row, so select it (changing the SELECT and the action together? make both edits in one change)", a.name, n)}
 			}
 		}
 		if _, err := inferParams(ctx, conn, a.sql); err != nil {
