@@ -275,12 +275,27 @@ const READ_RESPONSE = `{
 }`
 const WRITE_RESPONSE = `{ "ok": true, "rowsAffected": 1 }`
 
-// Build the sample JSON body from the endpoint's params (just names — there's
-// no type or default anymore). Each field is an empty-string placeholder.
+// Build the sample JSON body from the endpoint's params: one field per
+// $name, holding a placeholder of its inferred type.
 function curlBodyFor(params: Param[]): string {
 	if (params.length === 0) return "{}"
-	const entries = params.map((p) => `"${p.name}": ""`)
+	const entries = params.map((p) => `"${p.name}": ${sampleValue(p)}`)
 	return `{ ${entries.join(", ")} }`
+}
+
+// sampleValue is a placeholder of the param's own type, so the example call
+// runs as copied: a number where the SQL wants a number, not "".
+function sampleValue(p: Param): string {
+	switch (p.type) {
+		case "number":
+			return "0"
+		case "bool":
+			return "false"
+		case "date":
+			return `"${new Date().toISOString().slice(0, 10)}"`
+		default:
+			return '""'
+	}
 }
 
 // CallsSection lists the endpoint's answered calls, newest first — a plain
