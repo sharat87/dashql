@@ -8,13 +8,17 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
 
 // A dashboard table may carry actions — sqlToTable(db`Title`, sql,
-// {actions: {delete, update}}) — each one write statement whose $names are columns of the table's
-// result, filled from the row the viewer acted on. Everything else about a
+// {actions: {delete, update, "Mark as paid": sql}}) — each one write
+// statement whose $names are columns of the table's result, filled from the
+// row the viewer acted on. delete asks first, update opens a form, and any
+// other key is a one-click button of that label. Everything else about a
 // dashboard stays read-only: the code's db`Title` handle, /run. Only
 // POST /api/dashboards/{id}/action writes, and only the statement the SAVED
 // code declares — the client sends values, never SQL.
@@ -24,6 +28,9 @@ import (
 const maxActionRows = maxDashboardRows
 
 var whereKeyword = regexp.MustCompile(`(?i)\bWHERE\b`)
+
+// maxButtonLabel bounds a named action's label: it is a button on a row.
+const maxButtonLabel = 40
 
 // editFields is the edit form an update action implies: the $names before its
 // first WHERE (the SET part) are the fields, prefilled from the row; the ones
@@ -63,7 +70,36 @@ func validateTableActions(w dashboardWidget) error {
 			return fmt.Errorf("the update action must name its row with a $column after WHERE, as in WHERE id = $id")
 		}
 	}
+	for _, b := range w.Buttons {
+		label := strings.TrimSpace(b.Label)
+		switch {
+		case label == "" || label != b.Label:
+			return fmt.Errorf("the action %q needs a label without leading or trailing spaces — the key is the button's label", b.Label)
+		case utf8.RuneCountInString(label) > maxButtonLabel:
+			return fmt.Errorf("the action %q: a label is at most %d characters — it is a button on every row", b.Label, maxButtonLabel)
+		case !isWriteStatement(b.SQL):
+			return fmt.Errorf("the action %q must be one INSERT, UPDATE or DELETE statement", b.Label)
+		case len(parseParamNames(b.SQL)) == 0:
+			return fmt.Errorf("the action %q must name its row with a $column, as in WHERE id = $id", b.Label)
+		}
+	}
 	return nil
+}
+
+// tableActions is every action a table declares, by the name /action takes:
+// delete, update, and each button's label.
+func tableActions(w dashboardWidget) []struct{ name, sql string } {
+	out := []struct{ name, sql string }{}
+	if w.Delete != "" {
+		out = append(out, struct{ name, sql string }{"delete", w.Delete})
+	}
+	if w.Update != "" {
+		out = append(out, struct{ name, sql string }{"update", w.Update})
+	}
+	for _, b := range w.Buttons {
+		out = append(out, struct{ name, sql string }{b.Label, b.SQL})
+	}
+	return out
 }
 
 // verifyTableActions is the save-time check of a table's actions against its
@@ -71,7 +107,8 @@ func validateTableActions(w dashboardWidget) error {
 // action $name must be a column of the table's result (that is where its
 // value comes from), and every action must Parse.
 func verifyTableActions(ctx context.Context, conn *pgx.Conn, w dashboardWidget) error {
-	if w.Delete == "" && w.Update == "" {
+	actions := tableActions(w)
+	if len(actions) == 0 {
 		return nil
 	}
 	sd, err := conn.PgConn().Prepare(ctx, "", positionalSQL(w.SQL, parseParamNames(w.SQL)), nil)
@@ -82,26 +119,24 @@ func verifyTableActions(ctx context.Context, conn *pgx.Conn, w dashboardWidget) 
 	for _, f := range sd.Fields {
 		columns[f.Name] = true
 	}
-	for _, a := range []struct{ name, sql string }{{"delete", w.Delete}, {"update", w.Update}} {
-		if a.sql == "" {
-			continue
-		}
+	for _, a := range actions {
 		for _, n := range parseParamNames(a.sql) {
 			if !columns[n] {
-				return &databaseTitleError{fmt.Sprintf("the %s action's $%s is not a column of the table's SQL — an action's $names are filled from the row, so select it", a.name, n)}
+				return &databaseTitleError{fmt.Sprintf("the %q action's $%s is not a column of the table's SQL — an action's $names are filled from the row, so select it", a.name, n)}
 			}
 		}
 		if _, err := inferParams(ctx, conn, a.sql); err != nil {
-			return &databaseTitleError{fmt.Sprintf("the %s action: %s", a.name, userQueryError(err))}
+			return &databaseTitleError{fmt.Sprintf("the %q action: %s", a.name, userQueryError(err))}
 		}
 	}
 	return nil
 }
 
 // actionRequest is the body of POST /api/dashboards/{id}/action: which table,
-// which action, and the rows to apply it to — each a column → value object as
-// the table showed it (for update, with the edited fields replaced). Update
-// takes exactly one row; delete up to maxActionRows.
+// which action ("delete", "update", or a button's label), and the rows to
+// apply it to — each a column → value object as the table showed it (for
+// update, with the edited fields replaced). Update takes exactly one row;
+// delete and a button up to maxActionRows.
 type actionRequest struct {
 	Widget string           `json:"widget"`
 	Action string           `json:"action"`
@@ -129,8 +164,8 @@ func (s *Server) dashboardAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case req.Action != "delete" && req.Action != "update":
-		writeJSONError(w, http.StatusBadRequest, `action must be "delete" or "update"`)
+	case req.Action == "":
+		writeJSONError(w, http.StatusBadRequest, "action is required")
 		return
 	case len(req.Rows) == 0:
 		writeJSONError(w, http.StatusBadRequest, "rows is required")
@@ -150,12 +185,14 @@ func (s *Server) dashboardAction(w http.ResponseWriter, r *http.Request) {
 	conn := t.conn
 	defer conn.Close(ctx)
 
-	stmt := t.widget.Delete
-	if req.Action == "update" {
-		stmt = t.widget.Update
+	stmt := ""
+	for _, a := range tableActions(t.widget) {
+		if a.name == req.Action {
+			stmt = a.sql
+		}
 	}
 	if stmt == "" {
-		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("widget %d has no %s action", t.index, req.Action))
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("widget %d has no %q action", t.index, req.Action))
 		return
 	}
 

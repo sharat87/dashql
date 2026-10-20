@@ -43,9 +43,10 @@ const dashboardDataMaxRows = 1000
 //
 // A table's actions are write statements the view page runs against one of
 // its rows (dashboard_actions.go): Delete gives each row a delete button and a
-// checkbox for bulk delete, Update an edit form. Edit is derived, never
-// authored — the $names of Update's SET part (editFields), which the form
-// shows prefilled from the row.
+// checkbox for bulk delete, Update an edit form, and each of Buttons a
+// one-click button of its own label. Edit is derived, never authored — the
+// $names of Update's SET part (editFields), which the form shows prefilled
+// from the row.
 //
 // ID names the widget to the view page's calls (/run, /export, /action). It
 // is derived, never authored — see widgetID.
@@ -53,16 +54,37 @@ const dashboardDataMaxRows = 1000
 // The json tags are how a widget is read from what main() returned. What the
 // page is sent is narrower — see MarshalJSON.
 type dashboardWidget struct {
-	ID      string   `json:"id"`
-	Type    string   `json:"type"`
-	DB      string   `json:"db,omitempty"`
-	SQL     string   `json:"sql,omitempty"`
-	Delete  string   `json:"delete,omitempty"`
-	Update  string   `json:"update,omitempty"`
-	Edit    []string `json:"edit,omitempty"`
-	Text    string   `json:"text,omitempty"`
-	Columns []string `json:"columns,omitempty"`
-	Rows    [][]any  `json:"rows,omitempty"`
+	ID      string        `json:"id"`
+	Type    string        `json:"type"`
+	DB      string        `json:"db,omitempty"`
+	SQL     string        `json:"sql,omitempty"`
+	Delete  string        `json:"delete,omitempty"`
+	Update  string        `json:"update,omitempty"`
+	Buttons []tableButton `json:"buttons,omitempty"`
+	Edit    []string      `json:"edit,omitempty"`
+	Text    string        `json:"text,omitempty"`
+	Columns []string      `json:"columns,omitempty"`
+	Rows    [][]any       `json:"rows,omitempty"`
+}
+
+// tableButton is a named action: any key of a table's actions other than
+// delete and update. Label is the key, shown on the button; SQL runs on the
+// rows it is pressed for, with no form and no dialog.
+type tableButton struct {
+	Label string `json:"label"`
+	SQL   string `json:"sql"`
+}
+
+// buttonLabels is what the page gets of a table's named actions.
+func buttonLabels(bs []tableButton) []string {
+	if len(bs) == 0 {
+		return nil
+	}
+	out := make([]string, len(bs))
+	for i, b := range bs {
+		out[i] = b.Label
+	}
+	return out
 }
 
 // MarshalJSON is a widget as the page gets it. A table's database, SQL and
@@ -75,10 +97,11 @@ func (w dashboardWidget) MarshalJSON() ([]byte, error) {
 		CanDelete bool     `json:"canDelete,omitempty"`
 		CanEdit   bool     `json:"canEdit,omitempty"`
 		Edit      []string `json:"edit,omitempty"`
+		Buttons   []string `json:"buttons,omitempty"`
 		Text      string   `json:"text,omitempty"`
 		Columns   []string `json:"columns,omitempty"`
 		Rows      [][]any  `json:"rows,omitempty"`
-	}{w.ID, w.Type, w.Delete != "", w.Update != "", w.Edit, w.Text, w.Columns, w.Rows})
+	}{w.ID, w.Type, w.Delete != "", w.Update != "", w.Edit, buttonLabels(w.Buttons), w.Text, w.Columns, w.Rows})
 }
 
 // dashboardScriptResult is the normalized outcome of evaluating a dashboard's
@@ -98,7 +121,11 @@ type dashboardScriptResult struct {
 // without it being a different widget.
 func widgetID(code string, i int, w dashboardWidget) string {
 	h := sha256.New()
-	for _, part := range []string{code, strconv.Itoa(i), w.Type, w.DB, w.SQL, w.Delete, w.Update, w.Text} {
+	parts := []string{code, strconv.Itoa(i), w.Type, w.DB, w.SQL, w.Delete, w.Update, w.Text}
+	for _, b := range w.Buttons {
+		parts = append(parts, b.Label, b.SQL)
+	}
+	for _, part := range parts {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
 	}
@@ -244,8 +271,9 @@ func validateDashboardWidget(w dashboardWidget) error {
 // dashboardPrelude defines the widget constructors. sqlToTable takes the
 // database first — the handle db`Title` returns; the title is what the
 // widget carries out, and nothing is opened — then the SQL, and optionally
-// an options object. Its one key today is `actions` ({delete, update}, each
-// one write statement); a later table option is another key beside it, never
+// an options object. Its one key today is `actions` ({delete, update} and
+// any number of named one-click actions, each one write statement); a later
+// table option is another key beside it, never
 // another argument. markdown takes the text to render. rowsToTable takes rows the code computed (an array of plain
 // objects) and freezes them into a widget: columns are the union of the
 // rows' keys, sorted — "first-seen order" is not deterministic for objects
@@ -282,13 +310,16 @@ function sqlToTable(db, sql, options) {
     throw new Error("sqlToTable(db\x60Title\x60, sql, options): actions must be an object, as in {delete: sql, update: sql}")
   }
   for (const k of Object.keys(actions)) {
-    if (k !== "delete" && k !== "update") {
-      throw new Error("sqlToTable(db\x60Title\x60, sql, options): unknown action " + JSON.stringify(k) + " (use delete or update)")
-    }
     if (typeof actions[k] !== "string" || actions[k].trim() === "") {
-      throw new Error("sqlToTable(db\x60Title\x60, sql, options): actions." + k + " must be a non-empty SQL string")
+      throw new Error("sqlToTable(db\x60Title\x60, sql, options): actions[" + JSON.stringify(k) + "] must be a non-empty SQL string")
     }
-    w[k] = actions[k]
+    if (k === "delete" || k === "update") {
+      w[k] = actions[k]
+    } else {
+      // Any other key is a one-click action, labelled by the key.
+      if (!w.buttons) w.buttons = []
+      w.buttons.push({ label: k, sql: actions[k] })
+    }
   }
   return w
 }

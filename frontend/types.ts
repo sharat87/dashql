@@ -78,10 +78,12 @@ export type Widget =
 			type: "table"
 			// Which actions the table's code declared; the statements, like
 			// the table's database and SQL, stay on the server. `edit` is the
-			// edit form's fields — the update's $names before WHERE.
+			// edit form's fields — the update's $names before WHERE. `buttons`
+			// are the labels of its one-click actions.
 			canDelete?: boolean
 			canEdit?: boolean
 			edit?: string[]
+			buttons?: string[]
 	  }
 	| { id: string; type: "data"; columns: string[]; rows: unknown[][] }
 	| { id: string; type: "markdown"; text: string }

@@ -214,10 +214,11 @@ work.
     JSON; every refusal before the first byte is still a JSON error, and a
     failure mid-stream aborts the connection rather than ending the file
     early), `POST /api/dashboards/{id}/action` `{widget, action, rows}` (runs a
-    table's `delete` or `update` statement from the SAVED code on rows sent
-    as column → value: one transaction, each row must affect exactly one
-    database row or nothing changes and it is a `409`; update takes one row,
-    delete up to 100). In all three `widget` is the table's `id` from
+    table's `delete` or `update` statement, or the one-click action whose
+    label `action` is, from the SAVED code on rows sent as column → value:
+    one transaction, each row must affect exactly one database row or
+    nothing changes and it is a `409`; update takes one row, delete and a
+    one-click action up to 100). In all three `widget` is the table's `id` from
     `widgets`, never its position: an id the saved code no longer produces
     is a `412` (the page's copy is stale — the client refetches on it), a
     markdown or data widget's id a `400`, as is a missing one. There is no
@@ -324,20 +325,24 @@ work.
   case that matters — delete from whatever table now sits in the same
   place; its ids match nothing. (The agent's `run_dashboard` still takes a
   position: it evaluates and runs in one call.) A table may take actions,
-  ``sqlToTable(db`T`, sql, {actions: {delete, update}})``
-  (`dashboard_actions.go`). The third argument is the table's options
+  ``sqlToTable(db`T`, sql, {actions: {delete, update, "Mark as paid": sql}})``
+  (`dashboard_actions.go`): `delete` and `update` are the two special keys,
+  and any other key is a one-click button labelled by the key
+  (`tableButton`, at most 40 characters) that runs on the rows it is pressed
+  for, with no form and no confirmation. The third argument is the table's options
   object, and any future table option becomes a key in it, not another
   argument. Each action is one write statement whose `$names` are columns of the table,
   bound from the row acted on. What the page is sent is narrower than what
   the code returned (`dashboardWidget.MarshalJSON`): a table's `db`, `sql`
   and action statements never leave the server — the page gets `id`,
-  `canDelete`, `canEdit` and `edit`. (The same GET still carries the
+  `canDelete`, `canEdit`, `edit` and `buttons` (the labels). (The same GET still carries the
   dashboard's `code`, which holds all of it; that is the next thing to
   withhold from a viewer who may not edit.) The widget also carries `edit`, which is
   derived, never authored: the update's `$names` before `WHERE`, which are
   the edit form's fields. The view shows a checkbox column and, at `lg`
-  width, per-row edit/delete buttons. On a phone you select rows, and the
-  sticky selection bar offers Edit (one row) and Delete. Every delete is
+  width, per-row buttons (one-click actions, edit, delete). On a phone you
+  select rows, and the sticky selection bar offers Edit (one row), the
+  one-click actions and Delete. Every delete is
   confirmed in a dialog, because there is no undo. Actions are the
   dashboard's only writes: the code's `db` handle and `/run` stay
   read-only. The

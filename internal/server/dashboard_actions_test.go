@@ -41,6 +41,11 @@ func TestValidateTableActions(t *testing.T) {
 		{dashboardWidget{Update: "UPDATE t SET a = $a WHERE id = $id"}, ""},
 		{dashboardWidget{Update: "UPDATE t SET a = 1 WHERE id = $id"}, "at least one $column"},
 		{dashboardWidget{Update: "UPDATE t SET a = $a"}, "after WHERE"},
+		{dashboardWidget{Buttons: []tableButton{{"Mark as paid", "UPDATE t SET paid = true WHERE id = $id"}}}, ""},
+		{dashboardWidget{Buttons: []tableButton{{"Archive", "SELECT $id"}}}, "one INSERT, UPDATE or DELETE"},
+		{dashboardWidget{Buttons: []tableButton{{"Archive all", "UPDATE t SET archived = true"}}}, "name its row"},
+		{dashboardWidget{Buttons: []tableButton{{" Archive", "UPDATE t SET a = 1 WHERE id = $id"}}}, "without leading or trailing spaces"},
+		{dashboardWidget{Buttons: []tableButton{{strings.Repeat("x", 41), "UPDATE t SET a = 1 WHERE id = $id"}}}, "at most 40"},
 	}
 	for _, c := range cases {
 		err := validateTableActions(c.w)
@@ -92,7 +97,8 @@ func TestDashboardActions(t *testing.T) {
 		t.Fatalf("create with a bad $name: %d %s, want 400 mentioning \"not a column\"", rec.Code, rec.Body.String())
 	}
 
-	rec := create("{delete: `DELETE FROM " + table + " WHERE id = $id`, update: `UPDATE " + table + " SET content = $content WHERE id = $id`}")
+	rec := create("{delete: `DELETE FROM " + table + " WHERE id = $id`, update: `UPDATE " + table + " SET content = $content WHERE id = $id`, " +
+		"\"Shout\": `UPDATE " + table + " SET content = upper(content) WHERE id = $id`}")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
 	}
@@ -112,6 +118,11 @@ func TestDashboardActions(t *testing.T) {
 	}
 	if got := d.Widgets[0].Edit; !reflect.DeepEqual(got, []string{"content"}) {
 		t.Fatalf("edit = %v, want [content]", got)
+	}
+	// The page gets the buttons' labels, never their SQL.
+	page, _ := json.Marshal(d.Widgets[0])
+	if !strings.Contains(string(page), `"buttons":["Shout"]`) || strings.Contains(string(page), "upper(") {
+		t.Fatalf("widget as the page gets it: %s", page)
 	}
 
 	// Every call names the table by its id; body is the rest of the object.
@@ -146,6 +157,16 @@ func TestDashboardActions(t *testing.T) {
 	if got, want := contents(), "2=B,9007199254740993=BIG"; got != want {
 		t.Fatalf("table = %s, want %s", got, want)
 	}
+	// A button runs on every row sent, with nothing typed.
+	if _, err := s.db.Exec(ctx, `UPDATE `+table+` SET content = lower(content)`); err != nil {
+		t.Fatal(err)
+	}
+	if rec := act(`{"action":"Shout","rows":[{"id":2},{"id":9007199254740993}]}`); rec.Code != http.StatusOK {
+		t.Fatalf("button: %d %s", rec.Code, rec.Body.String())
+	}
+	if got, want := contents(), "2=B,9007199254740993=BIG"; got != want {
+		t.Fatalf("after the button, table = %s, want %s", got, want)
+	}
 
 	if rec := act(`{"action":"update","rows":[{"id":2},{"id":3}]}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("update of two rows: %d %s, want 400", rec.Code, rec.Body.String())
@@ -156,8 +177,8 @@ func TestDashboardActions(t *testing.T) {
 }
 
 // TestSqlToTableOptions pins the third argument's shape: actions nest under
-// `actions`, and the flat {delete, update} form (or any other unknown key) is
-// refused by name rather than silently ignored. DB-backed.
+// `actions`, and the flat {delete, update} form (or any other unknown option)
+// is refused by name rather than silently ignored. DB-backed.
 func TestSqlToTableOptions(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	insertTestDatabase(t, s, uid)
@@ -175,11 +196,11 @@ func TestSqlToTableOptions(t *testing.T) {
 	}
 	for options, want := range map[string]string{
 		"{delete: `DELETE FROM t WHERE id = $id`}":   `unknown option "delete"`,
-		"{actions: {archive: `UPDATE t SET a = 1`}}": `unknown action "archive"`,
+		"{actions: {archive: `UPDATE t SET a = 1`}}": "name its row",
 		"{actions: []}":                              "actions must be an object",
 		"`DELETE FROM t WHERE id = $id`":             "options must be an object",
 		"{actions: {update: `UPDATE t SET a = $a`}}": "after WHERE",
-		"{actions: {delete: ``}}":                    "actions.delete must be a non-empty SQL string",
+		"{actions: {delete: ``}}":                    `actions["delete"] must be a non-empty SQL string`,
 	} {
 		if err := eval(options); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("options %s: %v, want an error mentioning %q", options, err, want)

@@ -449,6 +449,10 @@ function TableWidget({
 	// edit form is open on.
 	const [deleting, setDeleting] = useState<number[] | null>(null)
 	const [editing, setEditing] = useState<number | null>(null)
+	// A one-click action in flight, and why the last one was refused (it has
+	// no dialog to say so in).
+	const [pressing, setPressing] = useState(false)
+	const [buttonError, setButtonError] = useState("")
 
 	async function doRun(runSort: SortSpec | null, runOffset: number) {
 		// Use the values passed in (rather than state) so we don't race on a
@@ -525,22 +529,40 @@ function TableWidget({
 
 	// Runs an action on rows of the current page, then re-runs this table as
 	// it stands. Throws (for the dialog to show) when the server refuses.
-	async function applyAction(
-		action: "delete" | "update",
-		rows: Record<string, unknown>[],
-	) {
+	async function applyAction(action: string, rows: Record<string, unknown>[]) {
 		await dashboardAction(dashboardId, { widget: widget.id, action, rows })
 		const pending = epochPending.current
 		closeDialog()
 		if (!pending) await doRun(sort, offset)
 	}
 
+	// A one-click action runs at once on the rows it was pressed for. The
+	// table re-runs after it, so the selection clears with the new page.
+	async function pressButton(label: string, rows: number[]) {
+		if (!result) return
+		setPressing(true)
+		setButtonError("")
+		try {
+			await applyAction(
+				label,
+				rows.map((i) => rowObject(result, i)),
+			)
+		} catch (err) {
+			setButtonError(errorMessage(err, `${label} failed`))
+		} finally {
+			setPressing(false)
+		}
+	}
+
+	const buttons = widget.buttons ?? []
 	const actions: TableActions | null =
-		widget.canDelete || widget.canEdit
+		widget.canDelete || widget.canEdit || buttons.length > 0
 			? {
-					enabled: !running,
+					enabled: !running && !pressing,
 					canDelete: !!widget.canDelete,
 					canEdit: !!widget.canEdit,
+					buttons,
+					onButton: (label, rows) => void pressButton(label, rows),
 					selected,
 					toggle: (i) =>
 						setSelected((prev) => {
@@ -562,6 +584,11 @@ function TableWidget({
 
 	return (
 		<div class="pb-3">
+			{buttonError && (
+				<div class="alert alert-danger py-2 mx-3 mb-2 small d-print-none">
+					{buttonError}
+				</div>
+			)}
 			{error ? (
 				<div class="alert alert-danger py-2 mx-3 mb-0">{error}</div>
 			) : (
@@ -627,6 +654,9 @@ interface TableActions {
 	enabled: boolean
 	canDelete: boolean
 	canEdit: boolean
+	// One-click actions, by label.
+	buttons: string[]
+	onButton: (label: string, rows: number[]) => void
 	selected: Set<number>
 	toggle: (row: number) => void
 	toggleAll: () => void
@@ -645,7 +675,8 @@ function rowObject(result: RunResult, i: number): Record<string, unknown> {
 // SelectionBar sticks to the bottom of the pane while rows are selected, so
 // its buttons stay in reach however far the table scrolls. It is also the
 // phone's only way to act on rows (the per-row buttons are desktop-only):
-// select one to edit it, any number to delete them.
+// select one to edit it, any number to delete them or press a one-click
+// action on them all.
 function SelectionBar({
 	actions,
 	onClear,
@@ -672,6 +703,18 @@ function SelectionBar({
 					Edit
 				</button>
 			)}
+			{actions.buttons.map((label) => (
+				<button
+					key={label}
+					type="button"
+					class="btn btn-outline-primary small"
+					disabled={!actions.enabled}
+					onClick={() => actions.onButton(label, rows)}
+				>
+					<i class="bi bi-lightning-charge" />
+					{label}
+				</button>
+			))}
 			{actions.canDelete && (
 				<button
 					type="button"
@@ -954,6 +997,18 @@ function TableWidgetBody({
 								))}
 								{actions && (
 									<td class="d-none d-lg-table-cell text-nowrap d-print-none">
+										{actions.buttons.map((label) => (
+											<button
+												key={label}
+												type="button"
+												class="btn btn-link small"
+												disabled={!actions.enabled}
+												onClick={() => actions.onButton(label, [i])}
+											>
+												<i class="bi bi-lightning-charge" />
+												{label}
+											</button>
+										))}
 										{actions.canEdit && (
 											<button
 												type="button"

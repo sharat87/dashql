@@ -292,7 +292,8 @@ export function dashboardAction(
 	id: number,
 	body: {
 		widget: string
-		action: "delete" | "update"
+		// "delete", "update", or a one-click action's label.
+		action: string
 		rows: Record<string, unknown>[]
 	},
 ): Promise<{ affected: number }> {
