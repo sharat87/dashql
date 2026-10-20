@@ -656,3 +656,25 @@ func TestCheckAwaitHint(t *testing.T) {
 		t.Fatalf("got %v, want a plain syntax error", err)
 	}
 }
+
+// TestFetchJSONKeepsKeyOrder: res.json() parses with JSON.parse, so an
+// object's keys come back in the response's order (a Go map would shuffle
+// them, and rowsToTable's columns follow it).
+func TestFetchJSONKeepsKeyOrder(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Write([]byte(`{"repo":"x","stars":3,"description":"d","language":"Go","archived":false}`))
+	}))
+	defer srv.Close()
+	for i := 0; i < 5; i++ {
+		r := Run(context.Background(), `
+			const data = await (await fetch("`+srv.URL+`")).json()
+			console.log(Object.keys(data).join(","))
+		`, testOpts())
+		if r.Err != nil {
+			t.Fatalf("run: %v", r.Err)
+		}
+		if want := "repo,stars,description,language,archived\n"; r.Log != want {
+			t.Fatalf("keys = %q, want %q", r.Log, want)
+		}
+	}
+}

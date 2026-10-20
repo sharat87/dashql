@@ -276,8 +276,9 @@ func validateDashboardWidget(w dashboardWidget) error {
 // table option is another key beside it, never
 // another argument. markdown takes the text to render. rowsToTable takes rows the code computed (an array of plain
 // objects) and freezes them into a widget: columns are the union of the
-// rows' keys, sorted — "first-seen order" is not deterministic for objects
-// parsed from JSON, whose key order comes from a Go map.
+// rows' keys, in the order first seen. That order is the code's: an object
+// literal's, a db query's columns, and a fetched response's (res.json()
+// parses with JSON.parse, never through a Go map).
 func dashboardPrelude() string {
 	return `
 function markdown(text) {
@@ -340,7 +341,6 @@ function rowsToTable(rows) {
       if (!seen[k]) { seen[k] = true; columns.push(k) }
     }
   }
-  columns.sort()
   const data = rows.map((r) => columns.map((k) => (r[k] === undefined ? null : r[k])))
   return { type: "data", columns: columns, rows: data }
 }

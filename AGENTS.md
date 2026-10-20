@@ -314,7 +314,9 @@ work.
   table the server runs, ``sqlToTable(db`Title`, sql)`` →
   `{type:"table", db, sql}`; rows the code computed itself,
   `rowsToTable(rows)` → `{type:"data", columns, rows}` (array of plain
-  objects, capped at 1000 — for HTTP APIs and JS post-processing); and a
+  objects, capped at 1000 — for HTTP APIs and JS post-processing; columns
+  in first-seen key order, which is deterministic because `res.json()`
+  parses with goja's `JSON.parse`, never through a Go map); and a
   block of markdown, `markdown(text)` → `{type:"markdown", text}`
   (headings, notes; rendered client-side by the same sanitised `Markdown`
   component the chat uses). Every widget carries an `id`, derived, never

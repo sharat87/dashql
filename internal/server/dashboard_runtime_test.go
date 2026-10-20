@@ -251,7 +251,7 @@ func TestEvalDashboardScriptHandBuiltTableMissingSQL(t *testing.T) {
 // unions the rows' keys (sorted) for the columns, and fills a missing key
 // with null in each row — order matters both across columns and across rows.
 func TestEvalDashboardRowsToTable(t *testing.T) {
-	code := `function main() { return rowsToTable([{a: 1, b: "x"}, {b: "y", c: null}]) }`
+	code := `function main() { return rowsToTable([{b: "x", a: 1}, {b: "y", c: null}]) }`
 	res, err := evalDashboardScript(code)
 	if err != nil {
 		t.Fatalf("evalDashboardScript: %v", err)
@@ -263,7 +263,8 @@ func TestEvalDashboardRowsToTable(t *testing.T) {
 	if w.Type != "data" {
 		t.Fatalf("widget type = %q, want data", w.Type)
 	}
-	wantCols := []string{"a", "b", "c"}
+	// The order the code's keys were first seen in, not sorted.
+	wantCols := []string{"b", "a", "c"}
 	if len(w.Columns) != len(wantCols) {
 		t.Fatalf("columns = %#v, want %#v", w.Columns, wantCols)
 	}
@@ -277,10 +278,10 @@ func TestEvalDashboardRowsToTable(t *testing.T) {
 	}
 	row0 := fmt.Sprint(w.Rows[0])
 	row1 := fmt.Sprint(w.Rows[1])
-	if want := fmt.Sprint([]any{float64(1), "x", nil}); row0 != want {
+	if want := fmt.Sprint([]any{"x", float64(1), nil}); row0 != want {
 		t.Fatalf("row 0 = %v, want %v", w.Rows[0], want)
 	}
-	if want := fmt.Sprint([]any{nil, "y", nil}); row1 != want {
+	if want := fmt.Sprint([]any{"y", nil, nil}); row1 != want {
 		t.Fatalf("row 1 = %v, want %v", w.Rows[1], want)
 	}
 }

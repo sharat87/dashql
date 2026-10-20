@@ -630,13 +630,20 @@ func doFetch(ctx context.Context, vm *goja.Runtime, client *http.Client, lim Lim
 	res.Set("text", func(goja.FunctionCall) goja.Value {
 		return resolved(vm, func() (goja.Value, error) { return vm.ToValue(text), nil })
 	})
+	// json() parses with the runtime's own JSON.parse, not through a Go
+	// map, so an object's keys keep the order the response had them in
+	// (rowsToTable's columns follow it).
 	res.Set("json", func(goja.FunctionCall) goja.Value {
 		return resolved(vm, func() (goja.Value, error) {
-			var parsed any
-			if err := json.Unmarshal(data, &parsed); err != nil {
+			parse, ok := goja.AssertFunction(vm.Get("JSON").ToObject(vm).Get("parse"))
+			if !ok {
+				return nil, errors.New("json: JSON.parse is not available")
+			}
+			v, err := parse(goja.Undefined(), vm.ToValue(string(data)))
+			if err != nil {
 				return nil, fmt.Errorf("json: %w", err)
 			}
-			return vm.ToValue(parsed), nil
+			return v, nil
 		})
 	})
 	res.Set("bytes", func(goja.FunctionCall) goja.Value {

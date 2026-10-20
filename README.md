@@ -63,7 +63,9 @@ Three widget kinds:
   you: read-only, server-side sorting and paging, `$name` bind params, and
   optionally delete, edit and one-click actions on its rows (below).
 - `rowsToTable(rows)` — rows your code computed itself (an HTTP API, some
-  post-processing in JS). An array of plain objects, capped at 1000.
+  post-processing in JS). An array of plain objects, capped at 1000. Its
+  columns are the objects' keys in the order your code has them, so put the
+  one that names the row first.
 - `markdown(text)` — headings and notes, rendered client-side.
 
 **Parameters are derived, never declared.** Every `$name` in every table's SQL
