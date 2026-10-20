@@ -54,7 +54,7 @@ the agent reads (below).
   failure notices) and receives email sent to your scripts' addresses. Those
   emails' bodies and attachments stay with Resend. DashQL fetches them when a
   script runs.
-- **Railway** hosts DashQL's servers.
+- **Railway** hosts DashQL's servers and its database.
 - **Google Fonts** serves the typeface, so your browser requests it from
   Google.
 - **Dropbox and Google** are involved only if you connect them, and only
@@ -103,8 +103,8 @@ Keep your own backups.
 ## The agent
 
 The agent can be wrong. Read what it proposes before you approve a SQL
-statement, a script run or a deletion. Each account has a fixed amount of
-agent use, shown on your Account page. When it runs out, the agent stops
+statement, a script run or a deletion. A free account has a fixed amount
+of agent use, shown on your Account page. When it runs out, the agent stops
 answering. Everything you've built keeps working. The agent is for working
 on your DashQL workspace, not for general use.
 
@@ -132,6 +132,11 @@ amount you paid us in the past twelve months.
 You can stop using DashQL whenever you like, and ask us to delete your
 account. We may end the service or your account. If we end the service,
 we'll tell you in advance so you can take your work with you.
+
+## Governing law
+
+These terms are governed by the laws of India, and disputes under them go
+to the courts of India.
 
 ## Changes
 
