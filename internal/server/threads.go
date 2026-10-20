@@ -266,11 +266,14 @@ func (s *Server) threadState(ctx context.Context, t *threadTarget, th *agentThre
 			progress = rt.getProgress()
 		}
 	}
+	// Labels first: they load the titles, which the pending calls' cards
+	// name entities by ("Run script “Daily rates”", not "#779").
+	labels := t.callLabels(ctx, messages)
 	return map[string]any{
 		"thread":         th,
 		"messages":       messages,
 		"pendingQueries": pendingApprovals(t, messages),
-		"labels":         t.callLabels(ctx, messages),
+		"labels":         labels,
 		"progress":       progress,
 	}
 }

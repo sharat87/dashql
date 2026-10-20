@@ -1213,3 +1213,19 @@ func TestGatedToolsWaitForApproval(t *testing.T) {
 		t.Fatalf("an approved delete: outcome %v, script exists %v", approved.Outcome, exists())
 	}
 }
+
+// TestPendingCardsNameEntities: a fresh target (a GET, a reload) names the
+// entity on a pending card by its title, not its id — the titles are loaded
+// before the cards are described.
+func TestPendingCardsNameEntities(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	dashID := insertTestDashboard(t, s, uid, insertTestDatabase(t, s, uid))
+	transcript := []ChatMessage{{Role: "assistant", ToolCalls: []ChatToolCall{
+		threadCall("c1", "delete_dashboard", map[string]any{"id": dashID}),
+	}}}
+	st := s.threadState(context.Background(), &threadTarget{s: s, userID: uid}, &agentThread{}, transcript)
+	p := st["pendingQueries"].([]agentPendingQuery)
+	if len(p) != 1 || !strings.Contains(p[0].Label, "“Agent test”") {
+		t.Fatalf("pending card: %+v, want it to name the dashboard by title", p)
+	}
+}
