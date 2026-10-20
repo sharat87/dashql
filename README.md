@@ -281,6 +281,15 @@ the agent is working on, a turn that ends while you're elsewhere
 leaves a notice in the corner linking back to it, and coming back shows the
 turn so far, or its answer.
 
+It works on the workspace and nothing else: its prompt has it decline
+general-purpose requests. That is a prompt rule, and a determined user can
+talk past one, so the real bound is money. Every LLM call is charged to
+the account at DeepInfra's own price for it (`agent_usage`), and an account
+gets **$5 of agent use in total** (`agentBudgetUSD`, `agent_budget.go`).
+That is a lifetime figure, not a monthly one. Once it is spent the agent
+refuses new turns, while everything already built keeps running. The
+Account page shows the spend.
+
 ## Auth
 
 Email + password, bcrypt, an in-house session cookie renewed per request. The

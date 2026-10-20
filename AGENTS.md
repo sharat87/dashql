@@ -291,6 +291,9 @@ work.
     thread no mounted pane has open (`markViewing`, held by `useThread`)
     leaves a notice (`AgentNotices.tsx`) linking to the focused entity's
     edit page, or `/agent/{id}`.
+  - `GET /api/agent/usage` → `{spentUsd, budgetUsd}`, the account's agent
+    spend against its budget (see *The agent*). A chat message from an
+    account that has spent it is a `403` before anything is saved.
 
 ## Dashboards (JavaScript that describes widgets)
 
@@ -662,6 +665,16 @@ work.
   (an LLM call in flight, a tool about to run — labelled by the target's
   `describeCall`) to a callback, which the chat endpoint keeps as the
   turn's current step and streams.
+- **Scope and budget** (`agent_budget.go`). The prompt's SCOPE rule keeps
+  the agent to the workspace: it declines general-purpose requests. That
+  is a prompt rule, so it can be talked past. The bound that holds is money.
+  The stream asks for usage (`stream_options.include_usage`), and every
+  round's DeepInfra `estimated_cost` is a row in `agent_usage` (migration
+  043) for the user. A call that comes back without a cost is a failure,
+  never a free call. `runAgentTurn` checks the user's total before every
+  round, and at `agentBudgetUSD` ($5, lifetime, not monthly) the turn ends
+  with that error. A turn overshoots by at most the round in flight.
+  Deleting a thread refunds nothing (`thread_id` goes NULL).
 - Each LLM round is one call to DeepInfra (`callDeepInfra`, `agent.go`),
   always streamed (`stream: true`) — not for the UI, which still sees the
   round as one step, but so a long answer is told apart from a stalled

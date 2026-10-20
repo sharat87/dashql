@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -51,7 +52,7 @@ data: [DONE]
 `
 
 func TestReadChatStreamToolCalls(t *testing.T) {
-	msg, err := readChatStream(strings.NewReader(toolCallStream))
+	msg, _, err := readChatStream(strings.NewReader(toolCallStream))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func TestReadChatStreamToolCalls(t *testing.T) {
 func TestReadChatStreamText(t *testing.T) {
 	stream := "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n" +
 		"data: {\"choices\":[{\"delta\":{\"content\":\"lo.\"},\"finish_reason\":\"stop\"}]}\n\n"
-	msg, err := readChatStream(strings.NewReader(stream))
+	msg, _, err := readChatStream(strings.NewReader(stream))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestReadChatStreamFailures(t *testing.T) {
 			"data: [DONE]\n\n",
 	}
 	for name, stream := range cases {
-		if _, err := readChatStream(strings.NewReader(stream)); err == nil {
+		if _, _, err := readChatStream(strings.NewReader(stream)); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
 	}
@@ -108,15 +109,37 @@ func TestCallDeepInfraRetriesTransientFailures(t *testing.T) {
 		case 2:
 			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"cut\"}}]}\n\n") // drops mid-answer
 		default:
-			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			fmt.Fprint(w, okStream)
 		}
 	})
-	msg, err := callDeepInfra(context.Background(), "prompt", nil, nil)
+	msg, usage, err := callDeepInfra(context.Background(), "prompt", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if *msg.Content != "ok" || calls.Load() != 3 {
 		t.Fatalf("content %q after %d calls, want ok after 3", *msg.Content, calls.Load())
+	}
+	if usage.CostUSD == nil || *usage.CostUSD != 0.0021 || usage.PromptTokens != 10 || usage.CompletionTokens != 2 {
+		t.Fatalf("usage %+v, want the usage chunk's tokens and cost", usage)
+	}
+}
+
+// okStream is a finished answer with the usage chunk the budget needs.
+const okStream = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n" +
+	"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"estimated_cost\":0.0021}}\n\n" +
+	"data: [DONE]\n\n"
+
+func TestCallDeepInfraRequiresACost(t *testing.T) {
+	fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), `"include_usage":true`) {
+			t.Error("request does not ask for usage")
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	})
+	_, _, err := callDeepInfra(context.Background(), "prompt", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "estimated_cost") {
+		t.Fatalf("got %v, want an unpriced call refused", err)
 	}
 }
 
@@ -124,7 +147,7 @@ func TestCallDeepInfraGivesUpAfterRetries(t *testing.T) {
 	calls := fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 	})
-	if _, err := callDeepInfra(context.Background(), "prompt", nil, nil); err == nil {
+	if _, _, err := callDeepInfra(context.Background(), "prompt", nil, nil); err == nil {
 		t.Fatal("want an error")
 	}
 	if calls.Load() != 3 {
@@ -136,7 +159,7 @@ func TestCallDeepInfraDoesNotRetryClientErrors(t *testing.T) {
 	calls := fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	})
-	if _, err := callDeepInfra(context.Background(), "prompt", nil, nil); err == nil {
+	if _, _, err := callDeepInfra(context.Background(), "prompt", nil, nil); err == nil {
 		t.Fatal("want an error")
 	}
 	if calls.Load() != 1 {
@@ -157,7 +180,7 @@ func TestCallDeepInfraIdleTimeout(t *testing.T) {
 		}
 	})
 	agentChatIdleTimeout = 50 * time.Millisecond
-	_, err := callDeepInfra(context.Background(), "prompt", nil, nil)
+	_, _, err := callDeepInfra(context.Background(), "prompt", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "sent nothing for") {
 		t.Fatalf("got %v, want the idle timeout named", err)
 	}
@@ -171,7 +194,7 @@ func TestCallDeepInfraCapsStreamSize(t *testing.T) {
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	})
 	agentChatMaxStream = 1000
-	_, err := callDeepInfra(context.Background(), "prompt", nil, nil)
+	_, _, err := callDeepInfra(context.Background(), "prompt", nil, nil)
 	if !errors.Is(err, errUpstreamTooLarge) {
 		t.Fatalf("got %v, want errUpstreamTooLarge", err)
 	}

@@ -384,6 +384,16 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 	}
 	uid := currentUser(r).ID
 	ctx := r.Context()
+	// A spent budget refuses the message before anything is saved; the loop
+	// checks again before every round.
+	if err := s.checkAgentBudget(ctx, uid); err != nil {
+		if errors.Is(err, errAgentBudget) {
+			writeJSONError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeErr(w, err)
+		return
+	}
 
 	var th *agentThread
 	if req.ThreadID > 0 {
@@ -439,7 +449,7 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	target := &threadTarget{s: s, userID: uid, clientTZ: strings.TrimSpace(req.ClientTimezone), focusKind: th.FocusKind}
+	target := &threadTarget{s: s, userID: uid, threadID: th.ID, clientTZ: strings.TrimSpace(req.ClientTimezone), focusKind: th.FocusKind}
 	if th.FocusID != nil {
 		target.focusID = *th.FocusID
 	}

@@ -237,6 +237,20 @@ type deepInfraRequest struct {
 	Tools      []chatTool    `json:"tools"`
 	ToolChoice string        `json:"tool_choice"`
 	Stream     bool          `json:"stream"`
+	// StreamOptions asks for the usage chunk at the end of the stream,
+	// which is what the per-user budget is charged from.
+	StreamOptions struct {
+		IncludeUsage bool `json:"include_usage"`
+	} `json:"stream_options"`
+}
+
+// chatUsage is what one upstream call cost, from the stream's closing usage
+// chunk. DeepInfra prices the call itself (estimated_cost, in USD), so no
+// price table for AGENT_MODEL is kept here.
+type chatUsage struct {
+	PromptTokens     int64    `json:"prompt_tokens"`
+	CompletionTokens int64    `json:"completion_tokens"`
+	CostUSD          *float64 `json:"estimated_cost"`
 }
 
 // deepInfraChunk is the slice of one streamed event we need: the deltas of
@@ -258,6 +272,7 @@ type deepInfraChunk struct {
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
+	Usage *chatUsage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -276,8 +291,8 @@ func (e permanentUpstreamError) Unwrap() error { return e.err }
 // the assistant message assembled from the stream. A failed attempt that
 // isn't permanent is retried after each of agentChatRetryDelays — an LLM call
 // has no side effects, so a retry is always safe. The caller owns
-// orchestration across calls.
-func callDeepInfra(ctx context.Context, prompt string, tools []chatTool, messages []ChatMessage) (ChatMessage, error) {
+// orchestration across calls, and charging the returned usage.
+func callDeepInfra(ctx context.Context, prompt string, tools []chatTool, messages []ChatMessage) (ChatMessage, chatUsage, error) {
 	system := ChatMessage{Role: "system", Content: &prompt}
 	msgs := make([]ChatMessage, 0, len(messages)+1)
 	msgs = append(msgs, system)
@@ -294,26 +309,27 @@ func callDeepInfra(ctx context.Context, prompt string, tools []chatTool, message
 		ToolChoice: "auto",
 		Stream:     true,
 	}
+	body.StreamOptions.IncludeUsage = true
 	payload, err := json.Marshal(body)
 	if err != nil {
-		return ChatMessage{}, err
+		return ChatMessage{}, chatUsage{}, err
 	}
 
 	for attempt := 0; ; attempt++ {
-		msg, err := postDeepInfra(ctx, apiKey, payload)
+		msg, usage, err := postDeepInfra(ctx, apiKey, payload)
 		if err == nil {
-			return msg, nil
+			return msg, usage, nil
 		}
 		var permanent permanentUpstreamError
 		if ctx.Err() != nil || errors.As(err, &permanent) || attempt == len(agentChatRetryDelays) {
-			return ChatMessage{}, err
+			return ChatMessage{}, chatUsage{}, err
 		}
 		delay := agentChatRetryDelays[attempt]
 		log.Printf("agent: upstream attempt %d failed, retrying in %s: %v", attempt+1, delay, err)
 		select {
 		case <-time.After(delay):
 		case <-ctx.Done():
-			return ChatMessage{}, err
+			return ChatMessage{}, chatUsage{}, err
 		}
 	}
 }
@@ -321,7 +337,7 @@ func callDeepInfra(ctx context.Context, prompt string, tools []chatTool, message
 // postDeepInfra is one attempt: the request, and the stream read to its end.
 // It fails when nothing arrives for agentChatIdleTimeout (headers included)
 // or the whole attempt outlasts agentChatTimeout.
-func postDeepInfra(ctx context.Context, apiKey string, payload []byte) (ChatMessage, error) {
+func postDeepInfra(ctx context.Context, apiKey string, payload []byte) (ChatMessage, chatUsage, error) {
 	ctx, cancelTotal := context.WithTimeoutCause(ctx, agentChatTimeout,
 		fmt.Errorf("upstream call took longer than %s", agentChatTimeout))
 	defer cancelTotal()
@@ -334,14 +350,14 @@ func postDeepInfra(ctx context.Context, apiKey string, payload []byte) (ChatMess
 
 	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, deepInfraURL, bytes.NewReader(payload))
 	if err != nil {
-		return ChatMessage{}, err
+		return ChatMessage{}, chatUsage{}, err
 	}
 	upReq.Header.Set("Content-Type", "application/json")
 	upReq.Header.Set("Authorization", "Bearer "+apiKey)
 
 	resp, err := http.DefaultClient.Do(upReq)
 	if err != nil {
-		return ChatMessage{}, upstreamFailure(ctx, err)
+		return ChatMessage{}, chatUsage{}, upstreamFailure(ctx, err)
 	}
 	defer resp.Body.Close()
 	idle.Reset(agentChatIdleTimeout)
@@ -350,22 +366,27 @@ func postDeepInfra(ctx context.Context, apiKey string, payload []byte) (ChatMess
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
 		err := fmt.Errorf("upstream returned %d: %s", resp.StatusCode, snippet)
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
-			return ChatMessage{}, permanentUpstreamError{err}
+			return ChatMessage{}, chatUsage{}, permanentUpstreamError{err}
 		}
-		return ChatMessage{}, err
+		return ChatMessage{}, chatUsage{}, err
 	}
 
 	body := &cappedReader{r: &idleResetReader{r: resp.Body, idle: idle}, left: agentChatMaxStream}
-	msg, err := readChatStream(body)
+	msg, usage, err := readChatStream(body)
 	// The scanner hands over the cut-off last line before it reports the
 	// read error, so the cap shows up as a parse failure; ask the reader.
 	if err != nil && body.exceeded {
-		return ChatMessage{}, permanentUpstreamError{errUpstreamTooLarge}
+		return ChatMessage{}, chatUsage{}, permanentUpstreamError{errUpstreamTooLarge}
 	}
 	if err != nil {
-		return ChatMessage{}, upstreamFailure(ctx, err)
+		return ChatMessage{}, chatUsage{}, upstreamFailure(ctx, err)
 	}
-	return msg, nil
+	// The budget is charged from this; a call that cannot be priced is a
+	// failure rather than a free one.
+	if usage.CostUSD == nil {
+		return ChatMessage{}, chatUsage{}, errors.New("upstream stream carried no estimated_cost")
+	}
+	return msg, usage, nil
 }
 
 // upstreamFailure names why an attempt's context ended, when it did — the
@@ -421,11 +442,13 @@ func (c *cappedReader) Read(p []byte) (int, error) {
 // concatenate; tool calls build up by index (id and name arrive once, the
 // arguments in pieces). A stream that stops before [DONE] or a finish
 // reason is an error, never a silently truncated message, and so is one
-// that carried no choice at all.
-func readChatStream(r io.Reader) (ChatMessage, error) {
+// that carried no choice at all. The usage chunk, when one came, is
+// returned beside the message.
+func readChatStream(r io.Reader) (ChatMessage, chatUsage, error) {
 	var content strings.Builder
 	calls := []ChatToolCall{}
 	finished, sawChoice := false, false
+	var usage chatUsage
 
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 4<<20)
@@ -441,13 +464,16 @@ func readChatStream(r io.Reader) (ChatMessage, error) {
 		}
 		var chunk deepInfraChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			return ChatMessage{}, fmt.Errorf("parsing upstream stream: %w", err)
+			return ChatMessage{}, chatUsage{}, fmt.Errorf("parsing upstream stream: %w", err)
 		}
 		if chunk.Error != nil {
-			return ChatMessage{}, fmt.Errorf("upstream error: %s", chunk.Error.Message)
+			return ChatMessage{}, chatUsage{}, fmt.Errorf("upstream error: %s", chunk.Error.Message)
+		}
+		if chunk.Usage != nil {
+			usage = *chunk.Usage
 		}
 		if len(chunk.Choices) == 0 {
-			continue // e.g. a trailing usage-only chunk
+			continue // e.g. the trailing usage-only chunk
 		}
 		sawChoice = true
 		choice := chunk.Choices[0]
@@ -456,7 +482,7 @@ func readChatStream(r io.Reader) (ChatMessage, error) {
 		}
 		for _, tc := range choice.Delta.ToolCalls {
 			if tc.Index < 0 || tc.Index > 255 {
-				return ChatMessage{}, fmt.Errorf("upstream tool call index %d out of range", tc.Index)
+				return ChatMessage{}, chatUsage{}, fmt.Errorf("upstream tool call index %d out of range", tc.Index)
 			}
 			for len(calls) <= tc.Index {
 				calls = append(calls, ChatToolCall{Type: "function"})
@@ -475,17 +501,17 @@ func readChatStream(r io.Reader) (ChatMessage, error) {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return ChatMessage{}, err
+		return ChatMessage{}, chatUsage{}, err
 	}
 	if !finished {
-		return ChatMessage{}, errors.New("upstream stream ended before the answer finished")
+		return ChatMessage{}, chatUsage{}, errors.New("upstream stream ended before the answer finished")
 	}
 	if !sawChoice {
-		return ChatMessage{}, errors.New("upstream stream carried no answer")
+		return ChatMessage{}, chatUsage{}, errors.New("upstream stream carried no answer")
 	}
 	for _, call := range calls {
 		if call.ID == "" || call.Function.Name == "" {
-			return ChatMessage{}, errors.New("upstream sent a tool call without an id or name")
+			return ChatMessage{}, chatUsage{}, errors.New("upstream sent a tool call without an id or name")
 		}
 	}
 
@@ -496,7 +522,7 @@ func readChatStream(r io.Reader) (ChatMessage, error) {
 	if len(calls) > 0 {
 		msg.ToolCalls = calls
 	}
-	return msg, nil
+	return msg, usage, nil
 }
 
 // --- transcript storage --------------------------------------------------------

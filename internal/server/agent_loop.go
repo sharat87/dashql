@@ -103,8 +103,9 @@ type agentCheckpoint func(transcript []ChatMessage) error
 
 // runAgentTurn drives one request against t: resolves any approvals carried
 // on it, then runs LLM rounds — executing tool calls as they come — until
-// the model stops calling tools, threadMaxRounds is hit, or a tool needs
-// approval. progress hears each step as it starts. The returned transcript
+// the model stops calling tools, threadMaxRounds is hit, a tool needs
+// approval, or the user's agent budget is spent (checked before every
+// round, and every round's cost recorded after it). progress hears each step as it starts. The returned transcript
 // is complete up to the point of failure (a verdict that matches nothing, or
 // an upstream failure).
 func runAgentTurn(ctx context.Context, t *threadTarget, transcript []ChatMessage, approvals []agentApproval, progress agentProgress, checkpoint agentCheckpoint) (agentTurn, error) {
@@ -136,13 +137,20 @@ func runAgentTurn(ctx context.Context, t *threadTarget, transcript []ChatMessage
 		if ctx.Err() != nil {
 			return end(turnInterrupted), nil
 		}
+		if err := t.s.checkAgentBudget(ctx, t.userID); err != nil {
+			return end(turnRoundLimit), err
+		}
 		withSnapshot := appendEphemeralContext(transcript, t.ephemeral(ctx))
 		progress(progressThinking)
-		assistant, err := callDeepInfra(ctx, threadSystemPrompt(), threadTools(), withSnapshot)
+		assistant, usage, err := callDeepInfra(ctx, threadSystemPrompt(), threadTools(), withSnapshot)
 		if err != nil {
 			if ctx.Err() != nil {
 				return end(turnInterrupted), nil
 			}
+			return end(turnRoundLimit), err
+		}
+		// Charged even if the turn is being stopped: the call was paid for.
+		if err := t.s.recordAgentUsage(context.WithoutCancel(ctx), t.userID, t.threadID, usage); err != nil {
 			return end(turnRoundLimit), err
 		}
 		transcript = append(transcript, assistant)

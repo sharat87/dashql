@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { User } from "../types"
-import { changePassword } from "./lib/api"
+import { changePassword, fetchAgentUsage } from "./lib/api"
+import { useLoad } from "./lib/useLoad"
 import { usePageTitle } from "./lib/title"
 import { errorMessage } from "./lib/errors"
 
@@ -8,7 +9,8 @@ interface AccountPageProps {
 	user: User
 }
 
-// The signed-in user's account page — currently a single change-password form.
+// The signed-in user's account page: the agent's spend against its budget,
+// and the change-password form.
 // A document-style page (section header, content beneath; no card), titled by
 // the user's email so it reads as "this is you".
 export function AccountPage({ user }: AccountPageProps) {
@@ -19,6 +21,7 @@ export function AccountPage({ user }: AccountPageProps) {
 	const [error, setError] = useState("")
 	const [saved, setSaved] = useState(false)
 	const [saving, setSaving] = useState(false)
+	const usage = useLoad(fetchAgentUsage, "Failed to load agent usage")
 
 	// Focus the first field on mount: there's no async loading gate here
 	// (nothing to fetch), so a mount-time focus is enough.
@@ -59,10 +62,24 @@ export function AccountPage({ user }: AccountPageProps) {
 						{user.email}
 					</span>
 				</div>
-				<p class="text-body-secondary mb-0 small">
-					Change the password you sign in with.
-				</p>
 			</header>
+
+			<section class="vstack gap-1">
+				<h2 class="h5 mb-0">Agent usage</h2>
+				{usage.error ? (
+					<div class="alert alert-danger py-2 mb-0 small">{usage.error}</div>
+				) : usage.data ? (
+					<p class="mb-0 small">
+						${usage.data.spentUsd.toFixed(2)} of $
+						{usage.data.budgetUsd.toFixed(2)} used. When it runs out the agent
+						stops answering; everything you built keeps working.
+					</p>
+				) : (
+					<p class="mb-0 small text-body-secondary">Loading…</p>
+				)}
+			</section>
+
+			<h2 class="h5 mb-0">Password</h2>
 
 			{saved && (
 				<div class="alert alert-success py-2 mb-0 small" role="status">

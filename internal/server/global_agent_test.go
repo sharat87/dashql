@@ -1108,7 +1108,7 @@ func gatedTurn(t *testing.T, tg *threadTarget, transcript []ChatMessage, approva
 			finish = "tool_calls"
 		}
 		chunk, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": delta, "finish_reason": finish}}})
-		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n", chunk)
+		fmt.Fprintf(w, "data: %s\n\ndata: {\"choices\":[],\"usage\":{\"estimated_cost\":0}}\n\ndata: [DONE]\n", chunk)
 	})
 	turn, err := runAgentTurn(context.Background(), tg, transcript, approvals, func(string) {}, func([]ChatMessage) error { return nil })
 	if err != nil {

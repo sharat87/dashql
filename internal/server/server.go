@@ -134,6 +134,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/dashboards":
 		s.routeDashboards(w, r)
 
+	case r.URL.Path == "/api/agent/usage":
+		s.agentUsage(w, r)
+
 	case strings.HasPrefix(r.URL.Path, "/api/agent/threads"):
 		// The global agent's threads (threads.go).
 		s.routeThreads(w, r)

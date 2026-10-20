@@ -123,6 +123,15 @@ export function changePassword(
 	}).then(() => undefined)
 }
 
+// fetchAgentUsage is what the signed-in user's agent has cost so far, against
+// the account's lifetime budget (agent_budget.go).
+export function fetchAgentUsage(): Promise<{
+	spentUsd: number
+	budgetUsd: number
+}> {
+	return request("/api/agent/usage")
+}
+
 export async function logout(): Promise<void> {
 	await authRequest("/api/auth/logout")
 }
