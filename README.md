@@ -1,13 +1,16 @@
 # DashQL
 
-A superlightweight webapp that turns the Postgres databases you already run
-into things you can use every day — dashboards to read, endpoints your apps
-read and write through, and scheduled jobs to keep them moving. No new service per app, no
-SDK, no queue.
+A superlightweight webapp that turns your data into things you can use every
+day: dashboards to read, scheduled jobs to keep it moving, and endpoints
+your apps read and write through. The data can be the Postgres databases you
+already run, any HTTP API your code can reach, or both: a dashboard of your
+GitHub repos with their stars and open PRs needs no database at all. No new
+service per app, no SDK, no queue.
 
-You configure your databases once. After that everything is authored inside
-the product, in SQL and JavaScript, with an assistant that can write it for
-you.
+You connect your databases and your API keys or accounts once. After that
+everything is authored inside the product, in SQL and JavaScript, with an
+assistant that can write it for you. The one part that is Postgres only is
+an API endpoint, which is a SQL statement.
 
 Signed out, `/` is a short landing page. The Privacy, Terms and Security
 pages (`/privacy`, `/terms`, `/security`, text in

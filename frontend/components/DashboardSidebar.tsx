@@ -5,7 +5,6 @@ import {
 	DraftNotice,
 	EntitySidebar,
 	FormButtons,
-	NoDatabasesNotice,
 	ParamChips,
 	useDraft,
 	useFocusWhen,
@@ -80,7 +79,6 @@ export function DashboardSidebar({
 					dashboard={dashboard}
 					active={active}
 					databases={databases}
-					databasesLoaded={databasesLoaded}
 					databasesError={databasesError}
 					onDirty={onDirty}
 					onFixIt={(message) =>
@@ -101,7 +99,6 @@ function DashboardForm({
 	dashboard,
 	active,
 	databases,
-	databasesLoaded,
 	databasesError,
 	onDirty,
 	onFixIt,
@@ -111,7 +108,6 @@ function DashboardForm({
 	// when it becomes so.
 	active: boolean
 	databases: Database[]
-	databasesLoaded: boolean
 	databasesError: string
 	onDirty: (dirty: boolean) => void
 	onFixIt: (message: string) => void
@@ -168,10 +164,6 @@ function DashboardForm({
 					setSaveError("")
 				}}
 			/>
-
-			{!dashboard && databases.length === 0 && databasesLoaded && (
-				<NoDatabasesNotice what="dashboard" />
-			)}
 
 			<div>
 				<label class="form-label" for="dashboard-title">

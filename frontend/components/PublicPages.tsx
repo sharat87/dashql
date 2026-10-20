@@ -70,14 +70,18 @@ function PublicShell({
 // What a signed-out visitor sees at `/`: what DashQL is, in as few words as
 // will do, and the way in.
 export function LandingPage() {
-	usePageTitle("Dashboards, scripts and APIs on your Postgres")
+	usePageTitle("Dashboards and scheduled jobs over your data")
 	return (
 		<PublicShell signedIn={false}>
 			<header class="vstack gap-3">
-				<h1 class="h3 mb-0 fw-bold">Make your Postgres useful every day.</h1>
+				<h1 class="h3 mb-0 fw-bold">
+					Dashboards and scheduled jobs over your data.
+				</h1>
 				<p class="text-body-secondary mb-0">
-					Dashboards, scheduled jobs and HTTP endpoints on the databases you
-					already run. Write them in SQL and JavaScript, or ask the agent to.
+					Your Postgres, the APIs you use, or both. Write them in SQL and
+					JavaScript, or describe what you want and the agent builds it: your
+					GitHub repos with their stars and open PRs, last week's orders from
+					your shop's database, a currency rate fetched every morning.
 				</p>
 				<div class="d-flex flex-wrap gap-2">
 					<a role="button" class="btn btn-primary" href="/signup">
@@ -89,28 +93,29 @@ export function LandingPage() {
 
 			<section class="vstack gap-3">
 				<Feature icon="bi-table" title="Dashboards">
-					Tables from SQL, with filters, sorting, CSV export, and edit and
-					delete on rows when you want them. Readable on a phone.
+					Tables from a SQL query, or from whatever your code fetches, with
+					notes in between. Filters, sorting, CSV export, and edit, delete and
+					one-click actions on database rows. Readable on a phone.
 				</Feature>
 				<Feature icon="bi-clock-history" title="Scripts">
-					JavaScript on a schedule or triggered by an email, with your
-					databases, <code>fetch</code> and your Dropbox or Google account at
-					hand. A failed run emails you.
+					JavaScript on a schedule or triggered by an email, with{" "}
+					<code>fetch</code>, your databases, and your API keys or Dropbox and
+					Google accounts at hand. A failed run emails you.
 				</Feature>
 				<Feature icon="bi-plug" title="APIs">
-					One SQL statement becomes an endpoint with its own key, for your apps
-					to read and write through. No backend to deploy.
+					One SQL statement on your Postgres becomes an endpoint with its own
+					key, for your apps to read and write through. No backend to deploy.
 				</Feature>
 				<Feature icon="bi-stars" title="The agent">
-					Describe what you want. It reads your schema, writes the thing, checks
-					it and fixes what breaks. It asks before it runs SQL that changes data
-					or deletes anything.
+					Describe what you want. It writes the SQL or the code, checks that it
+					runs and fixes what breaks. It asks before it changes data, runs a
+					script or deletes anything.
 				</Feature>
 			</section>
 
 			<p class="small text-body-secondary mb-0">
-				DashQL connects to your database over the internet, so the database has
-				to accept connections from it. Read how it handles your data in{" "}
+				To use a database, DashQL connects to it over the internet, so it has to
+				accept connections from DashQL. Read how it handles your data in{" "}
 				<a href="/security">Security</a> and <a href="/privacy">Privacy</a>.
 			</p>
 		</PublicShell>

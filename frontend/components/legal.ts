@@ -81,9 +81,9 @@ account you agree to them.
 
 ## The service
 
-DashQL lets you build dashboards, scheduled scripts and HTTP endpoints on
-Postgres databases you connect, with an AI agent that can write them for
-you. It is early software, offered as it is. Features may change or go away.
+DashQL lets you build dashboards, scheduled scripts and HTTP endpoints over
+your data, from Postgres databases you connect and services your code calls,
+with an AI agent that can write them for you. It is early software, offered as it is. Features may change or go away.
 
 ## Your account
 
