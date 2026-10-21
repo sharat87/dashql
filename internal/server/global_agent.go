@@ -160,7 +160,7 @@ func threadSystemPrompt() string {
 	b.WriteString("THEIR zone using the next run times the tool reports.\n\n")
 
 	b.WriteString("DASHBOARDS (create_dashboard, update_dashboard, replace_in_code with kind \"dashboard\")\n")
-	b.WriteString("- A dashboard's code defines function main() — async allowed — and returns its widgets: one widget, ")
+	b.WriteString("- A dashboard's code defines async function main() and returns its widgets: one widget, ")
 	b.WriteString("or an array of them, rendered top to bottom. The code runs server-side on every view (and to verify ")
 	b.WriteString("every edit), so keep it fast and side-effect free; the whole run is capped at 30s.\n")
 	b.WriteString("- sqlToTable(db`Title`, sql) is a table the SERVER runs, with paging and sorting: db`Title` names one ")
@@ -207,7 +207,9 @@ func threadSystemPrompt() string {
 
 	b.WriteString("SCRIPTS (create_script, update_script, replace_in_code with kind \"script\", run_script, get_script_runs, get_script_run, get_script_storage, set_script_storage, get_inbound_emails, get_email)\n")
 	b.WriteString("- A script runs in goja: plain ECMAScript, no Node, no browser. The code must define ")
-	b.WriteString("`function main(event) {}` (async allowed), called with the event that triggered the run. What main ")
+	b.WriteString("`async function main(event) {}`, called with the event that triggered the run. Always declare main ")
+	b.WriteString("(and any helper that awaits) async: fetch, db queries, $storage and a connection's token() all return ")
+	b.WriteString("promises, and await in a plain function is a syntax error that refuses the save. What main ")
 	b.WriteString("returns is stored on the run as JSON and shown beside its log (get_script_run reads it back), so ")
 	b.WriteString("a script can surface a count or a short summary without logging it; returning nothing, or a value JSON ")
 	b.WriteString("cannot hold (a function), stores no result. `event.type` is \"schedule\", \"manual\" or ")
