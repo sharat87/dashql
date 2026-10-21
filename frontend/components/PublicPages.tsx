@@ -78,9 +78,10 @@ export function LandingPage() {
 				<h1 class="h3 mb-0 fw-bold">
 					Dashboards and scheduled jobs over your data.
 				</h1>
-				<p class="text-body-secondary mb-0">
-					Your Postgres, the APIs you use, or both. Write them in SQL and
-					JavaScript, or describe what you want and the agent builds it.
+				<p class="mb-0">
+					Your Postgres, the APIs you use, or both. Describe what you want and
+					the agent writes it in SQL and JavaScript, checks that it runs, and
+					asks before it changes your data.
 				</p>
 				<div class="d-flex flex-wrap gap-2">
 					<a role="button" class="btn btn-primary" href="/signup">
@@ -107,39 +108,24 @@ export function LandingPage() {
 				aria-label="Typing a request for a dashboard of GitHub repos, and the agent building it"
 			/>
 
-			<section class="vstack gap-2">
-				<h2 class="h6 mb-0 fw-semibold">Things you can ask for</h2>
-				<ul class="list-unstyled vstack gap-2 mb-0">
-					{landingExamples.map((e) => (
-						<li key={e.text} class="d-flex gap-2">
-							<i class={`bi ${exampleIcon[e.kind]} text-primary`} />
-							<span>“{e.text}”</span>
-						</li>
-					))}
-				</ul>
-			</section>
-
-			<section class="vstack gap-3">
-				<Feature icon="bi-table" title="Dashboards">
-					Tables from a SQL query, or from whatever your code fetches, with
-					notes in between. Filters, sorting, CSV export, and edit, delete and
-					one-click actions on database rows. Readable on a phone.
-				</Feature>
-				<Feature icon="bi-clock-history" title="Scripts">
-					JavaScript on a schedule or triggered by an email, with{" "}
-					<code>fetch</code>, your databases, and your API keys or Dropbox and
-					Google accounts at hand. A failed run emails you.
-				</Feature>
-				<Feature icon="bi-plug" title="APIs">
-					One SQL statement on your Postgres becomes an endpoint with its own
-					key, for your apps to read and write through. No backend to deploy.
-				</Feature>
-				<Feature icon="bi-stars" title="The agent">
-					Describe what you want. It writes the SQL or the code, checks that it
-					runs and fixes what breaks. It asks before it changes data, runs a
-					script or deletes anything.
-				</Feature>
-			</section>
+			{builds.map((b) => (
+				<section key={b.kind} class="vstack gap-2">
+					<h2 class="h5 mb-0 fw-bold d-flex align-items-center gap-2">
+						<i class={`bi ${b.icon} text-primary`} />
+						{b.title}
+					</h2>
+					<p class="mb-0">{b.what}</p>
+					<ul class="list-unstyled vstack gap-2 mb-0">
+						{landingExamples
+							.filter((e) => e.kind === b.kind)
+							.map((e) => (
+								<li key={e.text} class="bg-body-secondary rounded px-3 py-2">
+									“{e.text}”
+								</li>
+							))}
+					</ul>
+				</section>
+			))}
 
 			<p class="small text-body-secondary mb-0">
 				To use a database, DashQL connects to it over the internet, so it has to
@@ -150,32 +136,33 @@ export function LandingPage() {
 	)
 }
 
-// The icon an example wears: what it builds, as the features below name it.
-const exampleIcon: Record<ExampleKind, string> = {
-	dashboard: "bi-table",
-	script: "bi-clock-history",
-	api: "bi-plug",
-}
-
-function Feature({
-	icon,
-	title,
-	children,
-}: {
+// The three things DashQL builds, each with what it is in a sentence; the
+// landing page lists each one's example requests (lib/examples.ts) under it.
+const builds: {
+	kind: ExampleKind
 	icon: string
 	title: string
-	children: ComponentChildren
-}) {
-	return (
-		<div class="d-flex gap-3">
-			<i class={`bi ${icon} fs-4 text-primary`} />
-			<div class="vstack gap-1">
-				<h2 class="h6 mb-0 fw-semibold">{title}</h2>
-				<p class="mb-0 text-body-secondary">{children}</p>
-			</div>
-		</div>
-	)
-}
+	what: string
+}[] = [
+	{
+		kind: "dashboard",
+		icon: "bi-table",
+		title: "Dashboards",
+		what: "Tables from a SQL query or from any API, with notes in between. Sort, filter, export to CSV, and act on rows with a click. Readable on a phone.",
+	},
+	{
+		kind: "script",
+		icon: "bi-clock-history",
+		title: "Scheduled scripts",
+		what: "JavaScript that runs on a schedule or when an email arrives, with your databases and API keys at hand. A failed run emails you.",
+	},
+	{
+		kind: "api",
+		icon: "bi-plug",
+		title: "Endpoints",
+		what: "One SQL statement on your Postgres becomes an HTTP endpoint with its own key. No backend to deploy.",
+	},
+]
 
 // /privacy, /terms and /security.
 export function LegalPage({
