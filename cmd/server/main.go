@@ -63,6 +63,13 @@ func main() {
 		log.Fatalf("BASE_URL must be an absolute http(s) origin like https://dashql.example.com, got %q", baseURL)
 	}
 
+	// Database passwords and connection secrets are encrypted at rest under
+	// SECRETS_KEY (secretbox.go). A missing or malformed key would make every
+	// stored credential unreadable, so it is checked here, not on first use.
+	if err := server.CheckSecretsKey(); err != nil {
+		log.Fatal(err)
+	}
+
 	// The OAuth providers' client id/secret pairs are optional, but never
 	// half set.
 	if err := server.CheckOAuthEnv(); err != nil {
@@ -77,6 +84,11 @@ func main() {
 
 	if err := migrations.Run(database); err != nil {
 		log.Fatalf("Failed to run migrations: %v", err)
+	}
+
+	// Credentials written before encryption existed are sealed once, here.
+	if err := server.SealStoredSecrets(context.Background(), database); err != nil {
+		log.Fatalf("encrypting stored credentials: %v", err)
 	}
 
 	srv := server.New(database)

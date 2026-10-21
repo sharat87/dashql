@@ -219,7 +219,8 @@ gets a 404. Dashboards are never exposed this way.
 The key is stored as issued rather than hashed, so an endpoint's page can show
 it at any time (migration 024). The trade is deliberate and worth stating: a
 reader of the `apis` table holds working keys. Sessions and email tokens
-remain hashed — this is the one secret in the schema stored as itself.
+remain hashed, and database passwords and connection secrets are encrypted —
+this is the one secret in the schema stored as itself.
 
 ## Connections — credentials code uses by name
 
@@ -249,8 +250,8 @@ const res = await fetch("https://api.dropboxapi.com/2/files/list_folder", {
   comes back as a different account goes through but says so, since
   everything using that connection now reaches the new account.
 - The secret is **never shown again** once saved, and the agent sees
-  connection names only. It is stored as itself in DashQL's database (the
-  server has to present it), like an API's key.
+  connection names only. The server has to present it, so it cannot be
+  hashed; it is stored encrypted under `SECRETS_KEY` instead (see *Auth*).
 - A token that code prints, throws or returns is replaced by
   `[connection Title]` in the run's log, error and result. That catches the
   token verbatim, not an encoding of it — and code that holds a token can
@@ -315,6 +316,16 @@ Email + password, bcrypt, an in-house session cookie renewed per request. The
 `sessions` row stores only the cookie token's sha256 — the plaintext exists
 nowhere but the browser.
 
+The credentials the server has to present — a database's password, a
+connection's key or refresh token, and its cached access token — can't be
+hashed, so they are encrypted at rest with AES-256-GCM under `SECRETS_KEY`
+(`internal/server/secretbox.go`). A leaked backup or a read of the database
+yields ciphertext. It does not guard against a compromised server, which
+holds the key. Rows from before encryption are sealed at boot; after that a
+value that isn't sealed is refused, never read as plaintext. Lose or change
+the key and every stored password and secret must be entered again — there
+is no rotation yet.
+
 Signup is open to anyone. A new account can do nothing until it verifies its
 email: every API call except "who am I", sign out and resend is refused.
 Forgot-password
@@ -357,7 +368,7 @@ cache them for good and a new build is picked up on the next load.
 
 ### Environment
 
-All seven are required at boot; the server refuses to start without them, and
+All eight are required at boot; the server refuses to start without them, and
 there are no defaults or fallbacks.
 
 | Variable | What it is |
@@ -369,6 +380,7 @@ there are no defaults or fallbacks.
 | `RESEND_API_KEY` | Sending verification, reset and script-failure mail, and fetching inbound email bodies and attachments (for a run, and for the agent's `get_email`). |
 | `RESEND_FROM` | Sender address; parsed at boot, so a malformed one fails here rather than on first signup. |
 | `RESEND_WEBHOOK_SECRET` | Svix secret for the inbound-email webhook — distinct from the sending key. It is the webhook's *only* authorization. |
+| `SECRETS_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`): the key database passwords and connection secrets are encrypted under. Checked at boot. Losing it loses every stored credential. |
 
 `PORT` overrides the listen port (default `7050`). API keys are
 presence-checked only, since validating them means calling the provider.
@@ -403,6 +415,7 @@ docker run --rm -p 7050:7050 \
   -e RESEND_API_KEY=... \
   -e RESEND_FROM='DashQL <noreply@example.com>' \
   -e RESEND_WEBHOOK_SECRET=... \
+  -e SECRETS_KEY=$(openssl rand -base64 32) \
   dashql
 # optional, to offer Dropbox and Google on the Connections page:
 #   -e DROPBOX_CLIENT_ID=... -e DROPBOX_CLIENT_SECRET=... \

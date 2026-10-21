@@ -97,7 +97,7 @@ func TestOwnershipIsolatesUsers(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), `
 		INSERT INTO databases (title, host, port, database, "user", password, user_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-		"Alice DB", host, port, dbname, dbuser, dbpass, alice,
+		"Alice DB", host, port, dbname, dbuser, mustSealSecret(t, dbpass), alice,
 	).Scan(&aliceDB); err != nil {
 		t.Fatalf("insert alice db: %v", err)
 	}

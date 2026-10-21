@@ -5,7 +5,7 @@
 // AGENTS.md and README.md.
 
 // Bump when a page's substance changes.
-export const LEGAL_UPDATED = "20 October 2026"
+export const LEGAL_UPDATED = "21 October 2026"
 
 export const CONTACT = "admin@sharats.me"
 
@@ -158,17 +158,19 @@ including where it falls short today.
   anything.
 - Login, signup, password-reset and verification emails are rate limited.
 
-## What is stored as itself
+## Secrets the server has to use
 
-Some secrets have to be usable by the server, so they are stored in their
-original form, not hashed:
+Some secrets have to be usable by the server, so they can't be hashed:
 
-- **Database passwords** for the databases you connect. They are not yet
-  encrypted at rest. Encryption is planned.
-- **Connection secrets:** the API keys you paste and OAuth refresh tokens.
-  The app never shows them again once saved, and they are scrubbed from
-  script logs and results.
-- **Your APIs' keys**, so an API's page can show its key at any time.
+- **Database passwords** for the databases you connect, and **connection
+  secrets** (the API keys you paste, OAuth refresh tokens and the access
+  tokens they are exchanged for) are encrypted at rest with AES-256-GCM.
+  Someone who reads our database or a backup of it gets only ciphertext;
+  the key is held separately, by the server. The app never shows a
+  connection secret again once saved, and it is scrubbed from script logs
+  and results.
+- **Your APIs' keys** are stored in their original form, so an API's page
+  can show its key at any time.
 
 We recommend connecting DashQL with a database user that has only the
 privileges your dashboards and scripts need. Use a read-only user where

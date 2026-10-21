@@ -382,6 +382,16 @@ func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 	// and dashboard naming the connection now reaches the new account, so
 	// it is said, never done quietly: on the Connections page, where a
 	// reconnect is started.
+	sealedRefresh, err := sealSecret(tok.RefreshToken)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	sealedAccess, err := sealSecret(tok.AccessToken)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	var previous string
 	if connectionID != nil {
 		err = s.db.QueryRow(ctx, `
@@ -389,7 +399,7 @@ func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 			UPDATE connections c SET secret = $1, access_token = $2, access_expires_at = $3, account = $4
 			FROM old WHERE c.id = $5
 			RETURNING old.account, c.title`,
-			tok.RefreshToken, tok.AccessToken, tok.expiresAt(), account, *connectionID, uid).Scan(&previous, &title)
+			sealedRefresh, sealedAccess, tok.expiresAt(), account, *connectionID, uid).Scan(&previous, &title)
 		if errors.Is(err, pgx.ErrNoRows) {
 			fail("That connection was deleted while it was being reconnected.")
 			return
@@ -399,7 +409,7 @@ func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 		err = s.db.QueryRow(ctx, `
 			INSERT INTO connections (user_id, title, kind, provider, secret, access_token, access_expires_at, account)
 			VALUES ($1, $2, 'oauth', $3, $4, $5, $6, $7) RETURNING id`,
-			uid, title, p.ID, tok.RefreshToken, tok.AccessToken, tok.expiresAt(), account).Scan(&id)
+			uid, title, p.ID, sealedRefresh, sealedAccess, tok.expiresAt(), account).Scan(&id)
 		if err == nil {
 			err = linkNamedCode(ctx, s.db, connectionRef, uid, id, title)
 		}

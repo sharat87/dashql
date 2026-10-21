@@ -19,7 +19,7 @@ import (
 // affected, or a read (SELECT/WITH/VALUES/TABLE, see apiSQLKind) answering
 // its rows. The key is stored as issued
 // (migration 024) so the API's own page can show it at any time — it is the
-// one secret in the schema that is not hashed.
+// one secret in the schema that is neither hashed nor encrypted.
 type Api struct {
 	ID          int64  `json:"id"`
 	Name        string `json:"name"`

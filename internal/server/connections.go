@@ -18,8 +18,8 @@ import (
 // `oauth`, a grant from a provider in connection_oauth.go, whose refresh
 // token the server holds and exchanges for access tokens as they expire.
 //
-// The secret is stored as itself (the server has to present it) and is
-// write-only from then on: no endpoint returns it and the agent sees only
+// The secret is stored encrypted (secretbox.go: the server has to present
+// it, so it cannot be hashed) and is write-only from then on: no endpoint returns it and the agent sees only
 // titles. The one way out is the code that asks for it, and a run's log,
 // error and result have it cut out again (jsrun's runSecrets).
 
@@ -195,11 +195,21 @@ func (s *Server) createConnection(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("the key must be at least %d characters", connectionKeyMin))
 		return
 	}
+	sealed, err := sealSecret(secret)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	noAccess, err := sealSecret("")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	uid := currentUser(r).ID
 	var id int64
 	err = s.db.QueryRow(r.Context(),
-		`INSERT INTO connections (user_id, title, kind, secret) VALUES ($1, $2, 'key', $3) RETURNING id`,
-		uid, title, secret).Scan(&id)
+		`INSERT INTO connections (user_id, title, kind, secret, access_token) VALUES ($1, $2, 'key', $3, $4) RETURNING id`,
+		uid, title, sealed, noAccess).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			writeJSONError(w, http.StatusConflict, "a connection with this title already exists")
@@ -245,14 +255,19 @@ func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request, id int
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	secret := strings.TrimSpace(req.Secret)
-	if secret != "" {
+	// sealed stays "" when no key was typed, which the UPDATE reads as "keep".
+	var sealed string
+	if secret := strings.TrimSpace(req.Secret); secret != "" {
 		if existing.Kind != "key" {
 			writeJSONError(w, http.StatusBadRequest, "this connection has no key to replace; reconnect it instead")
 			return
 		}
 		if len(secret) < connectionKeyMin {
 			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("the key must be at least %d characters", connectionKeyMin))
+			return
+		}
+		if sealed, err = sealSecret(secret); err != nil {
+			writeErr(w, err)
 			return
 		}
 	}
@@ -265,7 +280,7 @@ func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request, id int
 	defer tx.Rollback(r.Context())
 	if _, err := tx.Exec(r.Context(),
 		`UPDATE connections SET title = $1, secret = CASE WHEN $2 = '' THEN secret ELSE $2 END
-		 WHERE id = $3 AND user_id = $4`, title, secret, id, uid); err != nil {
+		 WHERE id = $3 AND user_id = $4`, title, sealed, id, uid); err != nil {
 		if isUniqueViolation(err) {
 			writeJSONError(w, http.StatusConflict, "a connection with this title already exists")
 			return
@@ -360,6 +375,12 @@ func (p connectionProvider) Token(ctx context.Context, name string) (string, err
 	if err != nil {
 		return "", err
 	}
+	if secret, err = openSecret(secret); err != nil {
+		return "", fmt.Errorf("connection %q: %w", name, err)
+	}
+	if access, err = openSecret(access); err != nil {
+		return "", fmt.Errorf("connection %q: %w", name, err)
+	}
 	if kind == "key" {
 		return secret, nil
 	}
@@ -378,9 +399,17 @@ func (p connectionProvider) Token(ctx context.Context, name string) (string, err
 	if tok.RefreshToken != "" {
 		secret = tok.RefreshToken
 	}
+	sealedSecret, err := sealSecret(secret)
+	if err != nil {
+		return "", err
+	}
+	sealedAccess, err := sealSecret(tok.AccessToken)
+	if err != nil {
+		return "", err
+	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE connections SET secret = $1, access_token = $2, access_expires_at = $3 WHERE id = $4`,
-		secret, tok.AccessToken, tok.expiresAt(), id); err != nil {
+		sealedSecret, sealedAccess, tok.expiresAt(), id); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(ctx); err != nil {

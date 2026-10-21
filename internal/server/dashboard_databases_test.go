@@ -39,7 +39,7 @@ func insertTestDatabaseTitled(t *testing.T, s *Server, userID int64, title strin
 		INSERT INTO databases (title, host, port, database, "user", password, user_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING id
-	`, title, host, port, db, user, pass, userID).Scan(&id)
+	`, title, host, port, db, user, mustSealSecret(t, pass), userID).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert database: %v", err)
 	}

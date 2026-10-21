@@ -102,7 +102,7 @@ func TestScriptDatabaseAccess(t *testing.T) {
 		INSERT INTO databases (title, host, port, database, "user", password, user_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
 		"Script DB", u.Hostname(), port, strings.TrimPrefix(u.Path, "/"),
-		u.User.Username(), pass, owner,
+		u.User.Username(), mustSealSecret(t, pass), owner,
 	).Scan(&dbID); err != nil {
 		t.Fatalf("insert database: %v", err)
 	}

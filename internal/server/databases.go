@@ -30,7 +30,8 @@ type Database struct {
 	ScriptCount    int    `json:"scriptCount"`    // only populated by listDatabases
 }
 
-// databaseRow is the storage row plus the stored password (never serialized).
+// databaseRow is the storage row plus its password, decrypted (never
+// serialized).
 type databaseRow struct {
 	Database
 	Password string
@@ -143,6 +144,9 @@ func scanDatabase(sc pgx.Row) (*databaseRow, error) {
 	if err != nil {
 		return nil, err
 	}
+	if r.Password, err = openSecret(r.Password); err != nil {
+		return nil, fmt.Errorf("database %q: %w", r.Title, err)
+	}
 	return &r, nil
 }
 
@@ -254,14 +258,19 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sealed, err := sealSecret(spec.Password)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	uid := currentUser(r).ID
 	var id int64
-	err := s.db.QueryRow(r.Context(), `
+	err = s.db.QueryRow(r.Context(), `
 		INSERT INTO databases (title, host, port, database, "user", password, user_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING id
 	`, spec.Title, normHost(spec.Host), spec.Port,
-		spec.Database, spec.User, spec.Password, uid,
+		spec.Database, spec.User, sealed, uid,
 	).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -330,6 +339,12 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sealed, err := sealSecret(spec.Password)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+
 	tx, err := s.db.Begin(r.Context())
 	if err != nil {
 		writeErr(w, err)
@@ -343,7 +358,7 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		WHERE id = $7 AND user_id = $8
 		RETURNING id
 	`, spec.Title, normHost(spec.Host), spec.Port, spec.Database,
-		spec.User, spec.Password, id, uid,
+		spec.User, sealed, id, uid,
 	).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {

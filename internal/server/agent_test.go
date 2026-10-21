@@ -101,7 +101,7 @@ func insertTestDatabase(t *testing.T, s *Server, userID int64) int64 {
 		INSERT INTO databases (title, host, port, database, "user", password, user_id)
 		VALUES ('Agent test DB', $1, $2, $3, $4, $5, $6)
 		RETURNING id
-	`, host, port, db, user, pass, userID).Scan(&id)
+	`, host, port, db, user, mustSealSecret(t, pass), userID).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert database: %v", err)
 	}

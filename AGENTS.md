@@ -40,7 +40,7 @@ Two habits that keep this cheap:
   retired the per-entity agents), the docs describing the old decision are
   now wrong *by construction*. Fix them as part of writing the migration.
 - Prefer claims that stay true — point at the file that owns a rule rather
-  than restating it — but keep the specific numbers (7 env vars, 20 runs,
+  than restating it — but keep the specific numbers (8 env vars, 20 runs,
   1000 rows, 30s) precise. A number is checkable, which is exactly why it
   must be right.
 
@@ -93,9 +93,17 @@ work.
   `email_tokens`) — the plaintext exists nowhere but the browser. API keys
   are the deliberate exception: `apis.api_key` holds the key as issued
   (migration 024) so an endpoint's page can show it at any time, which means
-  a reader of that table holds working keys. A connection's secret
-  (`connections.secret`, see *Connections*) is held as itself too, but is
-  never shown. The cookie is `HttpOnly`,
+  a reader of that table holds working keys. The credentials the server
+  has to present cannot be hashed, so they are encrypted at rest instead
+  (`internal/server/secretbox.go`, AES-256-GCM under `SECRETS_KEY`):
+  `databases.password`, `connections.secret` and `connections.access_token`.
+  A stored value is `v1:` + base64(nonce ‖ ciphertext), the empty string
+  included; `openSecret` refuses anything else rather than read it as
+  plaintext, and `SealStoredSecrets` seals what an older build left plain,
+  at every boot. It guards a read of the database or a backup, not a
+  compromised server (which holds the key). There is no key rotation:
+  losing or changing the key loses every stored credential. The cookie is
+  `HttpOnly`,
   `SameSite=Lax`, and `Secure` whenever `BASE_URL` is https (or the request
   itself was).
 - Hardening that applies to every request lives in one file,
@@ -539,9 +547,10 @@ work.
   Two kinds: `key`, a secret the owner pasted, and `oauth`, a grant from a
   provider. The server only supplies the token: calling the service is the
   code's job, with `fetch`. Scripts and dashboards both have the tag.
-- **A stored secret held as itself, and write-only.** `connections.secret`
-  is the key, or the OAuth refresh token, in plaintext — the server has to
-  present it — and `access_token` caches the current access token. Unlike
+- **A stored secret, encrypted and write-only.** `connections.secret`
+  is the key, or the OAuth refresh token — encrypted, not hashed, since the
+  server has to present it (see *Auth*) — and `access_token`, encrypted
+  too, caches the current access token. Unlike
   `apis.api_key` and `$storage`, nothing shows it again: no endpoint returns
   it, the page can only replace a key, and the agent gets titles (and an
   OAuth connection's provider and account) in its catalog, never a value,
@@ -745,10 +754,13 @@ work.
   + `RESEND_FROM` (verification, reset and script-failure mail), `RESEND_WEBHOOK_SECRET`
   (the Svix secret for the inbound-email webhook — a different secret from
   the sending key, and that endpoint's only authorization), and `BASE_URL`
-  (the public origin, used for emailed links). All seven are
+  (the public origin, used for emailed links), and `SECRETS_KEY` (32
+  random bytes, base64: the key database passwords and connection secrets
+  are encrypted under, see *Auth*). All eight are
   required at boot — the server refuses to start without them, and also
   refuses a `BASE_URL` that isn't an absolute http(s) origin or a
-  `RESEND_FROM` that isn't a parseable address. The API keys are
+  `RESEND_FROM` that isn't a parseable address, or a `SECRETS_KEY` that
+  isn't 32 bytes of base64. The API keys are
   presence-checked only (validating them means calling the provider), as is
   `AGENT_MODEL` — there is no default model and no fallback. `PORT`
   overrides the listen port (default `7050`). Four more are optional, in
