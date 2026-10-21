@@ -678,3 +678,21 @@ func TestFetchJSONKeepsKeyOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestNumberToLocaleString: goja has no Intl, so the sandbox's own
+// toLocaleString groups digits the en-US way and accepts a locale.
+func TestNumberToLocaleString(t *testing.T) {
+	r := Run(context.Background(), `return [
+		(1234567.891).toLocaleString(),
+		(1234567).toLocaleString("en-US"),
+		(-9876.5).toLocaleString("en-IN", {minimumFractionDigits: 2}),
+		(0.125).toLocaleString(undefined, {maximumFractionDigits: 2}),
+		(42).toLocaleString(),
+	].join("|")`, testOpts())
+	if r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	if want := "1,234,567.891|1,234,567|-9,876.50|0.13|42"; r.Value != want {
+		t.Fatalf("got %v, want %s", r.Value, want)
+	}
+}

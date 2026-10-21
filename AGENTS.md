@@ -427,6 +427,10 @@ work.
   `binaryBody`), and a response reads as `text()`, `json()`, `bytes()` (a
   `Uint8Array`) or `base64()`. There is no `FormData`, `Blob` or
   `TextEncoder` — bytes are `Uint8Array`, and that is the whole binary model.
+  goja has no `Intl`, so `Number.prototype.toLocaleString` is the
+  sandbox's own (`numberLocaleString`): en-US digit grouping, at most 3
+  decimals, `minimumFractionDigits` / `maximumFractionDigits` honoured, any
+  locale accepted and ignored. Goja's own threw on `toLocaleString("en-US")`.
   A script is `main(event)`; what it returns is captured on the run
   (`script_runs.result`, migration 029) and shown beside the log, so a script
   can surface a count or a summary without printing it.

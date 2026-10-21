@@ -376,8 +376,36 @@ func cleanCompileError(err error) string {
 
 // --- host globals ------------------------------------------------------------
 
+// numberLocaleString replaces Number.prototype.toLocaleString (see
+// installGlobals): 1234567.891 → "1,234,567.891", at most 3 decimals by
+// default, minimumFractionDigits / maximumFractionDigits honoured.
+const numberLocaleString = `Object.defineProperty(Number.prototype, "toLocaleString", {
+  writable: true, configurable: true,
+  value: function (locales, options) {
+    const n = Number(this)
+    if (!isFinite(n)) return String(n)
+    const o = options || {}
+    const min = o.minimumFractionDigits === undefined ? 0 : o.minimumFractionDigits
+    const max = o.maximumFractionDigits === undefined ? Math.max(min, 3) : o.maximumFractionDigits
+    let s = Math.abs(n).toFixed(max)
+    let [whole, frac] = s.split(".")
+    frac = (frac || "").replace(/0+$/, "")
+    while (frac.length < min) frac += "0"
+    whole = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+    return (n < 0 && Number(s) !== 0 ? "-" : "") + whole + (frac ? "." + frac : "")
+  },
+})`
+
 func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, client *http.Client, lim Limits, dbs *dbSession, opts Options, secrets *runSecrets) {
 	storage, event := opts.Storage, opts.Event
+	// goja has no Intl: toLocaleString() leaves digits ungrouped and
+	// toLocaleString("en-US") throws, reading the locale as a radix. Code
+	// formatting a count or an amount writes exactly that, so numbers get
+	// the en-US grouping it expects; a locale argument is accepted and
+	// ignored, as is every option but the fraction digits.
+	if _, err := vm.RunString(numberLocaleString); err != nil {
+		panic(fmt.Sprintf("jsrun: installing toLocaleString: %v", err))
+	}
 	vm.Set("connection", func(call goja.FunctionCall) goja.Value {
 		return connectionObject(ctx, vm, opts.Connections, secrets, call)
 	})
