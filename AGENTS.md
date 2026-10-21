@@ -553,7 +553,12 @@ work.
   when a connection or database is created or renamed to it
   (`linkNamedCode`), they
   drive the page's counts, the delete guard (`409`) and the rewrite of the
-  tag on a rename (`renameConnectionInCode`). An unknown title is a runtime
+  tag on a rename (`renameConnectionInCode`). Their foreign keys to
+  `databases` and `connections` (and `apis.database_id`) are `DEFERRABLE
+  INITIALLY DEFERRED` (migration 045): a user's delete cascades to their
+  databases and their code by separate paths, and checked mid-statement
+  the links refused it. At commit they still refuse a database or
+  connection deleted alone while in use. An unknown title is a runtime
   error, not a failed save.
 - OAuth (`connection_oauth.go`): a provider is an entry in `oauthProviders`
   — Dropbox, and Google with the whole-Drive scope (which the Sheets API

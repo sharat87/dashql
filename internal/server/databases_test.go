@@ -93,7 +93,11 @@ func TestDatabaseTitleUniquePerUser(t *testing.T) {
 			fmt.Sprintf("dbt-%d-%d@dashql.local", time.Now().UnixNano(), seq)).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, id) })
+		t.Cleanup(func() {
+			if _, err := pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, id); err != nil {
+				t.Errorf("deleting test user %d: %v", id, err)
+			}
+		})
 		return id
 	}
 	alice, bob := mkUser(), mkUser()

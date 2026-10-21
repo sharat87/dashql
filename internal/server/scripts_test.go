@@ -133,7 +133,9 @@ func TestScriptLifecycle(t *testing.T) {
 			t.Fatalf("create user: %v", err)
 		}
 		t.Cleanup(func() {
-			_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, id)
+			if _, err := pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, id); err != nil {
+				t.Errorf("deleting test user %d: %v", id, err)
+			}
 		})
 		return id
 	}

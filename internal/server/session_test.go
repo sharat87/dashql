@@ -49,7 +49,9 @@ func TestSessionTokenStoredHashed(t *testing.T) {
 		t.Fatalf("create user: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID)
+		if _, err := pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID); err != nil {
+			t.Errorf("deleting test user %d: %v", userID, err)
+		}
 	})
 
 	s := New(pool)
@@ -191,7 +193,9 @@ func signedInServer(t *testing.T, dbURL string) (*Server, *http.Cookie) {
 		t.Fatalf("create user: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID)
+		if _, err := pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID); err != nil {
+			t.Errorf("deleting test user %d: %v", userID, err)
+		}
 	})
 
 	s := New(pool)
