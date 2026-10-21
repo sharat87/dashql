@@ -225,3 +225,17 @@ func TestAPIErrorsAreJSON(t *testing.T) {
 		}
 	}
 }
+
+// TestShellAndBundleRevalidate: the page and its bundle are re-checked on
+// every load, so a browser never runs an old build after a new one is out
+// (their names do not change between builds).
+func TestShellAndBundleRevalidate(t *testing.T) {
+	s := New(nil)
+	for _, path := range []string{"/", "/login", "/static/styles.css"} {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
+			t.Errorf("%s: Cache-Control %q, want no-cache", path, got)
+		}
+	}
+}

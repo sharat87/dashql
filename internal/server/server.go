@@ -176,6 +176,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.routeScriptDetail(w, r)
 
 	case strings.HasPrefix(r.URL.Path, "/static/"):
+		// The bundle's names never change (main.js, styles.css), so a cached
+		// copy must be checked before it is used: without this a browser
+		// guesses a freshness lifetime from Last-Modified and runs the old
+		// build after a new one is out. Unchanged files answer 304.
+		w.Header().Set("Cache-Control", "no-cache")
 		http.StripPrefix("/static/", http.FileServer(dashql.StaticFS())).ServeHTTP(w, r)
 
 	default:
@@ -194,6 +199,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeContent(w, r, "index.html", fi.ModTime(), f)
 	}
 }
