@@ -1,61 +1,68 @@
+import * as crypto from 'crypto';
 import * as esbuild from 'esbuild';
-import * as sass from 'sass';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as sass from 'sass';
 import { fileURLToPath } from 'url';
 
+// Builds frontend/dist from scratch: the old one is removed first, so nothing
+// a previous build wrote (an older hashed bundle, a renamed asset) outlives
+// it. The script and the stylesheet are named by a hash of their contents
+// (main-<hash>.js, styles-<hash>.css), and index.html is written pointing at
+// them — so a new build is new URLs, which the server lets browsers cache
+// for good (hashedAsset in internal/server/server.go).
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const isDev = process.argv.includes('--watch');
 const outdir = path.join(__dirname, 'frontend', 'dist');
 
+fs.rmSync(outdir, { recursive: true, force: true });
 fs.mkdirSync(outdir, { recursive: true });
 
-// Compile Sass
-const sassResult = sass.compile(path.join(__dirname, 'frontend', 'styles.sass'), {
+// Stylesheet, named by its content's hash. It stays at the top of dist, so
+// the icon font's relative url("./fonts/…") still resolves.
+const css = sass.compile(path.join(__dirname, 'frontend', 'styles.sass'), {
   loadPaths: [path.join(__dirname, 'node_modules')],
   silenceDeprecations: ['import', 'global-builtin', 'color-functions', 'if-function'],
-});
-fs.writeFileSync(path.join(outdir, 'styles.css'), sassResult.css);
+}).css;
+const cssName = `styles-${crypto.createHash('sha256').update(css).digest('hex').slice(0, 8)}.css`;
+fs.writeFileSync(path.join(outdir, cssName), css);
 
-// Copy HTML and static assets.
-const copyTargets = [
-  { src: path.join(__dirname, 'frontend', 'index.html'), dst: path.join(outdir, 'index.html') },
-  { src: path.join(__dirname, 'frontend', 'assets', 'brand'), dst: path.join(outdir, 'brand') },
-  { src: path.join(__dirname, 'frontend', 'assets', 'landing'), dst: path.join(outdir, 'landing') },
-  { src: path.join(__dirname, 'frontend', 'assets', 'manifest.json'), dst: path.join(outdir, 'manifest.json') },
-];
-for (const target of copyTargets) {
-  if (!fs.existsSync(target.src)) {
-    continue;
-  }
-  fs.cpSync(target.src, target.dst, { recursive: true });
-}
-
-// Copy Bootstrap Icons fonts
-const fontsDir = path.join(__dirname, 'node_modules', 'bootstrap-icons', 'font', 'fonts');
-const fontsOut = path.join(outdir, 'fonts');
-if (fs.existsSync(fontsDir)) {
-  fs.mkdirSync(fontsOut, { recursive: true });
-  for (const file of fs.readdirSync(fontsDir)) {
-    fs.copyFileSync(path.join(fontsDir, file), path.join(fontsOut, file));
-  }
-}
-
-// Build JS
-const buildOptions = {
+// Script, named by esbuild's content hash.
+const result = await esbuild.build({
   entryPoints: [path.join(__dirname, 'frontend', 'main.tsx')],
   bundle: true,
-  outfile: path.join(outdir, 'main.js'),
+  outdir,
+  entryNames: '[name]-[hash]',
   jsx: 'automatic',
   jsxImportSource: 'preact',
   format: 'iife',
   sourcemap: true,
-  minify: !isDev,
-};
+  minify: true,
+  metafile: true,
+});
+const jsName = Object.keys(result.metafile.outputs)
+  .map((p) => path.basename(p))
+  .find((n) => n.endsWith('.js'));
+if (!jsName) throw new Error('esbuild wrote no .js output');
 
-if (isDev) {
-  const ctx = await esbuild.context(buildOptions);
-  await ctx.watch();
-} else {
-  await esbuild.build(buildOptions);
+// index.html, pointing at this build's names. The source names the plain
+// ones; a reference missing from it is a failed build, not a page that loads
+// nothing.
+let html = fs.readFileSync(path.join(__dirname, 'frontend', 'index.html'), 'utf8');
+for (const [plain, hashed] of [['/static/styles.css', cssName], ['/static/main.js', jsName]]) {
+  if (!html.includes(plain)) throw new Error(`frontend/index.html does not reference ${plain}`);
+  html = html.replace(plain, `/static/${hashed}`);
 }
+fs.writeFileSync(path.join(outdir, 'index.html'), html);
+
+// Assets served under their own names.
+for (const [src, dst] of [
+  [['frontend', 'assets', 'brand'], 'brand'],
+  [['frontend', 'assets', 'landing'], 'landing'],
+  [['frontend', 'assets', 'manifest.json'], 'manifest.json'],
+  [['node_modules', 'bootstrap-icons', 'font', 'fonts'], 'fonts'],
+]) {
+  fs.cpSync(path.join(__dirname, ...src), path.join(outdir, dst), { recursive: true });
+}
+
+console.log(`built ${jsName}, ${cssName}`);

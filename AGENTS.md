@@ -58,6 +58,14 @@ work.
   server via `scripts/serve.sh` in a tmux window on port `7050`).
 - Frontend isn't rebuilt in a watch loop by `make dev` (build.mjs is invoked
   once). Edit `frontend/`, rerun `node build.mjs`, then reload.
+- `build.mjs` empties `frontend/dist` and builds it from scratch. The script
+  and stylesheet are named by a hash of their contents (`main-<hash>.js`,
+  `styles-<hash>.css`), and `frontend/index.html` names them as
+  `/static/main.js` and `/static/styles.css`, which the build rewrites (a
+  missing reference fails it). The server caches the hashed names for a
+  year, `immutable` (`hashedAsset`, `server.go`), and sends everything else
+  under `/static/`, and the page itself, `no-cache`. That is why a new asset
+  with a fixed name revalidates instead of going stale.
 - `go build ./...`, `go vet ./...`, `gofmt -w .`, `biome format` all must pass.
 
 ## Databases & migrations

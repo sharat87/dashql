@@ -351,7 +351,9 @@ make test           # go vet + go test, needs DB_URL
 ```
 
 Edit `frontend/`, then `node build.mjs` to rebuild the bundle — `make dev`
-builds it once and does not watch.
+builds it once and does not watch. Each build replaces `frontend/dist`
+entirely and names the script and stylesheet by content hash, so browsers
+cache them for good and a new build is picked up on the next load.
 
 ### Environment
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -226,15 +227,29 @@ func TestAPIErrorsAreJSON(t *testing.T) {
 	}
 }
 
-// TestShellAndBundleRevalidate: the page and its bundle are re-checked on
-// every load, so a browser never runs an old build after a new one is out
-// (their names do not change between builds).
-func TestShellAndBundleRevalidate(t *testing.T) {
+// TestStaticCaching: the page and every fixed-name asset are re-checked on
+// each load, so a browser never runs an old build; the hashed bundle the
+// page names is cached for good, since a new build is a new name.
+func TestStaticCaching(t *testing.T) {
 	s := New(nil)
-	for _, path := range []string{"/", "/login", "/static/styles.css"} {
+	get := func(path string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
+		return rec
+	}
+	page := get("/")
+	hashed := regexp.MustCompile(`/static/(main|styles)-[A-Za-z0-9]{8}\.(js|css)`).FindAllString(page.Body.String(), -1)
+	if len(hashed) != 2 {
+		t.Fatalf("the page names %v, want the hashed script and stylesheet", hashed)
+	}
+	for _, path := range hashed {
+		rec := get(path)
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
+			t.Errorf("%s: %d, Cache-Control %q, want 200 and immutable", path, rec.Code, rec.Header().Get("Cache-Control"))
+		}
+	}
+	for _, path := range []string{"/", "/login", "/static/manifest.json", "/static/landing/agent-demo.mp4"} {
+		if got := get(path).Header().Get("Cache-Control"); got != "no-cache" {
 			t.Errorf("%s: Cache-Control %q, want no-cache", path, got)
 		}
 	}

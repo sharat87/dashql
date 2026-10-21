@@ -3,6 +3,7 @@ package server
 import (
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -81,6 +82,11 @@ func isUnverifiedAllowedPath(r *http.Request) bool {
 		return false
 	}
 }
+
+// hashedAsset matches the bundle build.mjs names by content hash: main-<hash>.js
+// (esbuild's 8-character hash), styles-<hash>.css (8 hex) and the script's
+// source map.
+var hashedAsset = regexp.MustCompile(`^/static/(main|styles)-[A-Za-z0-9]{8}\.(js|css|js\.map)$`)
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w)
@@ -176,11 +182,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.routeScriptDetail(w, r)
 
 	case strings.HasPrefix(r.URL.Path, "/static/"):
-		// The bundle's names never change (main.js, styles.css), so a cached
-		// copy must be checked before it is used: without this a browser
-		// guesses a freshness lifetime from Last-Modified and runs the old
-		// build after a new one is out. Unchanged files answer 304.
-		w.Header().Set("Cache-Control", "no-cache")
+		// The bundle is named by its content's hash (build.mjs), so a name
+		// never holds two versions and can be cached for good. Everything
+		// else keeps its name across builds and is checked on every load:
+		// without that, a browser guesses a freshness lifetime from
+		// Last-Modified and keeps an old copy. Unchanged files answer 304.
+		if hashedAsset.MatchString(r.URL.Path) {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		http.StripPrefix("/static/", http.FileServer(dashql.StaticFS())).ServeHTTP(w, r)
 
 	default:
