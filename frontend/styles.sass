@@ -1117,6 +1117,112 @@ details > summary
 	&::-webkit-details-marker
 		display: none
 
+// The signed-out landing page (LandingPage, PublicPages.tsx): the one page
+// that sells rather than works, so it gets type, a framed video and quoted
+// requests that utilities cannot express. Colours come from the roles above,
+// so it follows dark mode like everything else.
+.landing
+	gap: 3.5rem
+
+.landing-title
+	font-size: clamp(2.1rem, 5vw, 3.1rem)
+	font-weight: 800
+	line-height: 1.1
+	letter-spacing: -.02em
+	margin: 0
+
+// The headline's accent words.
+.landing-accent
+	background: linear-gradient(90deg, #0d6efd, #6f42c1)
+	-webkit-background-clip: text
+	background-clip: text
+	color: transparent
+
+.landing-lead
+	font-size: 1.2rem
+	line-height: 1.55
+	margin: 0
+
+.landing-cta
+	font-size: 1.1rem
+	padding: .6rem 1.4rem
+
+// The video, framed as a browser window with a soft shadow.
+.landing-frame
+	border: var(--border-width) solid var(--border-color)
+	border-radius: .9rem
+	overflow: hidden
+	background: var(--body-bg)
+	box-shadow: 0 1.75rem 3.5rem -1.25rem light-dark(rgba(13, 110, 253, .35), rgba(0, 0, 0, .7)), 0 .5rem 1.5rem light-dark(rgba(0, 0, 0, .08), rgba(0, 0, 0, .4))
+
+	video
+		display: block
+		width: 100%
+		height: auto
+
+.landing-frame-bar
+	display: flex
+	gap: .4rem
+	padding: .6rem .8rem
+	background: var(--tertiary-bg)
+	border-bottom: var(--border-width) solid var(--border-color)
+
+	span
+		width: .7rem
+		height: .7rem
+		border-radius: 50%
+
+		&:nth-child(1)
+			background: #ff5f57
+		&:nth-child(2)
+			background: #febc2e
+		&:nth-child(3)
+			background: #28c840
+
+.landing-heading
+	display: flex
+	align-items: center
+	gap: .75rem
+	font-size: 1.6rem
+	font-weight: 800
+	letter-spacing: -.01em
+	margin: 0
+
+.landing-badge
+	display: inline-flex
+	align-items: center
+	justify-content: center
+	width: 2.6rem
+	height: 2.6rem
+	border-radius: .7rem
+	background: var(--primary-bg-subtle)
+	color: var(--primary-text-emphasis)
+	font-size: 1.3rem
+	flex: none
+
+// A request as you would type it: large italic text under a big quotation
+// mark.
+.landing-prompt
+	position: relative
+	padding: 1rem 1.25rem 1rem 3.4rem
+	font-size: 1.2rem
+	font-style: italic
+	line-height: 1.45
+	background: var(--tertiary-bg)
+	border-radius: .9rem
+
+	&::before
+		content: "\201C"
+		position: absolute
+		left: .7rem
+		top: -.2rem
+		font-family: Georgia, "Times New Roman", serif
+		font-style: normal
+		font-size: 5.2rem
+		line-height: 1
+		color: var(--primary)
+		opacity: .45
+
 // Markdown-rendered chat bubbles. marked emits vanilla HTML (p, ul, pre,
 // code, h1-h6, blockquote, table, a, hr) that utilities can't reach inline, so
 // it gets its own scoped rules here. All colors are theme-adaptive CSS

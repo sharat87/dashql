@@ -22,14 +22,20 @@ export function isLegalPath(path: string): boolean {
 
 function PublicShell({
 	signedIn,
+	wide,
 	children,
 }: {
 	signedIn: boolean
+	// The landing page's wider column; the policy pages read better narrow.
+	wide?: boolean
 	children: ComponentChildren
 }) {
 	return (
 		<div class="h-100 overflow-auto bg-body d-flex flex-column">
-			<div class="container py-4 vstack gap-4" style={{ maxWidth: "44rem" }}>
+			<div
+				class="container py-4 vstack gap-4"
+				style={{ maxWidth: wide ? "52rem" : "44rem" }}
+			>
 				<nav class="d-flex flex-wrap align-items-center gap-2">
 					<a
 						href="/"
@@ -73,65 +79,84 @@ function PublicShell({
 export function LandingPage() {
 	usePageTitle("Dashboards and scheduled jobs over your data")
 	return (
-		<PublicShell signedIn={false}>
-			<header class="vstack gap-3">
-				<h1 class="h3 mb-0 fw-bold">
-					Dashboards and scheduled jobs over your data.
-				</h1>
-				<p class="mb-0">
-					Your Postgres, the APIs you use, or both. Describe what you want and
-					the agent writes it in SQL and JavaScript, checks that it runs, and
-					asks before it changes your data.
-				</p>
-				<div class="d-flex flex-wrap gap-2">
-					<a role="button" class="btn btn-primary" href="/signup">
+		<PublicShell signedIn={false} wide>
+			<div class="landing vstack mt-3">
+				<header class="vstack gap-4">
+					<h1 class="landing-title">
+						Dashboards and scheduled jobs over{" "}
+						<span class="landing-accent">your data</span>.
+					</h1>
+					<p class="landing-lead">
+						Your Postgres, the APIs you use, or both. Describe what you want and
+						the agent writes it in SQL and JavaScript, checks that it runs, and
+						asks before it changes your data.
+					</p>
+					<div class="d-flex flex-wrap gap-2">
+						<a role="button" class="btn btn-primary landing-cta" href="/signup">
+							<i class="bi bi-person-plus" />
+							Sign up
+						</a>
+					</div>
+				</header>
+
+				{/* The agent building a dashboard from one request, sped up through
+				    the wait: silent, looping, and the finished dashboard as the
+				    still until it plays. Recorded in the marketing workspace
+				    (marketing/README.md says how). */}
+				<div class="landing-frame">
+					<div class="landing-frame-bar" aria-hidden="true">
+						<span />
+						<span />
+						<span />
+					</div>
+					<video
+						src="/static/landing/agent-demo.mp4"
+						poster="/static/landing/agent-demo.jpg"
+						width={1280}
+						height={800}
+						autoplay
+						muted
+						loop
+						playsInline
+						aria-label="Typing a request for a dashboard of GitHub repos, and the agent building it"
+					/>
+				</div>
+
+				{builds.map((b) => (
+					<section key={b.kind} class="vstack gap-3">
+						<h2 class="landing-heading">
+							<span class="landing-badge">
+								<i class={`bi ${b.icon}`} />
+							</span>
+							{b.title}
+						</h2>
+						<p class="landing-lead">{b.what}</p>
+						<ul class="list-unstyled vstack gap-3 mb-0">
+							{landingExamples
+								.filter((e) => e.kind === b.kind)
+								.map((e) => (
+									<li key={e.text} class="landing-prompt">
+										{e.text}
+									</li>
+								))}
+						</ul>
+					</section>
+				))}
+
+				<section class="vstack gap-3 align-items-start">
+					<h2 class="landing-heading">Ask for yours.</h2>
+					<a role="button" class="btn btn-primary landing-cta" href="/signup">
 						<i class="bi bi-person-plus" />
 						Sign up
 					</a>
-				</div>
-			</header>
-
-			{/* The agent building a dashboard from one request, sped up through
-			    the wait: silent, looping, and the finished dashboard as the
-			    still until it plays. Recorded in the marketing workspace
-			    (marketing/README.md says how). */}
-			<video
-				class="w-100 h-auto border rounded"
-				src="/static/landing/agent-demo.mp4"
-				poster="/static/landing/agent-demo.jpg"
-				width={1280}
-				height={800}
-				autoplay
-				muted
-				loop
-				playsInline
-				aria-label="Typing a request for a dashboard of GitHub repos, and the agent building it"
-			/>
-
-			{builds.map((b) => (
-				<section key={b.kind} class="vstack gap-2">
-					<h2 class="h5 mb-0 fw-bold d-flex align-items-center gap-2">
-						<i class={`bi ${b.icon} text-primary`} />
-						{b.title}
-					</h2>
-					<p class="mb-0">{b.what}</p>
-					<ul class="list-unstyled vstack gap-2 mb-0">
-						{landingExamples
-							.filter((e) => e.kind === b.kind)
-							.map((e) => (
-								<li key={e.text} class="bg-body-secondary rounded px-3 py-2">
-									“{e.text}”
-								</li>
-							))}
-					</ul>
+					<p class="small text-body-secondary mb-0">
+						To use a database, DashQL connects to it over the internet, so it
+						has to accept connections from DashQL. Read how it handles your data
+						in <a href="/security">Security</a> and{" "}
+						<a href="/privacy">Privacy</a>.
+					</p>
 				</section>
-			))}
-
-			<p class="small text-body-secondary mb-0">
-				To use a database, DashQL connects to it over the internet, so it has to
-				accept connections from DashQL. Read how it handles your data in{" "}
-				<a href="/security">Security</a> and <a href="/privacy">Privacy</a>.
-			</p>
+			</div>
 		</PublicShell>
 	)
 }

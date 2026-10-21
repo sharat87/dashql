@@ -829,7 +829,12 @@ work.
   prompt in it was sent word for word in a fresh workspace and built what it
   says; its phrasing is load-bearing ("at 7" became 7 UTC, "an expenses
   table" made the agent stop and ask), so a changed or added prompt is sent
-  again, in a fresh account, before it ships. Keep the page short. `/privacy`, `/terms` and `/security` (`LegalPage`) read the same
+  again, in a fresh account, before it ships. Keep the page short. It is
+  the one page that sells rather than works, so its look (big type, the
+  video framed as a browser window with a shadow, requests as large italic
+  quotes) is a block of its own in `styles.sass` (`.landing*`), the
+  exception to utility classes; it uses the colour roles, so dark mode
+  holds. `/privacy`, `/terms` and `/security` (`LegalPage`) read the same
   signed in or out. Their text is `frontend/components/legal.ts`, and every
   claim in it describes what the code does: what is stored, which third
   party receives what (DeepInfra gets what the agent reads), how long things
