@@ -12,7 +12,9 @@ everything is authored inside the product, in SQL and JavaScript, with an
 assistant that can write it for you. The one part that is Postgres only is
 an API endpoint, which is a SQL statement.
 
-Signed out, `/` is a short landing page. The Privacy, Terms and Security
+Signed out, `/` is a short landing page: a clip of the agent at work and six
+requests it builds from as written (`frontend/components/lib/examples.ts`,
+which also holds the starters a fresh chat offers). The Privacy, Terms and Security
 pages (`/privacy`, `/terms`, `/security`, text in
 `frontend/components/legal.ts`) are public.
 

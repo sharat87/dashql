@@ -66,6 +66,7 @@ export function EntitySidebar({
 	editHref,
 	intro,
 	placeholder,
+	starters,
 	prompt,
 	onPromptSent,
 	reference,
@@ -75,6 +76,7 @@ export function EntitySidebar({
 	editHref: (id: number) => string
 	intro: string
 	placeholder: string
+	starters?: string[]
 	prompt?: string
 	onPromptSent?: () => void
 	reference: { label: string; bodyClass: string; children: ComponentChildren }
@@ -102,6 +104,7 @@ export function EntitySidebar({
 							onCreated={(id) => navigate(editHref(id))}
 							intro={intro}
 							placeholder={placeholder}
+							starters={starters}
 						/>
 					),
 				},

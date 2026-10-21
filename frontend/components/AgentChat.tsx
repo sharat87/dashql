@@ -23,6 +23,9 @@ interface AgentChatProps {
 	// agent in its own terms.
 	intro: string
 	placeholder: string
+	// Example requests a fresh chat offers under the intro (lib/examples.ts).
+	// Picking one fills the composer, unsent, to be edited or sent as is.
+	starters?: string[]
 	// The step the in-flight turn is on right now, shown with a spinner under
 	// the transcript (which grows as the turn's steps are saved); empty
 	// before the first one.
@@ -56,6 +59,7 @@ export function AgentChat({
 	onDenyAll,
 	intro,
 	placeholder,
+	starters,
 	progress,
 	labels,
 	onStop,
@@ -122,7 +126,31 @@ export function AgentChat({
 				class="flex-grow-1 min-h-0 overflow-y-auto px-3 py-3 vstack gap-2"
 			>
 				{messages.length === 0 && !sending ? (
-					<p class="text-body-secondary small mb-0">{intro}</p>
+					<>
+						<p class="text-body-secondary small mb-0">{intro}</p>
+						{starters && starters.length > 0 && (
+							<div class="vstack gap-2 align-items-start mt-1">
+								<span class="small text-body-secondary">For example:</span>
+								{starters.map((s) => (
+									<button
+										key={s}
+										type="button"
+										class="btn btn-outline-secondary small text-start justify-content-start align-items-start"
+										onClick={() => {
+											const ta = textareaRef.current
+											if (!ta) return
+											ta.value = s
+											autogrow(ta)
+											ta.focus()
+										}}
+									>
+										<i class="bi bi-chat-left-text" />
+										{s}
+									</button>
+								))}
+							</div>
+						)}
+					</>
 				) : (
 					messages.map((m, i) => (
 						<MessageBubble key={i} msg={m} labels={labels} results={results} />

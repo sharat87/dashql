@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact"
 import { LEGAL_UPDATED, PRIVACY, SECURITY, TERMS } from "./legal"
+import { type ExampleKind, landingExamples } from "./lib/examples"
 import { usePageTitle } from "./lib/title"
 import { Markdown } from "./Markdown"
 import { SiteFooter } from "./SiteFooter"
@@ -79,9 +80,7 @@ export function LandingPage() {
 				</h1>
 				<p class="text-body-secondary mb-0">
 					Your Postgres, the APIs you use, or both. Write them in SQL and
-					JavaScript, or describe what you want and the agent builds it: your
-					GitHub repos with their stars and open issues, last week's orders from
-					your shop's database, a currency rate fetched every morning.
+					JavaScript, or describe what you want and the agent builds it.
 				</p>
 				<div class="d-flex flex-wrap gap-2">
 					<a role="button" class="btn btn-primary" href="/signup">
@@ -107,6 +106,18 @@ export function LandingPage() {
 				playsInline
 				aria-label="Typing a request for a dashboard of GitHub repos, and the agent building it"
 			/>
+
+			<section class="vstack gap-2">
+				<h2 class="h6 mb-0 fw-semibold">Things you can ask for</h2>
+				<ul class="list-unstyled vstack gap-2 mb-0">
+					{landingExamples.map((e) => (
+						<li key={e.text} class="d-flex gap-2">
+							<i class={`bi ${exampleIcon[e.kind]} text-primary`} />
+							<span>“{e.text}”</span>
+						</li>
+					))}
+				</ul>
+			</section>
 
 			<section class="vstack gap-3">
 				<Feature icon="bi-table" title="Dashboards">
@@ -137,6 +148,13 @@ export function LandingPage() {
 			</p>
 		</PublicShell>
 	)
+}
+
+// The icon an example wears: what it builds, as the features below name it.
+const exampleIcon: Record<ExampleKind, string> = {
+	dashboard: "bi-table",
+	script: "bi-clock-history",
+	api: "bi-plug",
 }
 
 function Feature({

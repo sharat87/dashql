@@ -9,6 +9,8 @@ interface EntityAgentPaneProps {
 	focus: ThreadFocus
 	intro: string
 	placeholder: string
+	// Example requests for a fresh thread (see AgentChat).
+	starters?: string[]
 	// Fired when a create-page thread's turn created the entity: the page
 	// moves to it.
 	onCreated?: (id: number) => void
@@ -26,6 +28,7 @@ export function EntityAgentPane({
 	focus,
 	intro,
 	placeholder,
+	starters,
 	onCreated,
 	prompt,
 	onPromptSent,
@@ -131,6 +134,7 @@ export function EntityAgentPane({
 					onStop={chat.stop}
 					intro={intro}
 					placeholder={placeholder}
+					starters={starters}
 				/>
 			)}
 		</div>

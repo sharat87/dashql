@@ -3,6 +3,8 @@ import type { AgentThread, ThreadFocus } from "../types"
 import { AgentChat } from "./AgentChat"
 import { deleteThread, listThreads } from "./lib/api"
 import { entities } from "./lib/entities"
+import { starters } from "./lib/examples"
+import { useDatabases } from "./SchemaPane"
 import { navigate } from "./lib/router"
 import { relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
@@ -33,6 +35,7 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 	} | null>(null)
 	const [focusMissing, setFocusMissing] = useState(false)
 
+	const { databases } = useDatabases()
 	const chat = useThread({
 		onCreated: (t) => {
 			// The first message created the thread: give it its URL and a
@@ -263,8 +266,9 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 										}
 									: null
 						}
-						intro="Ask about anything in your workspace, or tell me what to build or change: a dashboard over some table, a script that runs nightly, an API that records something, a schema change. I read and edit everything myself and ask before running SQL, running a script, or deleting anything."
+						intro="Ask about anything in your workspace, or tell me what to build or change: a dashboard over some table, a script that runs nightly, an API that records something, a schema change. I read and edit everything myself, and ask before changing your data, running a script, or deleting anything."
 						placeholder="What do you want to know or do?"
+						starters={chat.thread ? undefined : starters("any", databases)}
 					/>
 				)}
 			</div>

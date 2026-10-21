@@ -455,7 +455,7 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 										children: (
 											<EntityAgentPane
 												focus={{ kind: "database", id: editId }}
-												intro="Ask me to write a query for the console, explain this database's schema, or change it — add a column, create or drop an index, write or edit a trigger. Anything I run myself I show you first and run only after you approve."
+												intro="Ask me to write a query for the console, explain this database's schema, or change it — add a column, create or drop an index, write or edit a trigger. I read data without asking; anything that changes it I show you first and run only after you approve."
 												placeholder="What should we look at or change?"
 											/>
 										),

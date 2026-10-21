@@ -796,8 +796,15 @@ work.
 - Signed out, `/` is the landing page instead (`LandingPage`,
   `PublicPages.tsx`): what DashQL is, in a few lines, and the way in, with
   a 14-second silent loop of the agent building a dashboard from one request
-  (`frontend/assets/landing/`, served from `/static/landing/`). Keep it
-  short. `/privacy`, `/terms` and `/security` (`LegalPage`) read the same
+  (`frontend/assets/landing/`, served from `/static/landing/`), and six
+  things to ask for. Those, and the starters a fresh chat offers (on the
+  create pages and a new thread on the Agents page; picking one fills the
+  composer, unsent; the ones that need a database name the user's first and
+  are left out without one), live in ONE file, `lib/examples.ts`. Every
+  prompt in it was sent word for word in a fresh workspace and built what it
+  says; its phrasing is load-bearing ("at 7" became 7 UTC, "an expenses
+  table" made the agent stop and ask), so a changed or added prompt is sent
+  again, in a fresh account, before it ships. Keep the page short. `/privacy`, `/terms` and `/security` (`LegalPage`) read the same
   signed in or out. Their text is `frontend/components/legal.ts`, and every
   claim in it describes what the code does: what is stored, which third
   party receives what (DeepInfra gets what the agent reads), how long things

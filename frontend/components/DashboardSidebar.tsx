@@ -12,6 +12,7 @@ import {
 } from "./EditSidebar"
 import { createDashboard, deleteDashboard, updateDashboard } from "./lib/api"
 import { CodeEditor } from "./lib/codeEditor"
+import { starters } from "./lib/examples"
 import { editRoute } from "./lib/slug"
 import { SchemaBrowser, useDatabases } from "./SchemaPane"
 
@@ -58,10 +59,11 @@ export function DashboardSidebar({
 			onPromptSent={() => setFixPrompt("")}
 			intro={
 				dashboard
-					? "Ask me to change this dashboard. I edit it directly, and the view beside me shows each new version. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
-					: "Tell me what this dashboard should show. I write the code, create the dashboard, and this page follows it. I can see the schema of every database you have configured, and I can inspect data with queries you approve."
+					? "Ask me to change this dashboard. I edit it directly, and the view beside me shows each new version. I can see the schema of every database you have configured, read its data, and call any API with fetch."
+					: "Tell me what this dashboard should show, from your databases or from any API. I write the code, create the dashboard, and this page follows it."
 			}
 			placeholder="Ask me to write or tweak the dashboard…"
+			starters={dashboard ? undefined : starters("dashboard", databases)}
 			reference={{
 				label: "Schema",
 				bodyClass: "container py-4 vstack gap-3",

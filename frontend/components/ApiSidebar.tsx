@@ -11,6 +11,7 @@ import {
 } from "./EditSidebar"
 import { createApi, updateApi } from "./lib/api"
 import { CodeEditor } from "./lib/codeEditor"
+import { starters } from "./lib/examples"
 import { SchemaBrowser, useDatabases } from "./SchemaPane"
 
 const namePattern = /^[a-z0-9][a-z0-9-]*$/
@@ -33,10 +34,11 @@ export function ApiSidebar({
 			editHref={(id) => `/apis/${id}/edit`}
 			intro={
 				api
-					? "Tell me what this endpoint should return or record. I write the SELECT (or INSERT/UPDATE/DELETE) and its $parameters directly — the page beside me follows — keep the title and description right, and can read the data (with your approval) to check what I'm writing against."
+					? "Tell me what this endpoint should return or record. I write the SELECT (or INSERT/UPDATE/DELETE) and its $parameters directly — the page beside me follows — keep the title and description right, and can read the data to check what I'm writing against."
 					: "Tell me what this endpoint should return or record, and which database it runs against. I write the SELECT (or INSERT/UPDATE/DELETE) and its $parameters, pick a URL path, create the API, and this page follows it."
 			}
 			placeholder="What should this endpoint do?"
+			starters={api ? undefined : starters("api", databases)}
 			reference={{
 				label: "Schema",
 				bodyClass: "container py-4 vstack gap-3",

@@ -11,6 +11,8 @@ import {
 import { createScript, updateScript } from "./lib/api"
 import { autoResize } from "./lib/autoResize"
 import { CodeEditor } from "./lib/codeEditor"
+import { starters } from "./lib/examples"
+import { useDatabases } from "./SchemaPane"
 
 const STARTER_CODE = `// Runs in a sandbox: fetch, console, sleep, btoa/atob, db, $storage, connection — nothing else.
 async function main(event) {
@@ -36,6 +38,7 @@ export function ScriptSidebar({
 	prompt?: string
 	onPromptSent?: () => void
 }) {
+	const { databases } = useDatabases()
 	return (
 		<EntitySidebar
 			focus={{ kind: "script", id: script?.id ?? 0 }}
@@ -48,6 +51,7 @@ export function ScriptSidebar({
 					: "Tell me what this script should do. I write the code, create the script, and this page follows it. I keep the title, description and schedule right, and can run it (with your approval) to check it works."
 			}
 			placeholder="What should this script do?"
+			starters={script ? undefined : starters("script", databases)}
 			reference={{
 				label: "Docs",
 				bodyClass: "container py-4",
