@@ -241,7 +241,8 @@ work.
     endpoint that runs unsaved code: the page only ever shows the saved
     dashboard. A dashboard's JSON carries no
     database id — `databases` lists the titles its code names.
-  - Databases: `GET|POST /api/databases`, `GET|PUT|DELETE /api/databases/{id}`,
+  - Databases: `GET|POST /api/databases` (each with `lastCheck`, below),
+    `GET|PUT|DELETE /api/databases/{id}`,
     `POST /api/databases/schema` `{databaseId}` (DDL dump: tables with constraints, indexes
     and triggers, then trigger functions — `kind` is `table` or `function`),
     `POST /api/databases/{id}/query` `{sql}` (the page's SQL console: the
@@ -253,6 +254,24 @@ work.
     that), each cell cut at 10000 chars; `columns` is empty for a statement
     without rows. Any failure is a `400` with the message and rolls the whole
     call back; another user's database is a `404`.
+    `POST /api/databases/{id}/test` connects and pings now, within 10s
+    together (`databaseTestTimeout` — the dial's own 5s timeout does not
+    cover the ping), and answers `{ok, error, checkedAt}` — a connection
+    that fails or times out is still a `200`, `ok: false` with the error;
+    another user's database is a `404`. A
+    database's status is `lastCheck` (`{at, error}`, error null when it
+    connected; null when never tried) on the list and the GET, the row in
+    `database_checks` (migration 046, `database_checks.go`) — a table of its
+    own so `databases.updated_at` still means "config edited". Every
+    connection goes through `connectDatabase`, which records the outcome
+    (error as the user sees it, cut at 500 chars) on a context detached from
+    the request; a failure to record is logged, never returned. An
+    unchanged outcome is written at most once a minute
+    (`databaseCheckThrottle` — a dashboard connects per table per view); a
+    failure that is the caller's own cancellation or deadline, or a row
+    that was not found, records nothing. A test, a create and an update
+    (whose ping just connected with the new settings) write regardless of
+    the throttle.
   - Connections: `GET /api/connections` (`{connections, providers}` —
     `providers` is every OAuth provider with `configured` and `env`, the
     two variables that configure it), `POST

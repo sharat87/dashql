@@ -37,6 +37,7 @@ func TestDeletingAUserTakesEverything(t *testing.T) {
 		{`INSERT INTO script_databases (script_id, database_id) VALUES ($1, $2)`, []any{scriptID, dbID}},
 		{`INSERT INTO script_connections (script_id, connection_id) VALUES ($1, $2)`, []any{scriptID, connID}},
 		{`INSERT INTO apis (user_id, database_id, name, title, sql, api_key) VALUES ($1, $2, $3, 'N', 'SELECT 1', $3)`, []any{uid, dbID, fmt.Sprintf("test-user-delete-%d", uid)}},
+		{`INSERT INTO database_checks (database_id, checked_at, error) VALUES ($1, now(), 'boom')`, []any{dbID}},
 	} {
 		if _, err := s.db.Exec(ctx, q.sql, q.args...); err != nil {
 			t.Fatalf("%s: %v", q.sql, err)
@@ -53,7 +54,8 @@ func TestDeletingAUserTakesEverything(t *testing.T) {
 	}
 	var left int
 	if err := s.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM databases WHERE user_id = $1) + (SELECT count(*) FROM scripts WHERE user_id = $1)
-		+ (SELECT count(*) FROM connections WHERE user_id = $1) + (SELECT count(*) FROM apis WHERE user_id = $1)`, uid).Scan(&left); err != nil {
+		+ (SELECT count(*) FROM connections WHERE user_id = $1) + (SELECT count(*) FROM apis WHERE user_id = $1)
+		+ (SELECT count(*) FROM database_checks WHERE database_id = $2)`, uid, dbID).Scan(&left); err != nil {
 		t.Fatal(err)
 	}
 	if left != 0 {

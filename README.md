@@ -35,6 +35,11 @@ database by **title**, with a template tag — ``db`Analytics` `` — and never
 touch credentials. Renaming a database rewrites the tag everywhere it is
 used, and a database still referenced by something can't be deleted.
 
+The list shows each database's **status**: whether the last attempt at
+connecting to it — by a dashboard, a script, an API, the console, anything —
+worked, when, and the error if it didn't. **Test all** connects to every
+database now and updates the column as each answers.
+
 A database's page is a small DB client. Its **Console** tab runs whatever SQL
 you type (Run, or Cmd/Ctrl+Enter) — any statements, read-write, in one
 transaction, 60s, up to 1000 rows of the last statement's result — with the

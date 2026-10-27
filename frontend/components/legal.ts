@@ -5,7 +5,7 @@
 // AGENTS.md and README.md.
 
 // Bump when a page's substance changes.
-export const LEGAL_UPDATED = "21 October 2026"
+export const LEGAL_UPDATED = "27 October 2026"
 
 export const CONTACT = "admin@sharats.me"
 
@@ -27,7 +27,8 @@ get it removed.
 - **Activity:** the last 20 runs of each script (log, result, error), the
   last 20 calls to each API (including the request body, up to 64 KB),
   receipts for email sent to your scripts (sender, recipients, subject — not
-  the body), and your conversations with the agent, including whatever the
+  the body), the time and error message of the last attempt at connecting to
+  each of your databases, and your conversations with the agent, including whatever the
   agent read while working.
 - **Sessions:** a cookie that keeps you signed in for 30 days. We store only
   a hash of it. DashQL sets no other cookies and has no analytics or

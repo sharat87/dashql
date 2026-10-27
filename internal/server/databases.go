@@ -28,6 +28,9 @@ type Database struct {
 	DashboardCount int    `json:"dashboardCount"` // only populated by listDatabases
 	ApiCount       int    `json:"apiCount"`       // only populated by listDatabases
 	ScriptCount    int    `json:"scriptCount"`    // only populated by listDatabases
+	// LastCheck is the last recorded attempt at connecting (database_checks),
+	// null when there has been none.
+	LastCheck *DatabaseCheck `json:"lastCheck"`
 }
 
 // databaseRow is the storage row plus its password, decrypted (never
@@ -176,9 +179,17 @@ func (s *Server) routeDatabases(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// routeDatabaseDetail handles /api/databases/{id} and its console,
-// /api/databases/{id}/query.
+// routeDatabaseDetail handles /api/databases/{id}, its console,
+// /api/databases/{id}/query, and its connection test, /api/databases/{id}/test.
 func (s *Server) routeDatabaseDetail(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/test") {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		s.testDatabase(w, r)
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/query") {
 		if r.Method != http.MethodPost {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -202,18 +213,21 @@ func (s *Server) routeDatabaseDetail(w http.ResponseWriter, r *http.Request) {
 // listDatabases handles GET /api/databases. Alongside each database it reports
 // how many dashboards, APIs and scripts currently reference it
 // (dashboardCount / apiCount / scriptCount), so the UI can show a database's
-// usage without an N+1 of detail calls.
+// usage without an N+1 of detail calls, and its last connection check
+// (lastCheck).
 func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	uid := currentUser(r).ID
 	rows, err := s.db.Query(r.Context(), `
 		SELECT d.id, d.title, d.host, d.port, d.database, d."user",
 		       (SELECT count(*) FROM dashboard_databases dd WHERE dd.database_id = d.id)::int AS dashboard_count,
 		       count(DISTINCT api.id)::int AS api_count,
-		       (SELECT count(*) FROM script_databases sd WHERE sd.database_id = d.id)::int AS script_count
+		       (SELECT count(*) FROM script_databases sd WHERE sd.database_id = d.id)::int AS script_count,
+		       dc.checked_at, dc.error
 		FROM databases d
 		LEFT JOIN apis api ON api.database_id = d.id AND api.user_id = d.user_id
+		LEFT JOIN database_checks dc ON dc.database_id = d.id
 		WHERE d.user_id = $1
-		GROUP BY d.id
+		GROUP BY d.id, dc.database_id
 		ORDER BY d.title
 	`, uid)
 	if err != nil {
@@ -225,12 +239,18 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	list := []Database{}
 	for rows.Next() {
 		var d Database
+		var checkedAt *time.Time
+		var checkErr *string
 		if err := rows.Scan(
 			&d.ID, &d.Title, &d.Host, &d.Port, &d.Database, &d.User,
 			&d.DashboardCount, &d.ApiCount, &d.ScriptCount,
+			&checkedAt, &checkErr,
 		); err != nil {
 			writeErr(w, err)
 			return
+		}
+		if checkedAt != nil {
+			d.LastCheck = &DatabaseCheck{At: *checkedAt, Error: checkErr}
 		}
 		list = append(list, d)
 	}
@@ -284,7 +304,9 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"database": spec.saved(id)})
+	saved := spec.saved(id)
+	saved.LastCheck = s.recordDatabaseCheck(r.Context(), id, nil, true)
+	writeJSON(w, http.StatusOK, map[string]any{"database": saved})
 }
 
 // getDatabase handles GET /api/databases/{id}.
@@ -295,6 +317,10 @@ func (s *Server) getDatabase(w http.ResponseWriter, r *http.Request) {
 	}
 	row, err := s.fetchDatabase(r.Context(), currentUser(r).ID, id)
 	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if row.LastCheck, err = s.databaseCheck(r.Context(), id); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -378,7 +404,11 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"database": spec.saved(id)})
+	// The ping above connected with the new settings: forced, so a failure
+	// recorded under the old ones does not linger.
+	saved := spec.saved(id)
+	saved.LastCheck = s.recordDatabaseCheck(r.Context(), id, nil, true)
+	writeJSON(w, http.StatusOK, map[string]any{"database": saved})
 }
 
 // deleteDatabase handles DELETE /api/databases/{id}. Deleting a database that
@@ -463,12 +493,28 @@ func (s *Server) databaseTitles(ctx context.Context, userID int64) ([]databaseTi
 // caller is responsible for closing it. It fails loudly if the database row is
 // missing/not owned or the connection cannot be made. The userID scopes the
 // fetch: the session user for admin paths, or the api's owner for the public
-// API path (which has no session).
+// API path (which has no session). Every dashboard, script, API, console,
+// schema and agent connection comes through here, which is why the outcome
+// is recorded here (connectDatabaseRow).
 func (s *Server) connectDatabase(ctx context.Context, userID, id int64) (*pgx.Conn, error) {
 	row, err := s.fetchDatabase(ctx, userID, id)
 	if err != nil {
 		return nil, err
 	}
+	return s.connectDatabaseRow(ctx, row)
+}
+
+// connectDatabaseRow dials a fetched database row and records the outcome
+// as its connection status, throttled (recordDatabaseCheck).
+func (s *Server) connectDatabaseRow(ctx context.Context, row *databaseRow) (*pgx.Conn, error) {
+	conn, err := row.dial(ctx)
+	s.recordDatabaseCheck(ctx, row.ID, err, false)
+	return conn, err
+}
+
+// dial connects to the row's database without recording anything — for
+// the connection test, which records its whole outcome once, ping included.
+func (row *databaseRow) dial(ctx context.Context) (*pgx.Conn, error) {
 	spec := databaseSpec{
 		Host: row.Host, Port: row.Port, Database: row.Database.Database,
 		User: row.User, Password: row.Password,
