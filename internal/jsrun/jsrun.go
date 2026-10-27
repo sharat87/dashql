@@ -428,13 +428,13 @@ func installGlobals(ctx context.Context, vm *goja.Runtime, logBuf *logBuffer, cl
 	vm.Set("console", console)
 
 	vm.Set("fetch", func(call goja.FunctionCall) goja.Value {
-		return resolved(vm, func() (goja.Value, error) {
+		return resolved(ctx, vm, func() (goja.Value, error) {
 			return doFetch(ctx, vm, client, lim, call)
 		})
 	})
 
 	vm.Set("sleep", func(call goja.FunctionCall) goja.Value {
-		return resolved(vm, func() (goja.Value, error) {
+		return resolved(ctx, vm, func() (goja.Value, error) {
 			ms := call.Argument(0).ToFloat()
 			if ms < 0 || ms != ms { // NaN
 				ms = 0
@@ -499,7 +499,7 @@ func eventObject(ctx context.Context, vm *goja.Runtime, event *Event) goja.Value
 			return content, loadErr
 		}
 		ao.Set("text", func(call goja.FunctionCall) goja.Value {
-			return resolved(vm, func() (goja.Value, error) {
+			return resolved(ctx, vm, func() (goja.Value, error) {
 				b, err := load()
 				if err != nil {
 					return nil, err
@@ -508,7 +508,7 @@ func eventObject(ctx context.Context, vm *goja.Runtime, event *Event) goja.Value
 			})
 		})
 		ao.Set("base64", func(call goja.FunctionCall) goja.Value {
-			return resolved(vm, func() (goja.Value, error) {
+			return resolved(ctx, vm, func() (goja.Value, error) {
 				b, err := load()
 				if err != nil {
 					return nil, err
@@ -517,7 +517,7 @@ func eventObject(ctx context.Context, vm *goja.Runtime, event *Event) goja.Value
 			})
 		})
 		ao.Set("bytes", func(call goja.FunctionCall) goja.Value {
-			return resolved(vm, func() (goja.Value, error) {
+			return resolved(ctx, vm, func() (goja.Value, error) {
 				b, err := load()
 				if err != nil {
 					return nil, err
@@ -578,9 +578,17 @@ func newError(vm *goja.Runtime, msg string) goja.Value {
 
 // resolved runs fn synchronously and returns a promise already settled with
 // its outcome, so scripts can `await` host calls without an event loop.
-func resolved(vm *goja.Runtime, fn func() (goja.Value, error)) goja.Value {
+//
+// A blocking fn (sleep, fetch, db…) returns early when ctx is done. Run's
+// watcher goroutine interrupts the VM then too, but it may not have been
+// scheduled yet, and the script would carry on past its deadline. So
+// interrupt here, on the VM's own goroutine, before handing control back.
+func resolved(ctx context.Context, vm *goja.Runtime, fn func() (goja.Value, error)) goja.Value {
 	p, resolve, reject := vm.NewPromise()
 	v, err := fn()
+	if ctx.Err() != nil {
+		vm.Interrupt(ErrTimeout)
+	}
 	if err != nil {
 		reject(newError(vm, err.Error()))
 	} else {
@@ -656,13 +664,13 @@ func doFetch(ctx context.Context, vm *goja.Runtime, client *http.Client, lim Lim
 	}
 	res.Set("headers", hdr)
 	res.Set("text", func(goja.FunctionCall) goja.Value {
-		return resolved(vm, func() (goja.Value, error) { return vm.ToValue(text), nil })
+		return resolved(ctx, vm, func() (goja.Value, error) { return vm.ToValue(text), nil })
 	})
 	// json() parses with the runtime's own JSON.parse, not through a Go
 	// map, so an object's keys keep the order the response had them in
 	// (rowsToTable's columns follow it).
 	res.Set("json", func(goja.FunctionCall) goja.Value {
-		return resolved(vm, func() (goja.Value, error) {
+		return resolved(ctx, vm, func() (goja.Value, error) {
 			parse, ok := goja.AssertFunction(vm.Get("JSON").ToObject(vm).Get("parse"))
 			if !ok {
 				return nil, errors.New("json: JSON.parse is not available")
@@ -675,10 +683,10 @@ func doFetch(ctx context.Context, vm *goja.Runtime, client *http.Client, lim Lim
 		})
 	})
 	res.Set("bytes", func(goja.FunctionCall) goja.Value {
-		return resolved(vm, func() (goja.Value, error) { return newUint8Array(vm, data) })
+		return resolved(ctx, vm, func() (goja.Value, error) { return newUint8Array(vm, data) })
 	})
 	res.Set("base64", func(goja.FunctionCall) goja.Value {
-		return resolved(vm, func() (goja.Value, error) {
+		return resolved(ctx, vm, func() (goja.Value, error) {
 			return vm.ToValue(base64.StdEncoding.EncodeToString(data)), nil
 		})
 	})
@@ -818,7 +826,7 @@ func dbHandleObject(ctx context.Context, vm *goja.Runtime, dbs *dbSession, call 
 	obj := vm.NewObject()
 	obj.Set("title", title)
 	obj.Set("query", func(call goja.FunctionCall) goja.Value {
-		return resolved(vm, func() (goja.Value, error) {
+		return resolved(ctx, vm, func() (goja.Value, error) {
 			sql, args, err := dbCallArgs(call)
 			if err != nil {
 				return nil, err
@@ -835,7 +843,7 @@ func dbHandleObject(ctx context.Context, vm *goja.Runtime, dbs *dbSession, call 
 		})
 	})
 	obj.Set("exec", func(call goja.FunctionCall) goja.Value {
-		return resolved(vm, func() (goja.Value, error) {
+		return resolved(ctx, vm, func() (goja.Value, error) {
 			sql, args, err := dbCallArgs(call)
 			if err != nil {
 				return nil, err
@@ -874,7 +882,7 @@ func connectionObject(ctx context.Context, vm *goja.Runtime, p ConnectionProvide
 	obj := vm.NewObject()
 	obj.Set("title", title)
 	obj.Set("token", func(goja.FunctionCall) goja.Value {
-		return resolved(vm, func() (goja.Value, error) {
+		return resolved(ctx, vm, func() (goja.Value, error) {
 			tok, err := p.Token(ctx, title)
 			if err != nil {
 				return nil, err
@@ -997,7 +1005,7 @@ func dbRowsValue(vm *goja.Runtime, cols []string, rows [][]any) goja.Value {
 func storageObject(ctx context.Context, vm *goja.Runtime, p StorageProvider) goja.Value {
 	obj := vm.NewObject()
 	obj.Set("set", func(call goja.FunctionCall) goja.Value {
-		return resolved(vm, func() (goja.Value, error) {
+		return resolved(ctx, vm, func() (goja.Value, error) {
 			if p == nil {
 				return nil, errors.New("storage is not available here")
 			}
@@ -1012,7 +1020,7 @@ func storageObject(ctx context.Context, vm *goja.Runtime, p StorageProvider) goj
 		})
 	})
 	obj.Set("get", func(call goja.FunctionCall) goja.Value {
-		return resolved(vm, func() (goja.Value, error) {
+		return resolved(ctx, vm, func() (goja.Value, error) {
 			if p == nil {
 				return nil, errors.New("storage is not available here")
 			}
