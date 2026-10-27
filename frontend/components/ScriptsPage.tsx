@@ -1,4 +1,5 @@
 import { listScripts } from "./lib/api"
+import { useCanEdit } from "./lib/session"
 import { formatDateTime, formatDuration, relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
 import { useLoad } from "./lib/useLoad"
@@ -12,6 +13,7 @@ export function ScriptsPage() {
 	const list = useLoad(listScripts, "Failed to load scripts")
 	const scripts = list.data ?? []
 	const { loaded } = list
+	const canEdit = useCanEdit()
 	const error = list.error || list.stale
 
 	return (
@@ -23,10 +25,12 @@ export function ScriptsPage() {
 						JavaScript that runs on a schedule and can call HTTP APIs.
 					</p>
 				</div>
-				<a role="button" class="btn-primary small" href="/scripts/new">
-					<i class="bi bi-plus-lg" />
-					New script
-				</a>
+				{canEdit && (
+					<a role="button" class="btn-primary small" href="/scripts/new">
+						<i class="bi bi-plus-lg" />
+						New script
+					</a>
+				)}
 			</header>
 
 			{error && <div class="alert alert-danger py-2 mb-0 small">{error}</div>}
@@ -35,8 +39,14 @@ export function ScriptsPage() {
 				<p class="text-body-tertiary small mb-0">Loading…</p>
 			) : scripts.length === 0 ? (
 				<p class="text-body-secondary mb-0">
-					No scripts yet. <a href="/scripts/new">Write your first one</a> — it
-					gets <code>fetch</code>, <code>console</code> and a cron schedule.
+					No scripts yet.
+					{canEdit && (
+						<>
+							{" "}
+							<a href="/scripts/new">Write your first one</a> — it gets{" "}
+							<code>fetch</code>, <code>console</code> and a cron schedule.
+						</>
+					)}
 				</p>
 			) : (
 				<div class="table-responsive">

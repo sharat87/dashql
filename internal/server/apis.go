@@ -271,6 +271,10 @@ func (s *Server) getApi(w http.ResponseWriter, r *http.Request) {
 	if row, err := s.fetchDatabase(r.Context(), currentTeam(r), a.DatabaseID); err == nil {
 		a.DatabaseTitle = row.Title
 	}
+	// The key is a credential, and a viewer may not use one (roles.go).
+	if !s.isEditor(r) {
+		a.ApiKey = ""
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"api": a})
 }
 

@@ -377,6 +377,9 @@ function MobileDrawer({
 // work in either auth state (/reset, /verify, /invite), and the
 // verify-pending gate.
 function ProtectedContent({ path, me }: { path: string; me: Me }) {
+	// A viewer can't create anything: the create pages say so instead.
+	const canEdit = me.team.role === "editor"
+
 	// Account page (change password).
 	if (path === "/account") {
 		return <AccountPage user={me.user} />
@@ -416,6 +419,7 @@ function ProtectedContent({ path, me }: { path: string; me: Me }) {
 	// (or between two edits) mounts a fresh component instead of reusing
 	// stale state from the previous page.
 	if (path === "/databases/new") {
+		if (!canEdit) return <EditorsOnly noun="database" backHref="/databases" />
 		return <DatabaseForm key="/databases/new" />
 	}
 	m = path.match(/^\/databases\/(\d+)\/edit$/)
@@ -430,6 +434,7 @@ function ProtectedContent({ path, me }: { path: string; me: Me }) {
 	// An API's page, with /edit opening the sidebar beside it; keyed by id
 	// so opening or closing the sidebar keeps the page mounted.
 	if (path === "/apis/new") {
+		if (!canEdit) return <EditorsOnly noun="API" backHref="/apis" />
 		return <ApiDetail key="/apis/new" editing />
 	}
 	m = path.match(/^\/apis\/(\d+)\/edit$/)
@@ -447,6 +452,7 @@ function ProtectedContent({ path, me }: { path: string; me: Me }) {
 	}
 	// Same shape as APIs.
 	if (path === "/scripts/new") {
+		if (!canEdit) return <EditorsOnly noun="script" backHref="/scripts" />
 		return <ScriptDetail key="/scripts/new" editing />
 	}
 	m = path.match(/^\/scripts\/(\d+)\/edit$/)
@@ -475,6 +481,7 @@ function ProtectedContent({ path, me }: { path: string; me: Me }) {
 		return <DashboardsPage />
 	}
 	if (path === "/d/new") {
+		if (!canEdit) return <EditorsOnly noun="dashboard" backHref="/dashboards" />
 		return <DashboardDetail key="/d/new" editing />
 	}
 	m = path.match(/^\/d\/(\d+)(?:\/[^/]+)?\/edit$/)
@@ -490,6 +497,22 @@ function ProtectedContent({ path, me }: { path: string; me: Me }) {
 
 	// Unknown path — a plain not-found within the app shell.
 	return <NotFound />
+}
+
+// EditorsOnly stands in for a create page when the user is a viewer.
+function EditorsOnly({ noun, backHref }: { noun: string; backHref: string }) {
+	usePageTitle(`New ${noun}`)
+	return (
+		<div class="h-100 d-flex flex-column align-items-center justify-content-center gap-3">
+			<p class="text-body-secondary mb-0">
+				Only an editor of this team can create a {noun}.
+			</p>
+			<a role="button" class="btn-outline-secondary" href={backHref}>
+				<i class="bi bi-arrow-left" />
+				Back
+			</a>
+		</div>
+	)
 }
 
 function NotFound() {

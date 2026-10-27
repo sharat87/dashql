@@ -11,6 +11,7 @@ import {
 	updateDatabase,
 } from "./lib/api"
 import { navigate } from "./lib/router"
+import { useCanEdit } from "./lib/session"
 import { usePageTitle } from "./lib/title"
 import { Modal } from "./Modal"
 import { SchemaPane, useSchema } from "./SchemaPane"
@@ -85,7 +86,12 @@ function parseUrlSpec(raw: string): Omit<DatabaseSpec, "title"> {
 // live schema itself (run only after approval); the Schema tab shows it and
 // refetches after every agent turn and console run, since either may have
 // changed it.
+//
+// A viewer gets neither tab on the left — the console writes, and the
+// connection's details aren't sent to them — only the schema, with the
+// agent's threads beside it to read.
 export function DatabaseForm({ editId }: DatabaseFormProps) {
+	const canEdit = useCanEdit()
 	const creating = editId === undefined
 	const [title, setTitle] = useState("")
 	// The saved title, for the tab — not the field, which changes as you type.
@@ -109,7 +115,9 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 	// Edit mode only: which right-hand tab is active, and the schema shown in
 	// it — refetched after every agent turn (useSchema) and every console run.
 	const [rightTab, setRightTab] = useState<"agent" | "schema">("agent")
-	const [leftTab, setLeftTab] = useState<"console" | "connection">("console")
+	const [leftTab, setLeftTab] = useState<"console" | "connection" | "schema">(
+		canEdit ? "console" : "schema",
+	)
 	const [agentShown, toggleAgent] = useAgentPane()
 	const schema = useSchema(editId)
 
@@ -133,10 +141,10 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 				if (cancelled) return
 				setTitle(d.title)
 				setSavedTitle(d.title)
-				setHost(d.host)
-				setPort(String(d.port))
-				setDatabase(d.database)
-				setUser(d.user)
+				setHost(d.host ?? "")
+				setPort(String(d.port ?? ""))
+				setDatabase(d.database ?? "")
+				setUser(d.user ?? "")
 				setPassword("")
 				setLoading(false)
 			})
@@ -406,27 +414,38 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 					<Tabs
 						label="Database"
 						activeKey={leftTab}
-						onTabChange={(k) => setLeftTab(k as "console" | "connection")}
-						tabs={[
-							{
-								key: "console",
-								label: "Console",
-								bodyClass: "d-flex flex-column",
-								children: (
-									<DatabaseConsole
-										databaseId={editId}
-										active={leftTab === "console"}
-										onRan={schema.reload}
-									/>
-								),
-							},
-							{
-								key: "connection",
-								label: "Connection",
-								bodyClass: "container py-4 overflow-auto",
-								children: formSection,
-							},
-						]}
+						onTabChange={(k) => setLeftTab(k as typeof leftTab)}
+						tabs={
+							!canEdit
+								? [
+										{
+											key: "schema",
+											label: "Schema",
+											bodyClass: "container py-4",
+											children: <SchemaPane hasDatabase={true} {...schema} />,
+										},
+									]
+								: [
+										{
+											key: "console",
+											label: "Console",
+											bodyClass: "d-flex flex-column",
+											children: (
+												<DatabaseConsole
+													databaseId={editId}
+													active={leftTab === "console"}
+													onRan={schema.reload}
+												/>
+											),
+										},
+										{
+											key: "connection",
+											label: "Connection",
+											bodyClass: "container py-4 overflow-auto",
+											children: formSection,
+										},
+									]
+						}
 					/>
 				</div>
 
@@ -466,7 +485,7 @@ export function DatabaseForm({ editId }: DatabaseFormProps) {
 										bodyClass: "container py-4",
 										children: <SchemaPane hasDatabase={true} {...schema} />,
 									},
-								]}
+								].filter((t) => canEdit || t.key === "agent")}
 							/>
 						</div>
 					</>

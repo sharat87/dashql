@@ -51,6 +51,7 @@ export function ApiSidebar({
 					/>
 				),
 			}}
+			source={api?.sql ?? ""}
 			form={(active) => (
 				<ApiForm
 					api={api}

@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks"
 import type { AgentThread, ThreadFocus } from "../types"
 import { AgentChat } from "./AgentChat"
 import { listThreads } from "./lib/api"
-import { memberLabel, useMe } from "./lib/session"
+import { memberLabel, useCanEdit, useMe } from "./lib/session"
 import { useThread } from "./lib/useThread"
 
 interface EntityAgentPaneProps {
@@ -35,6 +35,7 @@ export function EntityAgentPane({
 	onPromptSent,
 }: EntityAgentPaneProps) {
 	const me = useMe()
+	const canEdit = useCanEdit()
 	const [threads, setThreads] = useState<AgentThread[]>([])
 	const [loaded, setLoaded] = useState(focus.id === 0)
 	const chat = useThread({
@@ -70,13 +71,22 @@ export function EntityAgentPane({
 
 	// A prompt handed in by the page goes out as soon as the pane can take it
 	// — not while the thread waits on approvals, which the server would
-	// refuse; it stays queued until they are answered.
+	// refuse; it stays queued until they are answered. A viewer can't post,
+	// so it is dropped.
 	useEffect(() => {
+		if (!canEdit) return
 		if (!prompt || !loaded || chat.loading || chat.sending) return
 		if (chat.pendingApproval && chat.pendingApproval.length > 0) return
 		chat.send(prompt)
 		onPromptSent?.()
-	}, [prompt, loaded, chat.loading, chat.sending, chat.pendingApproval])
+	}, [
+		canEdit,
+		prompt,
+		loaded,
+		chat.loading,
+		chat.sending,
+		chat.pendingApproval,
+	])
 
 	if (!loaded) {
 		return (
@@ -107,15 +117,17 @@ export function EntityAgentPane({
 							</option>
 						))}
 					</select>
-					<button
-						type="button"
-						class="btn btn-outline-secondary small text-nowrap"
-						disabled={chat.sending || !chat.thread}
-						onClick={() => chat.open(0)}
-					>
-						<i class="bi bi-plus-lg" />
-						New
-					</button>
+					{canEdit && (
+						<button
+							type="button"
+							class="btn btn-outline-secondary small text-nowrap"
+							disabled={chat.sending || !chat.thread}
+							onClick={() => chat.open(0)}
+						>
+							<i class="bi bi-plus-lg" />
+							New
+						</button>
+					)}
 				</div>
 			)}
 			{chat.loading ? (

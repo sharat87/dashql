@@ -14,6 +14,7 @@ import {
 	SharedAccount,
 	sharedAccount,
 } from "./lib/connections"
+import { useCanEdit } from "./lib/session"
 import { usePageTitle } from "./lib/title"
 import { takeQuery } from "./lib/urlState"
 import { useLoad } from "./lib/useLoad"
@@ -29,7 +30,8 @@ import { errorMessage } from "./lib/errors"
 // API key or a grant from any OAuth provider the server knows. The kind is
 // the dialog's first choice, so another provider is another row there, never
 // another button here. Each row has one Edit, which holds everything else
-// about it. Every change reloads the list.
+// about it. Every change reloads the list. A viewer sees the list only:
+// neither New connection nor Edit.
 
 // The one dialog open at a time. Edit holds the id, not the row, so it shows
 // the list's latest copy.
@@ -48,6 +50,7 @@ export function ConnectionsPage() {
 	const [urlError, setUrlError] = useState(() => takeQuery("error") ?? "")
 	const [warning, setWarning] = useState(() => takeQuery("warning") ?? "")
 	const [dialog, setDialog] = useState<Dialog | null>(null)
+	const canEdit = useCanEdit()
 
 	// A dialog's change went through: close it and show the new list.
 	function changed() {
@@ -72,15 +75,17 @@ export function ConnectionsPage() {
 						sees names only.
 					</p>
 				</div>
-				<button
-					type="button"
-					class="btn-primary small"
-					disabled={!list.loaded || !!list.error}
-					onClick={() => setDialog({ type: "new" })}
-				>
-					<i class="bi bi-plus-lg" />
-					New connection
-				</button>
+				{canEdit && (
+					<button
+						type="button"
+						class="btn-primary small"
+						disabled={!list.loaded || !!list.error}
+						onClick={() => setDialog({ type: "new" })}
+					>
+						<i class="bi bi-plus-lg" />
+						New connection
+					</button>
+				)}
 			</header>
 
 			{error && <div class="alert alert-danger py-2 mb-0 small">{error}</div>}
@@ -99,9 +104,15 @@ export function ConnectionsPage() {
 				<p class="text-body-tertiary small mb-0">Loading…</p>
 			) : list.error ? null : connections.length === 0 ? (
 				<p class="text-body-secondary mb-0">
-					No connections yet. Add an API key or connect an account with{" "}
-					<strong>New connection</strong>, and code can use it as{" "}
-					<code>connection`Title`</code>.
+					No connections yet.
+					{canEdit && (
+						<>
+							{" "}
+							Add an API key or connect an account with{" "}
+							<strong>New connection</strong>, and code can use it as{" "}
+							<code>connection`Title`</code>.
+						</>
+					)}
 				</p>
 			) : (
 				<div class="table-responsive">
@@ -116,7 +127,7 @@ export function ConnectionsPage() {
 								<th scope="col" class="text-nowrap d-none d-lg-table-cell">
 									In code
 								</th>
-								<th scope="col" />
+								{canEdit && <th scope="col" />}
 							</tr>
 						</thead>
 						<tbody>
@@ -140,16 +151,18 @@ export function ConnectionsPage() {
 									<td class="small text-nowrap d-none d-lg-table-cell">
 										<code>{`connection\`${c.title}\``}</code>
 									</td>
-									<td class="text-end">
-										<button
-											type="button"
-											class="btn-outline-secondary small text-nowrap"
-											onClick={() => setDialog({ type: "edit", id: c.id })}
-										>
-											<i class="bi bi-pencil" />
-											Edit
-										</button>
-									</td>
+									{canEdit && (
+										<td class="text-end">
+											<button
+												type="button"
+												class="btn-outline-secondary small text-nowrap"
+												onClick={() => setDialog({ type: "edit", id: c.id })}
+											>
+												<i class="bi bi-pencil" />
+												Edit
+											</button>
+										</td>
+									)}
 								</tr>
 							))}
 						</tbody>

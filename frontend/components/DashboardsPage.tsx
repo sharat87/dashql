@@ -1,4 +1,5 @@
 import { listDashboards } from "./lib/api"
+import { useCanEdit } from "./lib/session"
 import { detailRoute } from "./lib/slug"
 import { formatDateTime, relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
@@ -16,6 +17,7 @@ export function DashboardsPage() {
 	const list = useLoad(listDashboards, "Failed to load dashboards")
 	const dashboards = list.data ?? []
 	const { loaded } = list
+	const canEdit = useCanEdit()
 	const error = list.error || list.stale
 
 	return (
@@ -27,10 +29,12 @@ export function DashboardsPage() {
 						JavaScript that lays out tables and notes over your data.
 					</p>
 				</div>
-				<a role="button" class="btn-primary small" href="/d/new">
-					<i class="bi bi-plus-lg" />
-					New dashboard
-				</a>
+				{canEdit && (
+					<a role="button" class="btn-primary small" href="/d/new">
+						<i class="bi bi-plus-lg" />
+						New dashboard
+					</a>
+				)}
 			</header>
 
 			{error && <div class="alert alert-danger py-2 mb-0 small">{error}</div>}
@@ -39,7 +43,8 @@ export function DashboardsPage() {
 				<p class="text-body-tertiary small mb-0">Loading…</p>
 			) : dashboards.length === 0 ? (
 				<p class="text-body-secondary mb-0">
-					No dashboards yet. <a href="/d/new">Write your first dashboard</a>.
+					No dashboards yet.{" "}
+					{canEdit && <a href="/d/new">Write your first dashboard</a>}
 				</p>
 			) : (
 				<div class="table-responsive">

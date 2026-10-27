@@ -2,6 +2,7 @@ import { useState } from "preact/hooks"
 import type { Database } from "../types"
 import { listDatabases, testDatabase } from "./lib/api"
 import { errorMessage } from "./lib/errors"
+import { useCanEdit } from "./lib/session"
 import { formatDateTime, relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
 import { useLoad } from "./lib/useLoad"
@@ -14,12 +15,14 @@ const TEST_CONCURRENCY = 4
 // reference the database, and its status: the last attempt at connecting to
 // it, by anything (the server records each one), or by Test all. Deletion
 // happens from the edit page, not here, so a row can only be removed after
-// its references are resolved.
+// its references are resolved. A viewer sees names, status and usage only:
+// the server sends them no connection details, and testing is an edit.
 export function DatabasesPage() {
 	usePageTitle("Databases")
 	const list = useLoad(listDatabases, "Failed to load databases")
 	const databases = list.data ?? []
 	const { loaded, setData, reload } = list
+	const canEdit = useCanEdit()
 	const [testing, setTesting] = useState<ReadonlySet<number>>(new Set())
 	const [testError, setTestError] = useState("")
 	const error = list.error || list.stale || testError
@@ -61,7 +64,7 @@ export function DatabasesPage() {
 						The Postgres connections your dashboards and APIs run against.
 					</p>
 				</div>
-				{databases.length > 0 && (
+				{canEdit && databases.length > 0 && (
 					<button
 						type="button"
 						class="btn-outline-secondary small"
@@ -72,10 +75,12 @@ export function DatabasesPage() {
 						Test all
 					</button>
 				)}
-				<a role="button" class="btn-primary small" href="/databases/new">
-					<i class="bi bi-plus-lg" />
-					New database
-				</a>
+				{canEdit && (
+					<a role="button" class="btn-primary small" href="/databases/new">
+						<i class="bi bi-plus-lg" />
+						New database
+					</a>
+				)}
 			</header>
 
 			{error && <div class="alert alert-danger py-2 mb-0 small">{error}</div>}
@@ -85,7 +90,9 @@ export function DatabasesPage() {
 			) : databases.length === 0 ? (
 				<p class="text-body-secondary mb-0">
 					No databases yet.{" "}
-					<a href="/databases/new">Add your first Postgres connection</a>.
+					{canEdit && (
+						<a href="/databases/new">Add your first Postgres connection</a>
+					)}
 				</p>
 			) : (
 				<div class="table-responsive">
@@ -94,7 +101,7 @@ export function DatabasesPage() {
 							<tr class="small text-body-secondary">
 								<th scope="col">Database</th>
 								<th scope="col">Status</th>
-								<th scope="col">Connection</th>
+								{canEdit && <th scope="col">Connection</th>}
 								<th scope="col" class="text-nowrap">
 									Used by
 								</th>
@@ -115,9 +122,11 @@ export function DatabasesPage() {
 									<td>
 										<Status database={d} testing={testing.has(d.id)} />
 									</td>
-									<td class="small text-body-secondary text-break">
-										{d.user}@{d.host}:{d.port}/{d.database}
-									</td>
+									{canEdit && (
+										<td class="small text-body-secondary text-break">
+											{d.user}@{d.host}:{d.port}/{d.database}
+										</td>
+									)}
 									<td class="small text-nowrap text-body-secondary">
 										{d.dashboardCount} dash · {d.apiCount} api · {d.scriptCount}{" "}
 										script

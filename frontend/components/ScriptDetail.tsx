@@ -21,6 +21,7 @@ import {
 	regenerateEmailToken,
 	runScript,
 } from "./lib/api"
+import { useCanEdit } from "./lib/session"
 import { formatDateTime, formatDuration, relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
 import { useLoad } from "./lib/useLoad"
@@ -74,6 +75,7 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 	const [agentPrompt, setAgentPrompt] = useState("")
 	// Why a ?fix={runId} link (the failure email's) couldn't be honoured.
 	const [fixError, setFixError] = useState("")
+	const canEdit = useCanEdit()
 
 	// Poll while any run is in flight so the row flips from running → ok/error
 	// on its own. Also refetches the script so nextRunAt stays current, and
@@ -90,10 +92,11 @@ export function ScriptDetail({ id, editing }: ScriptDetailProps) {
 	// ?fix={runId} — the failure email's "send this run to the agent" link —
 	// does what the run's own "Send to agent" does, once the runs are in. The
 	// param is dropped from the URL straight away so a reload doesn't resend.
+	// A viewer can't post to the agent, so for them the link does nothing.
 	useEffect(() => {
 		if (!runs) return
 		const fix = takeQuery("fix")
-		if (fix === null) return
+		if (fix === null || !canEdit) return
 		const run = runs.find((r) => String(r.id) === fix)
 		if (run) {
 			setFixError("")
@@ -237,6 +240,7 @@ function ScriptPage({
 	onSendRun: (run: ScriptRun) => void
 	fixError: string
 }) {
+	const canEdit = useCanEdit()
 	return (
 		<div class="container py-4 vstack gap-4" style={{ maxWidth: "56rem" }}>
 			<header class="vstack gap-2">
@@ -258,12 +262,14 @@ function ScriptPage({
 						editHref={`/scripts/${script.id}/edit`}
 						onClose={onClose}
 					/>
-					<DeleteButton
-						confirm="Delete this script and its run history?"
-						onDelete={() => deleteScript(script.id)}
-						to="/scripts"
-						class="btn btn-outline-danger small"
-					/>
+					{canEdit && (
+						<DeleteButton
+							confirm="Delete this script and its run history?"
+							onDelete={() => deleteScript(script.id)}
+							to="/scripts"
+							class="btn btn-outline-danger small"
+						/>
+					)}
 				</div>
 				{script.description && (
 					<p class="text-body-secondary mb-0 text-break">
@@ -417,6 +423,7 @@ function EmailTriggerSection({
 }) {
 	// A message whose run is in the Runs list is already shown there, with the
 	// same sender, subject and outcome; only the rest needs its own row.
+	const canEdit = useCanEdit()
 	const shown = new Set(runs.map((r) => r.id))
 	const unrun = (emails ?? []).filter((e) => !e.run || !shown.has(e.run.id))
 	return (
@@ -439,13 +446,15 @@ function EmailTriggerSection({
 				<div class="d-flex flex-wrap align-items-center gap-2">
 					<code class="text-break flex-grow-1">{address}</code>
 					<CopyButton text={address} />
-					<RegenerateButton
-						label="Regenerate"
-						regenerating={regenerating}
-						onClick={onRegenerate}
-					/>
+					{canEdit && (
+						<RegenerateButton
+							label="Regenerate"
+							regenerating={regenerating}
+							onClick={onRegenerate}
+						/>
+					)}
 				</div>
-			) : (
+			) : canEdit ? (
 				<div>
 					<RegenerateButton
 						label="Create address"
@@ -453,6 +462,8 @@ function EmailTriggerSection({
 						onClick={onRegenerate}
 					/>
 				</div>
+			) : (
+				<p class="text-body-tertiary small mb-0">No address yet.</p>
 			)}
 			{unrun.length > 0 && (
 				<div class="vstack gap-1">
@@ -545,6 +556,7 @@ function StorageSection({
 	storage: Record<string, unknown> | null
 	onChange: (storage: Record<string, unknown>) => void
 }) {
+	const canEdit = useCanEdit()
 	const [adding, setAdding] = useState(false)
 	return (
 		<TriggerSection
@@ -584,7 +596,7 @@ function StorageSection({
 					))}
 				</div>
 			)}
-			{adding ? (
+			{!canEdit ? null : adding ? (
 				<StorageSetForm id={id} onChange={onChange} />
 			) : (
 				<div>
@@ -614,6 +626,7 @@ function StorageRow({
 	value: unknown
 	onChange: (storage: Record<string, unknown>) => void
 }) {
+	const canEdit = useCanEdit()
 	const [busy, setBusy] = useState(false)
 	const json = JSON.stringify(value)
 	return (
@@ -626,25 +639,27 @@ function StorageRow({
 			>
 				{json}
 			</span>
-			<button
-				type="button"
-				class="btn-outline-secondary small"
-				disabled={busy}
-				onClick={async () => {
-					if (!window.confirm(`Clear "${name}" from storage?`)) return
-					setBusy(true)
-					try {
-						onChange(await putScriptStorage(id, { [name]: null }))
-					} catch (err) {
-						window.alert(errorMessage(err, "Clear failed"))
-					} finally {
-						setBusy(false)
-					}
-				}}
-			>
-				<i class="bi bi-x-lg" />
-				Clear
-			</button>
+			{canEdit && (
+				<button
+					type="button"
+					class="btn-outline-secondary small"
+					disabled={busy}
+					onClick={async () => {
+						if (!window.confirm(`Clear "${name}" from storage?`)) return
+						setBusy(true)
+						try {
+							onChange(await putScriptStorage(id, { [name]: null }))
+						} catch (err) {
+							window.alert(errorMessage(err, "Clear failed"))
+						} finally {
+							setBusy(false)
+						}
+					}}
+				>
+					<i class="bi bi-x-lg" />
+					Clear
+				</button>
+			)}
 		</div>
 	)
 }
@@ -727,8 +742,9 @@ function StorageSetForm({
 // A run's one-line summary; expands to the log. The latest run starts open.
 // `open` is only the initial state — the user's toggling is theirs to keep,
 // even as polling swaps in fresh run objects (the row is keyed by id).
-// A finished run's body ends with "Send to agent", which opens the sidebar
-// (a link to `editHref`) and hands the agent this run to look into.
+// A finished run's body ends with "Send to agent" (for an editor), which
+// opens the sidebar (a link to `editHref`) and hands the agent this run to
+// look into.
 function RunRow({
 	run,
 	open,
@@ -740,6 +756,7 @@ function RunRow({
 	editHref: string
 	onSend: () => void
 }) {
+	const canEdit = useCanEdit()
 	const initialOpen = useRef(open)
 	const hasBody = run.log !== "" || run.error !== "" || run.result !== undefined
 	return (
@@ -786,7 +803,7 @@ function RunRow({
 					)}
 					{run.log && <pre class="run-log mb-0">{run.log}</pre>}
 					{run.error && <pre class="run-log text-danger mb-0">{run.error}</pre>}
-					{run.status !== "running" && (
+					{run.status !== "running" && canEdit && (
 						<div class="d-flex justify-content-end py-1">
 							<a
 								role="button"

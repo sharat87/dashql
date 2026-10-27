@@ -96,24 +96,6 @@ func (s *Server) teamFor(ctx context.Context, userID, teamID int64) (*teamInfo, 
 	return &t, nil
 }
 
-// requireEditor answers a 403 and returns false unless the caller is an
-// editor of the request's team.
-func (s *Server) requireEditor(w http.ResponseWriter, r *http.Request) bool {
-	var role string
-	err := s.db.QueryRow(r.Context(),
-		`SELECT role FROM team_members WHERE team_id = $1 AND user_id = $2`,
-		currentTeam(r), currentUser(r).ID).Scan(&role)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		writeErr(w, err)
-		return false
-	}
-	if role != "editor" {
-		writeJSONError(w, http.StatusForbidden, "only an editor of this team can do that")
-		return false
-	}
-	return true
-}
-
 func validRole(role string) bool { return role == "editor" || role == "viewer" }
 
 // cleanTeamName trims a team name and checks it is usable.
