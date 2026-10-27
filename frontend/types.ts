@@ -9,6 +9,63 @@ export interface User {
 	emailVerified: boolean
 }
 
+// A team the user is in. Everything (databases, dashboards, scripts, APIs,
+// agent threads) belongs to a team; every user has a personal one, and may
+// be in shared ones. `current` marks the team requests act in (the
+// `dashql_team` cookie, set by switching).
+export interface Team {
+	id: number
+	name: string
+	role: TeamRole
+	personal: boolean
+	current: boolean
+}
+
+export type TeamRole = "editor" | "viewer"
+
+// GET /api/auth/me: who is signed in, the team requests act in, and every
+// team they are in (personal first).
+export interface Me {
+	user: User
+	team: Team
+	teams: Team[]
+}
+
+// One member of the current team (GET /api/team). `owner` marks the user
+// whose personal team it is: they can't be removed or demoted, nor leave.
+export interface TeamMember {
+	userId: number
+	email: string
+	role: TeamRole
+	joinedAt: string
+	owner: boolean
+}
+
+// An invite to the current team not yet accepted. `invitedBy` is the
+// inviter's email, null once their account is gone.
+export interface TeamInvite {
+	id: number
+	email: string
+	role: TeamRole
+	invitedBy: string | null
+	expiresAt: string
+	createdAt: string
+}
+
+export interface TeamDetail {
+	team: Team
+	members: TeamMember[]
+	invites: TeamInvite[]
+}
+
+// POST /api/invites/preview: what an invite link offers, readable signed out.
+export interface InvitePreview {
+	team: string
+	email: string
+	role: TeamRole
+	invitedBy: string | null
+}
+
 // A bind parameter: the name of a $placeholder in a dashboard table's or an
 // API's SQL, plus the display category of its inferred Postgres type. The set
 // of params is always exactly the set of $placeholders (names derived from
@@ -340,6 +397,9 @@ export interface AgentThread {
 	// failure, a stop, the round limit); absent after one that finished.
 	lastError?: string
 	updatedAt: string
+	// The email of the member who started it; null once their account is
+	// gone.
+	startedBy: string | null
 }
 
 // Everything the chat shows of a thread (threadState in
@@ -350,6 +410,9 @@ export interface AgentThread {
 export interface ThreadState {
 	thread: AgentThread
 	messages: ChatMessage[]
+	// Who sent each message, index for index with `messages`: the member's
+	// email for a user message, null for everything else.
+	senders: (string | null)[]
 	// Consent-gated calls still awaiting the user's verdict (a paused turn).
 	pendingQueries: AgentPendingQuery[] | null
 	// A human label per tool call, by tool_call id.

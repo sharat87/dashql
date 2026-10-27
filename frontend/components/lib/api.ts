@@ -19,12 +19,18 @@ import type {
 	Database,
 	DatabaseCheck,
 	InboundEmail,
+	InvitePreview,
+	Me,
 	RunOptions,
 	RunResult,
 	SchemaTable,
 	Script,
 	ScriptRun,
 	SortSpec,
+	Team,
+	TeamDetail,
+	TeamInvite,
+	TeamRole,
 	ThreadEvent,
 	ThreadFocus,
 	ThreadState,
@@ -47,23 +53,32 @@ async function authRequest<T>(url: string, body?: unknown): Promise<T> {
 	return data as T
 }
 
-// fetchMe checks whether a session cookie is present. Unlike `request`, a
-// 401 here is a normal, expected outcome (not logged in yet) — it resolves
-// to null instead of redirecting or throwing.
-export async function fetchMe(): Promise<User | null> {
+// fetchMe checks whether a session cookie is present, and answers who is
+// signed in and their teams. Unlike `request`, a 401 here is a normal,
+// expected outcome (not logged in yet) — it resolves to null instead of
+// redirecting or throwing.
+export async function fetchMe(): Promise<Me | null> {
 	const res = await fetch("/api/auth/me")
 	if (res.status === 401) return null
 	const data = await res.json().catch(() => null)
 	if (!res.ok) {
 		throw new Error(data?.error || `Failed to load session (${res.status})`)
 	}
-	return (data as { user: User }).user
+	return data as Me
 }
 
-export function signup(email: string, password: string): Promise<User> {
+// signup creates an account. `invite` is the token of the team invite the
+// visitor came from: when it was sent to this email, the account starts
+// verified.
+export function signup(
+	email: string,
+	password: string,
+	invite?: string,
+): Promise<User> {
 	return authRequest<{ user: User }>("/api/auth/signup", {
 		email,
 		password,
+		invite,
 	}).then((d) => d.user)
 }
 
@@ -135,6 +150,98 @@ export function fetchAgentUsage(): Promise<{
 
 export async function logout(): Promise<void> {
 	await authRequest("/api/auth/logout")
+}
+
+// --- invites (raw fetch: reached from an emailed link) ----------------------
+
+// previewInvite reads what an invite link offers. Public: the invitee is
+// usually signed out. An invalid or expired link throws the server's message.
+export function previewInvite(token: string): Promise<InvitePreview> {
+	return authRequest<InvitePreview>("/api/invites/preview", { token })
+}
+
+// acceptInvite joins the invite's team as the signed-in user and switches
+// to it. It is open to unverified accounts (the link proves the inbox), and
+// a refusal — signed in as another address — is shown on the page, so it
+// goes through `authRequest`, not `request`.
+export function acceptInvite(token: string): Promise<Team> {
+	return authRequest<{ team: Team }>("/api/invites/accept", { token }).then(
+		(d) => d.team,
+	)
+}
+
+// --- teams -----------------------------------------------------------------
+//
+// Switching, creating, deleting or leaving a team changes what every other
+// request acts in (the server sets the `dashql_team` cookie), so the callers
+// reload the whole page to `/` after one: no per-team state survives.
+
+export async function createTeam(name: string): Promise<Team> {
+	const d = await request<{ team: Team }>("/api/teams", {
+		method: "POST",
+		body: { name },
+	})
+	return d.team
+}
+
+export async function switchTeam(teamId: number): Promise<Team> {
+	const d = await request<{ team: Team }>("/api/teams/switch", {
+		method: "POST",
+		body: { teamId },
+	})
+	return d.team
+}
+
+// getTeam is the current team with its members and pending invites.
+export function getTeam(): Promise<TeamDetail> {
+	return request<TeamDetail>("/api/team")
+}
+
+export async function renameTeam(name: string): Promise<Team> {
+	const d = await request<{ team: Team }>("/api/team", {
+		method: "PUT",
+		body: { name },
+	})
+	return d.team
+}
+
+// deleteTeam deletes the current (shared) team; `confirm` is its name,
+// typed by the user.
+export async function deleteTeam(confirm: string): Promise<void> {
+	await request("/api/team", { method: "DELETE", body: { confirm } })
+}
+
+export async function leaveTeam(): Promise<void> {
+	await request("/api/team/leave", { method: "POST" })
+}
+
+export async function inviteMember(
+	email: string,
+	role: TeamRole,
+): Promise<TeamInvite> {
+	const d = await request<{ invite: TeamInvite }>("/api/team/invites", {
+		method: "POST",
+		body: { email, role },
+	})
+	return d.invite
+}
+
+export async function revokeInvite(id: number): Promise<void> {
+	await request(`/api/team/invites/${id}`, { method: "DELETE" })
+}
+
+export async function setMemberRole(
+	userId: number,
+	role: TeamRole,
+): Promise<void> {
+	await request(`/api/team/members/${userId}`, {
+		method: "PUT",
+		body: { role },
+	})
+}
+
+export async function removeMember(userId: number): Promise<void> {
+	await request(`/api/team/members/${userId}`, { method: "DELETE" })
 }
 
 // --- dashboards ------------------------------------------------------------

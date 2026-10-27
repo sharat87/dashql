@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type { AgentThread, User } from "../types"
+import type { AgentThread, Me } from "../types"
 import { AccountPage } from "./AccountPage"
 import { AgentNotices } from "./AgentNotices"
 import { AgentPage } from "./AgentPage"
@@ -10,6 +10,7 @@ import { DashboardsPage } from "./DashboardsPage"
 import { ConnectionsPage } from "./ConnectionsPage"
 import { DatabaseForm } from "./DatabaseForm"
 import { HomePage } from "./HomePage"
+import { InvitePage } from "./InvitePage"
 import { isLegalPath, LandingPage, LegalPage } from "./PublicPages"
 import { DatabasesPage } from "./DatabasesPage"
 import { ForgotPassword } from "./ForgotPassword"
@@ -17,11 +18,13 @@ import { Login } from "./Login"
 import { useAgentWatch } from "./lib/agentWatch"
 import { fetchMe } from "./lib/api"
 import { navigate, usePath } from "./lib/router"
+import { MeContext } from "./lib/session"
 import { usePageTitle } from "./lib/title"
 import { ResetPassword } from "./ResetPassword"
 import { ScriptDetail } from "./ScriptDetail"
 import { ScriptsPage } from "./ScriptsPage"
 import { Sidebar } from "./Sidebar"
+import { TeamPage } from "./TeamPage"
 import { VerifyEmail, VerifyPending } from "./VerifyEmail"
 
 const DEFAULT_SIDEBAR_WIDTH = 256 // 16rem
@@ -36,14 +39,21 @@ function clamp(n: number, min: number, max: number) {
 export function App() {
 	const path = usePath()
 	// "loading" until the initial GET /api/auth/me resolves.
-	const [user, setUser] = useState<User | null | "loading">("loading")
+	const [me, setMe] = useState<Me | null | "loading">("loading")
+	const user = me === "loading" ? "loading" : (me?.user ?? null)
 	// Mobile drawer state.
 	const [navOpen, setNavOpen] = useState(false)
 
+	// Reads the session again: on load, and after anything that starts one
+	// or changes the user (a login, a reset, a verified email).
+	function refreshMe(): Promise<void> {
+		return fetchMe()
+			.then(setMe)
+			.catch(() => setMe(null))
+	}
+
 	useEffect(() => {
-		fetchMe()
-			.then(setUser)
-			.catch(() => setUser(null))
+		refreshMe()
 	}, [])
 
 	// Global SPA link handler — intercepts same-origin <a> clicks so they
@@ -101,11 +111,11 @@ export function App() {
 	// Keep the URL and auth state in sync: bounce signed-out visitors to
 	// /login (except from the landing and policy pages), and signed-in
 	// visitors away from the auth pages. The pages
-	// reached from an emailed link (/reset, /verify) are exempt both ways —
+	// reached from an emailed link (/reset, /verify, /invite) are exempt both ways —
 	// whoever clicks the link may or may not be signed in, and the page has to
 	// render either way.
 	const authPage = path === "/login" || path === "/signup" || path === "/forgot"
-	const linkPage = path === "/reset" || path === "/verify"
+	const linkPage = path === "/reset" || path === "/verify" || path === "/invite"
 	// The policy pages read the same signed in or out; a signed-out `/` is the
 	// landing page.
 	const legalPage = isLegalPath(path)
@@ -118,7 +128,7 @@ export function App() {
 		}
 	}, [user, authPage, linkPage, legalPage, path])
 
-	if (user === "loading") {
+	if (me === "loading") {
 		return (
 			<div class="h-100 d-flex align-items-center justify-content-center bg-body">
 				<div class="spinner-border text-primary" role="status" />
@@ -127,10 +137,10 @@ export function App() {
 	}
 
 	if (legalPage) {
-		return <LegalPage path={path} signedIn={user !== null} />
+		return <LegalPage path={path} signedIn={me !== null} />
 	}
 
-	if (user === null && path === "/") {
+	if (me === null && path === "/") {
 		return <LandingPage />
 	}
 
@@ -140,7 +150,7 @@ export function App() {
 		}
 		const mode = path === "/signup" ? "signup" : "login"
 		// Keyed by mode so switching pages resets form state and errors.
-		return <Login key={mode} mode={mode} onAuthenticated={(u) => setUser(u)} />
+		return <Login key={mode} mode={mode} onAuthenticated={refreshMe} />
 	}
 
 	if (path === "/reset") {
@@ -148,10 +158,7 @@ export function App() {
 		// lands straight in the app, exactly like a login.
 		return (
 			<ResetPassword
-				onAuthenticated={(u) => {
-					setUser(u)
-					navigate("/")
-				}}
+				onAuthenticated={() => refreshMe().then(() => navigate("/"))}
 			/>
 		)
 	}
@@ -163,37 +170,38 @@ export function App() {
 		// never calls back — it is told there's no session via `signedIn`.
 		return (
 			<VerifyEmail
-				signedIn={user !== null}
-				onVerified={() => {
-					fetchMe()
-						.then((u) => {
-							setUser(u)
-							navigate("/")
-						})
-						.catch(() => setUser(null))
-				}}
+				signedIn={me !== null}
+				onVerified={() => refreshMe().then(() => navigate("/"))}
 			/>
 		)
 	}
 
-	if (user === null) {
+	if (path === "/invite") {
+		// An invite link works signed out (sign in or up first), signed in,
+		// and signed in but unverified: accepting proves the inbox too.
+		return (
+			<InvitePage user={me?.user ?? null} onLoggedOut={() => setMe(null)} />
+		)
+	}
+
+	if (me === null) {
 		// The effect above is about to navigate to /login; render nothing for
 		// this one frame rather than a flash of protected content.
 		return null
 	}
 
-	if (!user.emailVerified) {
+	if (!me.user.emailVerified) {
 		// Signed in but not yet verified: the server refuses every other /api
 		// call until the emailed link is opened, so there's no app to show.
 		// The gate page replaces the whole shell (no sidebar, no pages).
-		return <VerifyPending user={user} onLoggedOut={() => setUser(null)} />
+		return <VerifyPending user={me.user} onLoggedOut={() => setMe(null)} />
 	}
 
 	return (
 		<Shell
 			path={path}
-			user={user}
-			onLoggedOut={() => setUser(null)}
+			me={me}
+			onLoggedOut={() => setMe(null)}
 			navOpen={navOpen}
 			setNavOpen={setNavOpen}
 		/>
@@ -205,13 +213,13 @@ export function App() {
 // turns for the whole session, whichever page is open.
 function Shell({
 	path,
-	user,
+	me,
 	onLoggedOut,
 	navOpen,
 	setNavOpen,
 }: {
 	path: string
-	user: User
+	me: Me
 	onLoggedOut: () => void
 	navOpen: boolean
 	setNavOpen: (open: boolean) => void
@@ -252,64 +260,66 @@ function Shell({
 	}
 
 	return (
-		<div class="h-100 vstack bg-body">
-			<div class="flex-fill d-flex overflow-hidden" style={{ minHeight: 0 }}>
-				{/* Desktop: resizable sidebar column */}
-				<div
-					ref={sidebarRef}
-					class="d-none d-lg-block position-relative border-end bg-body-tertiary overflow-hidden d-print-none"
-					style={{ width: `${sidebarWidth}px`, flexShrink: 0 }}
-				>
-					<Sidebar
+		<MeContext.Provider value={me}>
+			<div class="h-100 vstack bg-body">
+				<div class="flex-fill d-flex overflow-hidden" style={{ minHeight: 0 }}>
+					{/* Desktop: resizable sidebar column */}
+					<div
+						ref={sidebarRef}
+						class="d-none d-lg-block position-relative border-end bg-body-tertiary overflow-hidden d-print-none"
+						style={{ width: `${sidebarWidth}px`, flexShrink: 0 }}
+					>
+						<Sidebar
+							path={path}
+							me={me}
+							onLoggedOut={onLoggedOut}
+							agentRunning={agentRunning}
+						/>
+						<div
+							class="resize-handle position-absolute top-0 end-0 h-100"
+							style={{ touchAction: "none" }}
+							onPointerDown={resizeStart}
+							onPointerMove={resizeMove}
+							onPointerUp={resizeEnd}
+							onPointerCancel={resizeEnd}
+							role="separator"
+							aria-label="Resize sidebar"
+						/>
+					</div>
+					{/* Mobile: sliding drawer with backdrop */}
+					<MobileDrawer
+						open={navOpen}
+						onClose={() => setNavOpen(false)}
 						path={path}
-						user={user}
+						me={me}
 						onLoggedOut={onLoggedOut}
 						agentRunning={agentRunning}
 					/>
-					<div
-						class="resize-handle position-absolute top-0 end-0 h-100"
-						style={{ touchAction: "none" }}
-						onPointerDown={resizeStart}
-						onPointerMove={resizeMove}
-						onPointerUp={resizeEnd}
-						onPointerCancel={resizeEnd}
-						role="separator"
-						aria-label="Resize sidebar"
-					/>
-				</div>
-				{/* Mobile: sliding drawer with backdrop */}
-				<MobileDrawer
-					open={navOpen}
-					onClose={() => setNavOpen(false)}
-					path={path}
-					user={user}
-					onLoggedOut={onLoggedOut}
-					agentRunning={agentRunning}
-				/>
-				<div class="flex-fill vstack" style={{ minWidth: 0 }}>
-					{/* Phone-only top strip with the drawer toggle. It is in the
+					<div class="flex-fill vstack" style={{ minWidth: 0 }}>
+						{/* Phone-only top strip with the drawer toggle. It is in the
 					    flow (not floating) so page headers never sit under it. */}
-					<div class="d-lg-none d-flex align-items-center gap-2 border-bottom bg-body-tertiary px-2 py-1 flex-shrink-0 d-print-none">
-						<button
-							type="button"
-							class="btn-outline-secondary small"
-							aria-label="Open navigation"
-							onClick={() => setNavOpen(true)}
-						>
-							<i class="bi bi-list" />
-						</button>
-						<a class="fw-bold text-decoration-none text-reset" href="/">
-							DashQL
-						</a>
-					</div>
-					{/* Content pane — the only thing that scrolls on its own */}
-					<div class="flex-fill overflow-auto position-relative min-h-0">
-						<ProtectedContent path={path} user={user} />
+						<div class="d-lg-none d-flex align-items-center gap-2 border-bottom bg-body-tertiary px-2 py-1 flex-shrink-0 d-print-none">
+							<button
+								type="button"
+								class="btn-outline-secondary small"
+								aria-label="Open navigation"
+								onClick={() => setNavOpen(true)}
+							>
+								<i class="bi bi-list" />
+							</button>
+							<a class="fw-bold text-decoration-none text-reset" href="/">
+								DashQL
+							</a>
+						</div>
+						{/* Content pane — the only thing that scrolls on its own */}
+						<div class="flex-fill overflow-auto position-relative min-h-0">
+							<ProtectedContent path={path} me={me} />
+						</div>
 					</div>
 				</div>
+				<AgentNotices notices={agent.notices} onDismiss={agent.dismiss} />
 			</div>
-			<AgentNotices notices={agent.notices} onDismiss={agent.dismiss} />
-		</div>
+		</MeContext.Provider>
 	)
 }
 
@@ -320,14 +330,14 @@ function MobileDrawer({
 	open,
 	onClose,
 	path,
-	user,
+	me,
 	onLoggedOut,
 	agentRunning,
 }: {
 	open: boolean
 	onClose: () => void
 	path: string
-	user: User
+	me: Me
 	onLoggedOut: () => void
 	agentRunning: AgentThread[]
 }) {
@@ -349,7 +359,7 @@ function MobileDrawer({
 			>
 				<Sidebar
 					path={path}
-					user={user}
+					me={me}
 					onLoggedOut={onLoggedOut}
 					agentRunning={agentRunning}
 				/>
@@ -364,11 +374,17 @@ function MobileDrawer({
 // pages outside the shell are matched in App itself, before it renders: the
 // public ones (the signed-out `/` landing, /privacy, /terms, /security),
 // the signed-out ones (/login, /signup, /forgot), the emailed-link ones that
-// work in either auth state (/reset, /verify), and the verify-pending gate.
-function ProtectedContent({ path, user }: { path: string; user: User }) {
+// work in either auth state (/reset, /verify, /invite), and the
+// verify-pending gate.
+function ProtectedContent({ path, me }: { path: string; me: Me }) {
 	// Account page (change password).
 	if (path === "/account") {
-		return <AccountPage user={user} />
+		return <AccountPage user={me.user} />
+	}
+
+	// The current team: its members, invites and settings.
+	if (path === "/team") {
+		return <TeamPage me={me} />
 	}
 
 	// The global agent: a thread list beside a chat. One constant key across

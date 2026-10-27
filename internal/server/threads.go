@@ -64,6 +64,9 @@ type agentThread struct {
 	// chat shows above the prompt survives a reload.
 	LastError string    `json:"lastError,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	// StartedBy is the email of the member who started the thread; null
+	// once that account is gone. Every member of the team sees the thread.
+	StartedBy *string `json:"startedBy"`
 }
 
 // threadFocus is the focus a new thread is opened with.
@@ -137,12 +140,13 @@ func runningTurnFor(id int64) *runningTurn {
 	return nil
 }
 
-const threadColumns = `id, title, focus_kind, focus_id, running_since IS NOT NULL, last_error, updated_at`
+const threadColumns = `id, title, focus_kind, focus_id, running_since IS NOT NULL, last_error, updated_at,
+	(SELECT email FROM users WHERE users.id = agent_threads.user_id)`
 
 func scanThread(row pgx.Row) (*agentThread, error) {
 	var th agentThread
 	var kind *string
-	err := row.Scan(&th.ID, &th.Title, &kind, &th.FocusID, &th.Running, &th.LastError, &th.UpdatedAt)
+	err := row.Scan(&th.ID, &th.Title, &kind, &th.FocusID, &th.Running, &th.LastError, &th.UpdatedAt, &th.StartedBy)
 	if kind != nil {
 		th.FocusKind = *kind
 	}
@@ -272,10 +276,51 @@ func (s *Server) threadState(ctx context.Context, t *threadTarget, th *agentThre
 	return map[string]any{
 		"thread":         th,
 		"messages":       messages,
+		"senders":        t.s.messageSenders(ctx, messages),
 		"pendingQueries": pendingApprovals(t, messages),
 		"labels":         labels,
 		"progress":       progress,
 	}
+}
+
+// messageSenders says who sent each message of a transcript: the sender's
+// email at the message's index, null for the agent's and the tools'
+// messages and for a sender whose account is gone. A thread is the whole
+// team's, so the transcript names who said what. A failed lookup is logged
+// and leaves every sender null rather than failing the read.
+func (s *Server) messageSenders(ctx context.Context, messages []ChatMessage) []*string {
+	senders := make([]*string, len(messages))
+	ids := []int64{}
+	for _, m := range messages {
+		if m.UserID != 0 {
+			ids = append(ids, m.UserID)
+		}
+	}
+	if len(ids) == 0 {
+		return senders
+	}
+	emails := map[int64]string{}
+	rows, err := s.db.Query(ctx, `SELECT id, email FROM users WHERE id = ANY($1)`, ids)
+	if err != nil {
+		log.Printf("transcript senders: %v", err)
+		return senders
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var email string
+		if err := rows.Scan(&id, &email); err != nil {
+			log.Printf("transcript senders: %v", err)
+			return senders
+		}
+		emails[id] = email
+	}
+	for i, m := range messages {
+		if e, ok := emails[m.UserID]; ok {
+			senders[i] = &e
+		}
+	}
+	return senders
 }
 
 // stopThread handles POST /api/agent/threads/{id}/stop: cancels the thread's

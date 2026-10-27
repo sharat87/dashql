@@ -42,6 +42,10 @@ interface UseThreadOptions {
 export function useThread(opts: UseThreadOptions) {
 	const [thread, setThread] = useState<AgentThread | null>(null)
 	const [messages, setMessages] = useState<ChatMessage[]>([])
+	// Who sent each message, index for index with `messages` (threadState's
+	// `senders`). The message just typed has no entry until the server's
+	// first state confirms it.
+	const [senders, setSenders] = useState<(string | null)[]>([])
 	const [labels, setLabels] = useState<Record<string, string>>({})
 	const [pendingApproval, setPendingApproval] = useState<
 		AgentPendingQuery[] | null
@@ -64,6 +68,7 @@ export function useThread(opts: UseThreadOptions) {
 	function apply(d: ThreadState) {
 		setThread(d.thread)
 		setMessages(d.messages)
+		setSenders(d.senders)
 		setLabels(d.labels)
 		setPendingApproval(d.pendingQueries?.length ? d.pendingQueries : null)
 		setSending(d.thread.running)
@@ -125,6 +130,7 @@ export function useThread(opts: UseThreadOptions) {
 		if (!id) {
 			setThread(null)
 			setMessages([])
+			setSenders([])
 			setLabels({})
 			setLoading(false)
 			return
@@ -188,7 +194,10 @@ export function useThread(opts: UseThreadOptions) {
 		// The server refused the request, so no turn ran and the thread is
 		// as it was — drop the message shown ahead of the server.
 		if (before) await load(before.id, token)
-		else setMessages([])
+		else {
+			setMessages([])
+			setSenders([])
+		}
 		if (active.current !== token) return
 		setSending(false)
 		setError(failure || "The agent did not answer.")
@@ -225,6 +234,7 @@ export function useThread(opts: UseThreadOptions) {
 	return {
 		thread,
 		messages,
+		senders,
 		labels,
 		pendingApproval,
 		loading,
