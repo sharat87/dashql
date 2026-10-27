@@ -254,9 +254,11 @@ work.
     that), each cell cut at 10000 chars; `columns` is empty for a statement
     without rows. Any failure is a `400` with the message and rolls the whole
     call back; another user's database is a `404`.
-    `POST /api/databases/{id}/test` connects and pings now and answers
-    `{ok, error, checkedAt}` — a connection that fails is still a `200`,
-    `ok: false` with the error; another user's database is a `404`. A
+    `POST /api/databases/{id}/test` connects and pings now, within 10s
+    together (`databaseTestTimeout` — the dial's own 5s timeout does not
+    cover the ping), and answers `{ok, error, checkedAt}` — a connection
+    that fails or times out is still a `200`, `ok: false` with the error;
+    another user's database is a `404`. A
     database's status is `lastCheck` (`{at, error}`, error null when it
     connected; null when never tried) on the list and the GET, the row in
     `database_checks` (migration 046, `database_checks.go`) — a table of its

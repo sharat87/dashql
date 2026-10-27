@@ -36,6 +36,12 @@ const (
 	databaseCheckMaxError = 500
 )
 
+// databaseTestTimeout bounds a test's connect and ping together: the dial's
+// own ConnectTimeout (5s) does not cover the ping, and a database that
+// accepts a connection and then stops answering would otherwise hold the
+// test, and Test all, open for good. A var only so a test can shorten it.
+var databaseTestTimeout = 10 * time.Second
+
 // recordDatabaseCheck stores the outcome of connecting to database id,
 // best-effort: a failure to record is logged, never returned. A failure that
 // is the caller's own cancellation or deadline (ctx.Err() set) says nothing
@@ -101,9 +107,9 @@ func (s *Server) databaseCheck(ctx context.Context, id int64) (*DatabaseCheck, e
 }
 
 // testDatabase handles POST /api/databases/{id}/test: connect and ping now,
-// record the outcome, and answer it. A connection that fails is still a
-// successful test — 200 with ok false and the error; another user's or a
-// missing database is a 404.
+// within databaseTestTimeout, record the outcome, and answer it. A
+// connection that fails or times out is still a successful test — 200 with
+// ok false and the error; another user's or a missing database is a 404.
 func (s *Server) testDatabase(w http.ResponseWriter, r *http.Request) {
 	id, ok := idFromPath(w, r, "/api/databases/")
 	if !ok {
@@ -115,16 +121,28 @@ func (s *Server) testDatabase(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	conn, err := s.connectDatabaseRow(ctx, row)
+	tctx, cancel := context.WithTimeout(ctx, databaseTestTimeout)
+	defer cancel()
+	conn, err := s.connectDatabaseRow(tctx, row)
 	if err == nil {
-		if err = conn.Ping(ctx); err != nil {
+		if err = conn.Ping(tctx); err != nil {
 			err = fmt.Errorf("could not ping %q: %w", row.Title, err)
 		}
-		conn.Close(ctx)
+		conn.Close(tctx)
 	}
+	// The request itself ending is the caller giving up, which says nothing
+	// about the database; only our own deadline passing is the database's
+	// doing, and is recorded as the failure it is.
 	if err != nil && ctx.Err() != nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "test cancelled")
 		return
+	}
+	if err != nil && tctx.Err() != nil {
+		stage := "ping"
+		if conn == nil {
+			stage = "connect to"
+		}
+		err = fmt.Errorf("could not %s %q: timed out after %s", stage, row.Title, databaseTestTimeout)
 	}
 	// Forced: a test asked for now is the status now, whatever was recorded
 	// in the last minute.

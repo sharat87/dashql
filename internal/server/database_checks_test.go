@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -186,4 +189,98 @@ func TestDatabaseCheckIgnoresCancellation(t *testing.T) {
 	if c, err := s.databaseCheck(context.Background(), id); err != nil || c != nil {
 		t.Fatalf("a cancelled connection should record nothing: %+v %v", c, err)
 	}
+}
+
+// TestDatabaseTestTimesOut: a database that accepts the connection and then
+// never answers the ping fails the test once databaseTestTimeout passes —
+// recorded as a failure like any other, not dropped as a cancellation.
+// DB-backed.
+func TestDatabaseTestTimesOut(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	ctx := context.Background()
+	addr := silentPostgres(t)
+	id := insertTestDatabaseTitled(t, s, uid, "Silent")
+	if _, err := s.db.Exec(ctx, `UPDATE databases SET host = $1, port = $2 WHERE id = $3`,
+		addr.IP.String(), addr.Port, id); err != nil {
+		t.Fatal(err)
+	}
+	// The handshake completes, so it is the ping that hangs.
+	row, err := s.fetchDatabase(ctx, uid, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := s.connectDatabaseRow(ctx, row)
+	if err != nil {
+		t.Fatalf("the silent server should accept the connection: %v", err)
+	}
+	conn.Close(ctx)
+
+	prev := databaseTestTimeout
+	databaseTestTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { databaseTestTimeout = prev })
+
+	rec := httptest.NewRecorder()
+	path := "/api/databases/" + strconv.FormatInt(id, 10) + "/test"
+	start := time.Now()
+	s.routeDatabaseDetail(rec, withTestUser(httptest.NewRequest(http.MethodPost, path, nil), uid))
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("the test took %s, past its %s timeout", took, databaseTestTimeout)
+	}
+	var r struct {
+		OK    bool    `json:"ok"`
+		Error *string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &r); err != nil {
+		t.Fatalf("decode: %v: %s", err, rec.Body.String())
+	}
+	want := `could not ping "Silent": timed out after 300ms`
+	if rec.Code != http.StatusOK || r.OK || r.Error == nil || *r.Error != want {
+		t.Fatalf("a hung ping: %d %s, want ok false with %q", rec.Code, rec.Body.String(), want)
+	}
+	if c, err := s.databaseCheck(ctx, id); err != nil || c == nil || c.Error == nil || *c.Error != want {
+		t.Fatalf("a hung ping should be recorded as a failure: %+v %v", c, err)
+	}
+}
+
+// silentPostgres listens on a local port and speaks just enough of the
+// Postgres protocol to let a client connect — refusing SSL, accepting the
+// startup message with no password — and then never answers anything.
+func silentPostgres(t *testing.T) *net.TCPAddr {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				for {
+					var n uint32
+					if binary.Read(c, binary.BigEndian, &n) != nil || n < 8 {
+						return
+					}
+					msg := make([]byte, n-4)
+					if _, err := io.ReadFull(c, msg); err != nil {
+						return
+					}
+					// SSLRequest and GSSENCRequest: "not here", then the startup.
+					if code := binary.BigEndian.Uint32(msg); code == 80877103 || code == 80877104 {
+						c.Write([]byte("N"))
+						continue
+					}
+					break
+				}
+				// AuthenticationOk, then ReadyForQuery (idle).
+				c.Write([]byte{'R', 0, 0, 0, 8, 0, 0, 0, 0, 'Z', 0, 0, 0, 5, 'I'})
+				io.Copy(io.Discard, c)
+			}(c)
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr)
 }
