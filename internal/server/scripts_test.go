@@ -126,12 +126,7 @@ func TestScriptLifecycle(t *testing.T) {
 		t.Helper()
 		seq := atomic.AddInt64(&testUserSeq, 1)
 		var id int64
-		if err := pool.QueryRow(context.Background(),
-			`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
-			fmt.Sprintf("scr-%d-%d@dashql.local", time.Now().UnixNano(), seq),
-		).Scan(&id); err != nil {
-			t.Fatalf("create user: %v", err)
-		}
+		id = insertTestUser(t, pool, fmt.Sprintf("scr-%d-%d@dashql.local", time.Now().UnixNano(), seq), "x", false)
 		t.Cleanup(func() {
 			if _, err := pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, id); err != nil {
 				t.Errorf("deleting test user %d: %v", id, err)
@@ -314,7 +309,7 @@ func TestScriptLifecycle(t *testing.T) {
 	}
 	s.recordScriptRun(run, jsrun.RunScript(context.Background(),
 		`function main(event) { return { count: 7, note: "hi", ok: true } }`,
-		s.scriptOptions(alice, sc.ID, jsrun.DefaultLimits, nil)))
+		s.scriptOptions(teamOf(alice), sc.ID, jsrun.DefaultLimits, nil)))
 	if err := json.Unmarshal(do(http.MethodGet, path+"/runs", "", alice, 200), &runs); err != nil {
 		t.Fatal(err)
 	}
@@ -355,17 +350,12 @@ func TestRepairScriptRuns(t *testing.T) {
 		t.Fatalf("migrations: %v", err)
 	}
 	var uid int64
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
-		fmt.Sprintf("rep-%d@dashql.local", time.Now().UnixNano()),
-	).Scan(&uid); err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	uid = insertTestUser(t, pool, fmt.Sprintf("rep-%d@dashql.local", time.Now().UnixNano()), "x", false)
 	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, uid) })
 
 	var scriptID int64
 	if err := pool.QueryRow(ctx,
-		`INSERT INTO scripts (title, code, user_id) VALUES ('Orphan', '1', $1) RETURNING id`, uid,
+		`INSERT INTO scripts (title, code, team_id) VALUES ('Orphan', '1', $1) RETURNING id`, teamOf(uid),
 	).Scan(&scriptID); err != nil {
 		t.Fatalf("create script: %v", err)
 	}
@@ -421,8 +411,8 @@ func TestListScriptEmailsEndpoint(t *testing.T) {
 
 	var scriptID int64
 	if err := s.db.QueryRow(ctx,
-		`INSERT INTO scripts (title, code, user_id) VALUES ($1, $2, $3) RETURNING id`,
-		"Mail box", "function main(event){ console.log('ran') }", uid).Scan(&scriptID); err != nil {
+		`INSERT INTO scripts (title, code, team_id) VALUES ($1, $2, $3) RETURNING id`,
+		"Mail box", "function main(event){ console.log('ran') }", teamOf(uid)).Scan(&scriptID); err != nil {
 		t.Fatalf("create script: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM scripts WHERE id = $1`, scriptID) })
@@ -497,10 +487,7 @@ func TestListScriptEmailsEndpoint(t *testing.T) {
 
 	// Ownership: another user's script id is a 404 JSON error.
 	var uid2 int64
-	if err := s.db.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
-		fmt.Sprintf("test-other-%d@dashql.local", time.Now().UnixNano())).Scan(&uid2); err != nil {
-		t.Fatalf("create other user: %v", err)
-	}
+	uid2 = insertTestUser(t, s.db, fmt.Sprintf("test-other-%d@dashql.local", time.Now().UnixNano()), "x", false)
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, uid2) })
 	body := do(http.MethodGet, path+"/emails", uid2, 404)
 	var errResp map[string]string

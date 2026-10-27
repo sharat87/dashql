@@ -15,7 +15,7 @@ func TestThreadTargetRunDashboard(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	insertTestDatabase(t, s, uid)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 
 	code := "function main() {\n" +
 		"  return [\n" +
@@ -29,7 +29,7 @@ func TestThreadTargetRunDashboard(t *testing.T) {
 		t.Fatalf("create: %q", r)
 	}
 	var id int64
-	if err := s.db.QueryRow(ctx, `SELECT id FROM dashboards WHERE user_id = $1 AND title = 'Runnable'`, uid).Scan(&id); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT id FROM dashboards WHERE team_id = $1 AND title = 'Runnable'`, teamOf(uid)).Scan(&id); err != nil {
 		t.Fatalf("created row: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM dashboards WHERE id = $1`, id) })

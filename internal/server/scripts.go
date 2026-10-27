@@ -190,11 +190,11 @@ func (sc *Script) fillNextRuns() {
 	sc.NextRuns, _ = nextRuns(sc.Schedule, time.Now(), nextRunsShown)
 }
 
-// fetchScript loads a script scoped to its owner; another user's row is
+// fetchScript loads a script scoped to its owner; another team's row is
 // indistinguishable from a missing one.
-func (s *Server) fetchScript(ctx context.Context, userID, id int64) (*Script, error) {
+func (s *Server) fetchScript(ctx context.Context, teamID, id int64) (*Script, error) {
 	return scanScript(s.db.QueryRow(ctx,
-		`SELECT `+scriptColumns+` FROM scripts WHERE id = $1 AND user_id = $2`, id, userID))
+		`SELECT `+scriptColumns+` FROM scripts WHERE id = $1 AND team_id = $2`, id, teamID))
 }
 
 const scriptRunColumns = `id, script_id, trigger, status, started_at, finished_at, log, error, result`
@@ -272,9 +272,9 @@ func (s *Server) listScripts(w http.ResponseWriter, r *http.Request) {
 			SELECT id, status, started_at, finished_at, error
 			FROM script_runs WHERE script_id = sc.id ORDER BY id DESC LIMIT 1
 		) lr ON true
-		WHERE sc.user_id = $1
+		WHERE sc.team_id = $1
 		ORDER BY sc.title
-	`, currentUser(r).ID)
+	`, currentTeam(r))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -323,7 +323,7 @@ func (s *Server) createScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sc := Script{Title: spec.Title, Description: spec.Description, Code: spec.Code, Schedule: spec.Schedule, Enabled: spec.Enabled}
-	saved, err := s.saveScript(r.Context(), currentUser(r).ID, &sc)
+	saved, err := s.saveScript(r.Context(), currentTeam(r), &sc)
 	if err != nil {
 		writeSaveErr(w, err)
 		return
@@ -333,7 +333,7 @@ func (s *Server) createScript(w http.ResponseWriter, r *http.Request) {
 
 // saveScript is the one way a script is written — by the form's handlers and
 // by the agent's tools alike. sc.ID 0 creates it (minting its inbound email
-// token); otherwise every editable field of the user's row is replaced by
+// token); otherwise every editable field of the team's row is replaced by
 // sc's. It returns the stored row.
 //
 // It verifies before it writes: the fields and the schedule
@@ -343,7 +343,7 @@ func (s *Server) createScript(w http.ResponseWriter, r *http.Request) {
 // The write is one transaction: the row with its next_run_at recomputed from
 // now, its database and connection links re-derived from the code, and a code
 // version.
-func (s *Server) saveScript(ctx context.Context, userID int64, sc *Script) (*Script, error) {
+func (s *Server) saveScript(ctx context.Context, teamID int64, sc *Script) (*Script, error) {
 	if err := validateScriptSpec(sc); err != nil {
 		return nil, invalidSpec(err)
 	}
@@ -367,27 +367,27 @@ func (s *Server) saveScript(ctx context.Context, userID int64, sc *Script) (*Scr
 			return nil, err
 		}
 		saved, err = scanScript(tx.QueryRow(ctx, `
-			INSERT INTO scripts (title, description, code, schedule, enabled, next_run_at, email_token, user_id)
+			INSERT INTO scripts (title, description, code, schedule, enabled, next_run_at, email_token, team_id)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			RETURNING `+scriptColumns,
-			sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Enabled, next, emailToken, userID))
+			sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Enabled, next, emailToken, teamID))
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		// WHERE user_id scopes the update to the owner: another user's row is
+		// WHERE team_id scopes the update to the owner: another team's row is
 		// errNotFound.
 		saved, err = scanScript(tx.QueryRow(ctx, `
 			UPDATE scripts
 			SET title = $1, description = $2, code = $3, schedule = $4, enabled = $5, next_run_at = $6
-			WHERE id = $7 AND user_id = $8
+			WHERE id = $7 AND team_id = $8
 			RETURNING `+scriptColumns,
-			sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Enabled, next, sc.ID, userID))
+			sc.Title, sc.Description, sc.Code, sc.Schedule, sc.Enabled, next, sc.ID, teamID))
 		if err != nil {
 			return nil, err
 		}
 	}
-	if err := saveCode(ctx, tx, scriptCode, userID, saved.ID, saved.Code); err != nil {
+	if err := saveCode(ctx, tx, scriptCode, teamID, saved.ID, saved.Code); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -402,7 +402,7 @@ func (s *Server) getScript(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sc, err := s.fetchScript(r.Context(), currentUser(r).ID, id)
+	sc, err := s.fetchScript(r.Context(), currentTeam(r), id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -440,8 +440,8 @@ func (s *Server) updateScript(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	uid := currentUser(r).ID
-	if _, err := s.fetchScript(r.Context(), uid, id); err != nil {
+	tid := currentTeam(r)
+	if _, err := s.fetchScript(r.Context(), tid, id); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -451,7 +451,7 @@ func (s *Server) updateScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.ID = id
-	saved, err := s.saveScript(r.Context(), uid, &in)
+	saved, err := s.saveScript(r.Context(), tid, &in)
 	if err != nil {
 		writeSaveErr(w, err)
 		return
@@ -468,8 +468,8 @@ func (s *Server) regenerateEmailToken(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	uid := currentUser(r).ID
-	if _, err := s.fetchScript(r.Context(), uid, id); err != nil {
+	tid := currentTeam(r)
+	if _, err := s.fetchScript(r.Context(), tid, id); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -479,7 +479,7 @@ func (s *Server) regenerateEmailToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.db.Exec(r.Context(),
-		`UPDATE scripts SET email_token = $1 WHERE id = $2 AND user_id = $3`, token, id, uid,
+		`UPDATE scripts SET email_token = $1 WHERE id = $2 AND team_id = $3`, token, id, tid,
 	); err != nil {
 		writeErr(w, err)
 		return
@@ -493,7 +493,7 @@ func (s *Server) deleteScript(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tag, err := s.db.Exec(r.Context(), `DELETE FROM scripts WHERE id = $1 AND user_id = $2`, id, currentUser(r).ID)
+	tag, err := s.db.Exec(r.Context(), `DELETE FROM scripts WHERE id = $1 AND team_id = $2`, id, currentTeam(r))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -513,7 +513,7 @@ func (s *Server) runScriptNow(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sc, err := s.fetchScript(r.Context(), currentUser(r).ID, id)
+	sc, err := s.fetchScript(r.Context(), currentTeam(r), id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -524,7 +524,7 @@ func (s *Server) runScriptNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Detached from the request: the run outlives the HTTP call.
-	go s.recordScriptRun(run, jsrun.RunScript(context.Background(), sc.Code, s.scriptOptions(currentUser(r).ID, sc.ID, jsrun.DefaultLimits, nil)))
+	go s.recordScriptRun(run, jsrun.RunScript(context.Background(), sc.Code, s.scriptOptions(currentTeam(r), sc.ID, jsrun.DefaultLimits, nil)))
 	writeJSON(w, http.StatusOK, map[string]any{"run": run})
 }
 
@@ -535,7 +535,7 @@ func (s *Server) listScriptRuns(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.fetchScript(r.Context(), currentUser(r).ID, id); err != nil {
+	if _, err := s.fetchScript(r.Context(), currentTeam(r), id); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -582,7 +582,7 @@ func (s *Server) listScriptEmails(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.fetchScript(r.Context(), currentUser(r).ID, id); err != nil {
+	if _, err := s.fetchScript(r.Context(), currentTeam(r), id); err != nil {
 		writeErr(w, err)
 		return
 	}

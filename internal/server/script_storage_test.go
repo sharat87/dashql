@@ -37,12 +37,7 @@ func TestScriptStorage(t *testing.T) {
 		t.Helper()
 		seq := atomic.AddInt64(&testUserSeq, 1)
 		var id int64
-		if err := pool.QueryRow(context.Background(),
-			`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
-			fmt.Sprintf("stor-%d-%d@dashql.local", time.Now().UnixNano(), seq),
-		).Scan(&id); err != nil {
-			t.Fatalf("create user: %v", err)
-		}
+		id = insertTestUser(t, pool, fmt.Sprintf("stor-%d-%d@dashql.local", time.Now().UnixNano(), seq), "x", false)
 		t.Cleanup(func() {
 			if _, err := pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, id); err != nil {
 				t.Errorf("deleting test user %d: %v", id, err)
@@ -54,8 +49,8 @@ func TestScriptStorage(t *testing.T) {
 		t.Helper()
 		var id int64
 		if err := pool.QueryRow(context.Background(),
-			`INSERT INTO scripts (title, code, user_id) VALUES ($1, '', $2) RETURNING id`,
-			fmt.Sprintf("s-%d", time.Now().UnixNano()), uid,
+			`INSERT INTO scripts (title, code, team_id) VALUES ($1, '', $2) RETURNING id`,
+			fmt.Sprintf("s-%d", time.Now().UnixNano()), teamOf(uid),
 		).Scan(&id); err != nil {
 			t.Fatalf("create script: %v", err)
 		}
@@ -77,7 +72,7 @@ func TestScriptStorage(t *testing.T) {
 		t.Helper()
 		code := "async function main(event) { " + body + " }"
 		return jsrun.RunScript(context.Background(), code,
-			s.scriptOptions(uid, scriptID, lim, nil))
+			s.scriptOptions(teamOf(uid), scriptID, lim, nil))
 	}
 
 	// Run 1: write JSON-natural values.

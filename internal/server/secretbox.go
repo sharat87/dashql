@@ -100,9 +100,9 @@ func SealStoredSecrets(ctx context.Context, db *pgxpool.Pool) error {
 	return sealStoredSecrets(ctx, db, 0)
 }
 
-// sealStoredSecrets is SealStoredSecrets for one user's rows when userID is
+// sealStoredSecrets is SealStoredSecrets for one team's rows when teamID is
 // not 0 — which tests use, since they share a database with other data.
-func sealStoredSecrets(ctx context.Context, db *pgxpool.Pool, userID int64) error {
+func sealStoredSecrets(ctx context.Context, db *pgxpool.Pool, teamID int64) error {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
@@ -113,17 +113,17 @@ func sealStoredSecrets(ctx context.Context, db *pgxpool.Pool, userID int64) erro
 		{"connections", "secret"},
 		{"connections", "access_token"},
 	} {
-		if err := sealColumn(ctx, tx, c.table, c.column, userID); err != nil {
+		if err := sealColumn(ctx, tx, c.table, c.column, teamID); err != nil {
 			return fmt.Errorf("encrypting %s.%s: %w", c.table, c.column, err)
 		}
 	}
 	return tx.Commit(ctx)
 }
 
-func sealColumn(ctx context.Context, tx pgx.Tx, table, column string, userID int64) error {
+func sealColumn(ctx context.Context, tx pgx.Tx, table, column string, teamID int64) error {
 	rows, err := tx.Query(ctx, fmt.Sprintf(
-		`SELECT id, %s FROM %s WHERE %s NOT LIKE 'v1:%%' AND ($1 = 0 OR user_id = $1) FOR UPDATE`,
-		column, table, column), userID)
+		`SELECT id, %s FROM %s WHERE %s NOT LIKE 'v1:%%' AND ($1 = 0 OR team_id = $1) FOR UPDATE`,
+		column, table, column), teamID)
 	if err != nil {
 		return err
 	}

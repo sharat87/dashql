@@ -65,8 +65,8 @@ func newSchemaDump(tables map[string]*schemaTableBuilder, fns []schemaFunction) 
 
 // fetchSchema is loadSchema for database id. The fetch is user-scoped so an
 // agent only ever sees the schema of a database the owner controls.
-func (s *Server) fetchSchema(ctx context.Context, userID, id int64) (*schemaDump, error) {
-	conn, err := s.connectDatabase(ctx, userID, id)
+func (s *Server) fetchSchema(ctx context.Context, teamID, id int64) (*schemaDump, error) {
+	conn, err := s.connectDatabase(ctx, teamID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -189,11 +189,11 @@ const toolGetTableSchema = "get_table_schema"
 
 // getTableSchemaResult runs the tool against database id for the user: the
 // tool's result string, "error: ..." when the schema can't be read.
-func (s *Server) getTableSchemaResult(ctx context.Context, userID, dbID int64, tables []string) string {
+func (s *Server) getTableSchemaResult(ctx context.Context, teamID, dbID int64, tables []string) string {
 	if len(tables) == 0 {
 		return "error: name at least one table"
 	}
-	dump, err := s.fetchSchema(ctx, userID, dbID)
+	dump, err := s.fetchSchema(ctx, teamID, dbID)
 	if err != nil {
 		return "error: " + err.Error()
 	}
@@ -202,8 +202,8 @@ func (s *Server) getTableSchemaResult(ctx context.Context, userID, dbID int64, t
 
 // schemaIndexText is the index of database id for an agent's context, or
 // the reason it couldn't be read.
-func (s *Server) schemaIndexText(ctx context.Context, userID, dbID int64) string {
-	dump, err := s.fetchSchema(ctx, userID, dbID)
+func (s *Server) schemaIndexText(ctx context.Context, teamID, dbID int64) string {
+	dump, err := s.fetchSchema(ctx, teamID, dbID)
 	if err != nil {
 		return "Schema lookup failed: " + err.Error() + "\n"
 	}

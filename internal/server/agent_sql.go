@@ -42,11 +42,11 @@ func (e *sqlInputError) Error() string { return e.msg }
 // a result per statement; every cell comes back as Postgres's text form (nil
 // for NULL). It is the one executor behind the agent's execute_sql and the
 // database page's console (POST /api/databases/{id}/query).
-func (s *Server) runDatabaseSQL(ctx context.Context, userID, databaseID int64, sql string, maxRows, maxCell int) ([]sqlStatementResult, error) {
+func (s *Server) runDatabaseSQL(ctx context.Context, teamID, databaseID int64, sql string, maxRows, maxCell int) ([]sqlStatementResult, error) {
 	if strings.TrimSpace(sql) == "" {
 		return nil, &sqlInputError{"sql must not be empty"}
 	}
-	conn, err := s.connectDatabase(ctx, userID, databaseID)
+	conn, err := s.connectDatabase(ctx, teamID, databaseID)
 	if err != nil {
 		return nil, err
 	}
@@ -110,8 +110,8 @@ func (s *Server) runDatabaseSQL(ctx context.Context, userID, databaseID int64, s
 // (the agent needs shape signal, not the whole table), each statement
 // rendered for the model — rows as JSON objects for a result set, the
 // command tag otherwise — and any failure as "error: …".
-func (s *Server) executeDatabaseSQL(ctx context.Context, userID, databaseID int64, sql string) string {
-	stmts, err := s.runDatabaseSQL(ctx, userID, databaseID, sql, executeSQLMaxRows, executeSQLMaxCell)
+func (s *Server) executeDatabaseSQL(ctx context.Context, teamID, databaseID int64, sql string) string {
+	stmts, err := s.runDatabaseSQL(ctx, teamID, databaseID, sql, executeSQLMaxRows, executeSQLMaxCell)
 	if err != nil {
 		return "error: " + userQueryError(err)
 	}
@@ -164,11 +164,11 @@ func (s *Server) executeDatabaseSQL(ctx context.Context, userID, databaseID int6
 // read-only transaction and run the write outside it. Rows come back as
 // JSON objects (values as a script's db query sees them), at most
 // executeSQLMaxRows, each string cut at executeSQLMaxCell.
-func (s *Server) queryDatabaseSQL(ctx context.Context, userID, databaseID int64, sql string) string {
+func (s *Server) queryDatabaseSQL(ctx context.Context, teamID, databaseID int64, sql string) string {
 	if strings.TrimSpace(sql) == "" {
 		return "error: sql must not be empty"
 	}
-	conn, err := s.connectDatabase(ctx, userID, databaseID)
+	conn, err := s.connectDatabase(ctx, teamID, databaseID)
 	if err != nil {
 		return "error: " + userQueryError(err)
 	}

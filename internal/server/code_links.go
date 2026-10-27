@@ -21,7 +21,7 @@ import (
 type codeRef struct {
 	tag    string         // db / connection
 	re     *regexp.Regexp // matches tag`Title`
-	table  string         // databases / connections — has id, user_id, title
+	table  string         // databases / connections — has id, team_id, title
 	suffix string         // the link table is {owner.name}_{suffix}
 	col    string         // the link's column naming the referenced row
 }
@@ -38,7 +38,7 @@ var (
 	codeRefs = []codeRef{databaseRef, connectionRef}
 )
 
-// codeOwner is a table whose rows hold code: it has id, user_id and code.
+// codeOwner is a table whose rows hold code: it has id, team_id and code.
 type codeOwner struct {
 	table string // scripts / dashboards
 	name  string // script / dashboard — the link tables' prefix
@@ -72,7 +72,7 @@ func (ref codeRef) titles(code string) []string {
 // syncCodeLinks rewrites a code row's link rows — databases and connections —
 // from its code. A title that is not one of the user's is skipped: it is a
 // runtime error when the code runs, not a reason to refuse a save.
-func syncCodeLinks(ctx context.Context, q pgxQueryer, owner codeOwner, userID, ownerID int64, code string) error {
+func syncCodeLinks(ctx context.Context, q pgxQueryer, owner codeOwner, teamID, ownerID int64, code string) error {
 	for _, ref := range codeRefs {
 		link := owner.linkTable(ref)
 		if _, err := q.Exec(ctx, `DELETE FROM `+link+` WHERE `+owner.linkCol()+` = $1`, ownerID); err != nil {
@@ -84,8 +84,8 @@ func syncCodeLinks(ctx context.Context, q pgxQueryer, owner codeOwner, userID, o
 		}
 		if _, err := q.Exec(ctx,
 			`INSERT INTO `+link+` (`+owner.linkCol()+`, `+ref.col+`)
-			 SELECT $1, id FROM `+ref.table+` WHERE user_id = $2 AND title = ANY($3)
-			 ON CONFLICT DO NOTHING`, ownerID, userID, titles); err != nil {
+			 SELECT $1, id FROM `+ref.table+` WHERE team_id = $2 AND title = ANY($3)
+			 ON CONFLICT DO NOTHING`, ownerID, teamID, titles); err != nil {
 			return err
 		}
 	}
@@ -95,8 +95,8 @@ func syncCodeLinks(ctx context.Context, q pgxQueryer, owner codeOwner, userID, o
 // saveCode is what follows the write of a script's or dashboard's row, in
 // the same transaction: its links re-derived from the code, and a version
 // recorded if the code changed.
-func saveCode(ctx context.Context, tx pgx.Tx, owner codeOwner, userID, ownerID int64, code string) error {
-	if err := syncCodeLinks(ctx, tx, owner, userID, ownerID, code); err != nil {
+func saveCode(ctx context.Context, tx pgx.Tx, owner codeOwner, teamID, ownerID int64, code string) error {
+	if err := syncCodeLinks(ctx, tx, owner, teamID, ownerID, code); err != nil {
 		return err
 	}
 	return recordCodeVersion(ctx, tx, owner.name, ownerID, code)
@@ -105,21 +105,21 @@ func saveCode(ctx context.Context, tx pgx.Tx, owner codeOwner, userID, ownerID i
 // renameInCode rewrites tag`Old` to tag`New` in every script and dashboard of
 // this user that uses the row. It runs inside the same transaction as the
 // title change, so a rename is atomic across the config and the code.
-func renameInCode(ctx context.Context, q pgxQueryer, ref codeRef, userID, id int64, oldTitle, newTitle string) error {
+func renameInCode(ctx context.Context, q pgxQueryer, ref codeRef, teamID, id int64, oldTitle, newTitle string) error {
 	oldTag, newTag := ref.tag+"`"+oldTitle+"`", ref.tag+"`"+newTitle+"`"
 	for _, owner := range codeOwners {
 		if _, err := q.Exec(ctx, `
 			UPDATE `+owner.table+` c SET code = replace(c.code, $1, $2)
 			FROM `+owner.linkTable(ref)+` l
-			WHERE l.`+owner.linkCol()+` = c.id AND l.`+ref.col+` = $3 AND c.user_id = $4
+			WHERE l.`+owner.linkCol()+` = c.id AND l.`+ref.col+` = $3 AND c.team_id = $4
 			  AND position($1 in c.code) > 0`,
-			oldTag, newTag, id, userID); err != nil {
+			oldTag, newTag, id, teamID); err != nil {
 			return err
 		}
 	}
 	// Code that already named the new title, for a row that did not
 	// exist under it, is linked now.
-	return linkNamedCode(ctx, q, ref, userID, id, newTitle)
+	return linkNamedCode(ctx, q, ref, teamID, id, newTitle)
 }
 
 // linkNamedCode links row id to every script and dashboard of the user whose
@@ -128,11 +128,11 @@ func renameInCode(ctx context.Context, q pgxQueryer, ref codeRef, userID, id int
 // a dashboard saves when the only thing wrong is a missing connection), and
 // syncCodeLinks only links what exists at save time, so without this the
 // counts and the delete guard would miss it.
-func linkNamedCode(ctx context.Context, q pgxQueryer, ref codeRef, userID, id int64, title string) error {
+func linkNamedCode(ctx context.Context, q pgxQueryer, ref codeRef, teamID, id int64, title string) error {
 	for _, owner := range codeOwners {
 		rows, err := q.Query(ctx,
-			`SELECT id, code FROM `+owner.table+` WHERE user_id = $1 AND position($2 in code) > 0`,
-			userID, ref.tag+"`")
+			`SELECT id, code FROM `+owner.table+` WHERE team_id = $1 AND position($2 in code) > 0`,
+			teamID, ref.tag+"`")
 		if err != nil {
 			return err
 		}
@@ -164,12 +164,12 @@ func linkNamedCode(ctx context.Context, q pgxQueryer, ref codeRef, userID, id in
 }
 
 // renameDatabaseInCode rewrites db`Old` to db`New` for a renamed database.
-func renameDatabaseInCode(ctx context.Context, q pgxQueryer, userID, databaseID int64, oldTitle, newTitle string) error {
-	return renameInCode(ctx, q, databaseRef, userID, databaseID, oldTitle, newTitle)
+func renameDatabaseInCode(ctx context.Context, q pgxQueryer, teamID, databaseID int64, oldTitle, newTitle string) error {
+	return renameInCode(ctx, q, databaseRef, teamID, databaseID, oldTitle, newTitle)
 }
 
 // renameConnectionInCode rewrites connection`Old` to connection`New` for a
 // renamed connection.
-func renameConnectionInCode(ctx context.Context, q pgxQueryer, userID, connectionID int64, oldTitle, newTitle string) error {
-	return renameInCode(ctx, q, connectionRef, userID, connectionID, oldTitle, newTitle)
+func renameConnectionInCode(ctx context.Context, q pgxQueryer, teamID, connectionID int64, oldTitle, newTitle string) error {
+	return renameInCode(ctx, q, connectionRef, teamID, connectionID, oldTitle, newTitle)
 }

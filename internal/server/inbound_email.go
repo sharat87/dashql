@@ -179,7 +179,7 @@ func (s *Server) inboundEmailHandler(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.db.Exec(r.Context(), `UPDATE inbound_emails SET run_id = $1 WHERE email_id = $2`, run.ID, ev.Data.EmailID); err != nil {
 		log.Printf("inbound email %s: linking run %d: %v", ev.Data.EmailID, run.ID, err)
 	}
-	opts := s.scriptOptions(sc.UserID, sc.ID, jsrun.DefaultLimits, event)
+	opts := s.scriptOptions(sc.TeamID, sc.ID, jsrun.DefaultLimits, event)
 	go s.recordScriptRun(run, jsrun.RunScript(context.Background(), sc.Code, opts))
 
 	writeJSON(w, http.StatusOK, map[string]any{"scriptFound": true, "handled": true, "runId": run.ID})
@@ -394,7 +394,7 @@ func (s *Server) resolveEmailScript(ctx context.Context, to []string) (inboundSc
 		}
 		var sc inboundScript
 		err := s.db.QueryRow(ctx,
-			`SELECT id, user_id, code, enabled FROM scripts WHERE email_token = $1`, token).Scan(&sc.ID, &sc.UserID, &sc.Code, &sc.Enabled)
+			`SELECT id, team_id, code, enabled FROM scripts WHERE email_token = $1`, token).Scan(&sc.ID, &sc.TeamID, &sc.Code, &sc.Enabled)
 		if err == nil {
 			return sc, true
 		}
@@ -404,7 +404,7 @@ func (s *Server) resolveEmailScript(ctx context.Context, to []string) (inboundSc
 
 type inboundScript struct {
 	ID      int64
-	UserID  int64
+	TeamID  int64
 	Code    string
 	Enabled bool
 }

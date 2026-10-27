@@ -23,7 +23,7 @@ func TestPublicApiRecordsCalls(t *testing.T) {
 	dbID := insertTestDatabase(t, s, uid)
 	ctx := context.Background()
 
-	conn, err := s.connectDatabase(ctx, uid, dbID)
+	conn, err := s.connectDatabase(ctx, teamOf(uid), dbID)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -35,7 +35,7 @@ func TestPublicApiRecordsCalls(t *testing.T) {
 	}
 	conn.Close(ctx)
 	t.Cleanup(func() {
-		c, err := s.connectDatabase(context.Background(), uid, dbID)
+		c, err := s.connectDatabase(context.Background(), teamOf(uid), dbID)
 		if err != nil {
 			return
 		}
@@ -43,7 +43,7 @@ func TestPublicApiRecordsCalls(t *testing.T) {
 		c.Close(context.Background())
 	})
 
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 	r := tg.execute(ctx, threadCall("1", "create_api", map[string]any{
 		"name": "record-name", "title": "Record", "database": testDBTitle,
 		"sql": "INSERT INTO api_calls_test_tbl (name) VALUES ($name)",
@@ -53,7 +53,7 @@ func TestPublicApiRecordsCalls(t *testing.T) {
 	}
 	var id int64
 	var key string
-	if err := s.db.QueryRow(ctx, `SELECT id, api_key FROM apis WHERE user_id = $1 AND name = 'record-name'`, uid).Scan(&id, &key); err != nil || key == "" {
+	if err := s.db.QueryRow(ctx, `SELECT id, api_key FROM apis WHERE team_id = $1 AND name = 'record-name'`, teamOf(uid)).Scan(&id, &key); err != nil || key == "" {
 		t.Fatalf("created row: %v key=%q", err, key)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM apis WHERE id = $1`, id) })
@@ -152,7 +152,7 @@ func TestPublicApiRecordsCalls(t *testing.T) {
 		t.Fatalf("create quiet api: %q", r)
 	}
 	var quietID int64
-	if err := s.db.QueryRow(ctx, `SELECT id FROM apis WHERE user_id = $1 AND name = 'no-calls-yet'`, uid).Scan(&quietID); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT id FROM apis WHERE team_id = $1 AND name = 'no-calls-yet'`, teamOf(uid)).Scan(&quietID); err != nil {
 		t.Fatalf("quiet row: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM apis WHERE id = $1`, quietID) })
@@ -162,12 +162,9 @@ func TestPublicApiRecordsCalls(t *testing.T) {
 
 	// Another user's api id.
 	var uid2 int64
-	if err := s.db.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
-		fmt.Sprintf("test-api-calls-other-%d@dashql.local", time.Now().UnixNano())).Scan(&uid2); err != nil {
-		t.Fatalf("create other user: %v", err)
-	}
+	uid2 = insertTestUser(t, s.db, fmt.Sprintf("test-api-calls-other-%d@dashql.local", time.Now().UnixNano()), "x", false)
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM users WHERE id = $1`, uid2) })
-	tg2 := &threadTarget{s: s, userID: uid2}
+	tg2 := &threadTarget{s: s, teamID: teamOf(uid2), userID: uid2}
 	if r := tg2.execute(ctx, threadCall("5", "get_api_calls", map[string]any{"id": id})); !strings.HasPrefix(r, "error: no api with that id") {
 		t.Fatalf("other user's api id: %q", r)
 	}

@@ -153,16 +153,16 @@ func scanDatabase(sc pgx.Row) (*databaseRow, error) {
 	return &r, nil
 }
 
-// fetchDatabase loads a configured database row, scoped to the owning user.
-// A row that exists but belongs to another user is indistinguishable from a
+// fetchDatabase loads a configured database row, scoped to the owning team.
+// A row that exists but belongs to another team is indistinguishable from a
 // missing one (errNotFound) — both 404 — so no account can probe another's
-// database configs by id. userID is the session user for admin handlers, or
+// database configs by id. teamID is the request's team for admin handlers, or
 // the api's owner for the public API path (see apis.go).
-func (s *Server) fetchDatabase(ctx context.Context, userID, id int64) (*databaseRow, error) {
+func (s *Server) fetchDatabase(ctx context.Context, teamID, id int64) (*databaseRow, error) {
 	return scanDatabase(s.db.QueryRow(ctx, `
 		SELECT id, title, host, port, database, "user", password
-		FROM databases WHERE id = $1 AND user_id = $2
-	`, id, userID))
+		FROM databases WHERE id = $1 AND team_id = $2
+	`, id, teamID))
 }
 
 // --- handlers --------------------------------------------------------------
@@ -216,7 +216,7 @@ func (s *Server) routeDatabaseDetail(w http.ResponseWriter, r *http.Request) {
 // usage without an N+1 of detail calls, and its last connection check
 // (lastCheck).
 func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
-	uid := currentUser(r).ID
+	tid := currentTeam(r)
 	rows, err := s.db.Query(r.Context(), `
 		SELECT d.id, d.title, d.host, d.port, d.database, d."user",
 		       (SELECT count(*) FROM dashboard_databases dd WHERE dd.database_id = d.id)::int AS dashboard_count,
@@ -224,12 +224,12 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 		       (SELECT count(*) FROM script_databases sd WHERE sd.database_id = d.id)::int AS script_count,
 		       dc.checked_at, dc.error
 		FROM databases d
-		LEFT JOIN apis api ON api.database_id = d.id AND api.user_id = d.user_id
+		LEFT JOIN apis api ON api.database_id = d.id AND api.team_id = d.team_id
 		LEFT JOIN database_checks dc ON dc.database_id = d.id
-		WHERE d.user_id = $1
+		WHERE d.team_id = $1
 		GROUP BY d.id, dc.database_id
 		ORDER BY d.title
-	`, uid)
+	`, tid)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -283,14 +283,14 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	uid := currentUser(r).ID
+	tid := currentTeam(r)
 	var id int64
 	err = s.db.QueryRow(r.Context(), `
-		INSERT INTO databases (title, host, port, database, "user", password, user_id)
+		INSERT INTO databases (title, host, port, database, "user", password, team_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING id
 	`, spec.Title, normHost(spec.Host), spec.Port,
-		spec.Database, spec.User, sealed, uid,
+		spec.Database, spec.User, sealed, tid,
 	).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -300,7 +300,7 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := linkNamedCode(r.Context(), s.db, databaseRef, uid, id, spec.Title); err != nil {
+	if err := linkNamedCode(r.Context(), s.db, databaseRef, tid, id, spec.Title); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -315,7 +315,7 @@ func (s *Server) getDatabase(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	row, err := s.fetchDatabase(r.Context(), currentUser(r).ID, id)
+	row, err := s.fetchDatabase(r.Context(), currentTeam(r), id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -342,8 +342,8 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	uid := currentUser(r).ID
-	existing, err := s.fetchDatabase(r.Context(), uid, id)
+	tid := currentTeam(r)
+	existing, err := s.fetchDatabase(r.Context(), tid, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -381,10 +381,10 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 	err = tx.QueryRow(r.Context(), `
 		UPDATE databases
 		SET title = $1, host = $2, port = $3, database = $4, "user" = $5, password = $6
-		WHERE id = $7 AND user_id = $8
+		WHERE id = $7 AND team_id = $8
 		RETURNING id
 	`, spec.Title, normHost(spec.Host), spec.Port, spec.Database,
-		spec.User, sealed, id, uid,
+		spec.User, sealed, id, tid,
 	).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -395,7 +395,7 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if spec.Title != existing.Title {
-		if err := renameDatabaseInCode(r.Context(), tx, uid, id, existing.Title, spec.Title); err != nil {
+		if err := renameDatabaseInCode(r.Context(), tx, tid, id, existing.Title, spec.Title); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -419,8 +419,8 @@ func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	uid := currentUser(r).ID
-	refCount, err := s.databaseInUse(r.Context(), uid, id)
+	tid := currentTeam(r)
+	refCount, err := s.databaseInUse(r.Context(), tid, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -429,7 +429,7 @@ func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, "this database still has dashboards, apis or scripts using it; move or delete them first")
 		return
 	}
-	tag, err := s.db.Exec(r.Context(), `DELETE FROM databases WHERE id = $1 AND user_id = $2`, id, uid)
+	tag, err := s.db.Exec(r.Context(), `DELETE FROM databases WHERE id = $1 AND team_id = $2`, id, tid)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -441,17 +441,17 @@ func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// databaseInUse counts the user's dashboards, apis and scripts that use
+// databaseInUse counts the team's dashboards, apis and scripts that use
 // database id — the delete guard: a database still referenced can't go.
-func (s *Server) databaseInUse(ctx context.Context, userID, id int64) (int, error) {
+func (s *Server) databaseInUse(ctx context.Context, teamID, id int64) (int, error) {
 	var refCount int
 	err := s.db.QueryRow(ctx, `
 		SELECT (SELECT count(*) FROM dashboard_databases dd JOIN dashboards da ON da.id = dd.dashboard_id
-		        WHERE dd.database_id = $1 AND da.user_id = $2)
-		     + (SELECT count(*) FROM apis WHERE database_id = $1 AND user_id = $2)
+		        WHERE dd.database_id = $1 AND da.team_id = $2)
+		     + (SELECT count(*) FROM apis WHERE database_id = $1 AND team_id = $2)
 		     + (SELECT count(*) FROM script_databases sd JOIN scripts sc ON sc.id = sd.script_id
-		        WHERE sd.database_id = $1 AND sc.user_id = $2)
-	`, id, userID).Scan(&refCount)
+		        WHERE sd.database_id = $1 AND sc.team_id = $2)
+	`, id, teamID).Scan(&refCount)
 	return refCount, err
 }
 
@@ -464,16 +464,16 @@ func normHost(h string) string {
 	return h
 }
 
-// databaseTitle is one of a user's databases by id and title, for listings
+// databaseTitle is one of a team's databases by id and title, for listings
 // that name databases the way code does.
 type databaseTitle struct {
 	ID    int64
 	Title string
 }
 
-// databaseTitles lists the user's databases by title order.
-func (s *Server) databaseTitles(ctx context.Context, userID int64) ([]databaseTitle, error) {
-	rows, err := s.db.Query(ctx, `SELECT id, title FROM databases WHERE user_id = $1 ORDER BY title`, userID)
+// databaseTitles lists the team's databases by title order.
+func (s *Server) databaseTitles(ctx context.Context, teamID int64) ([]databaseTitle, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, title FROM databases WHERE team_id = $1 ORDER BY title`, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -491,13 +491,13 @@ func (s *Server) databaseTitles(ctx context.Context, userID int64) ([]databaseTi
 
 // connectDatabase opens a live connection to database id and returns it. The
 // caller is responsible for closing it. It fails loudly if the database row is
-// missing/not owned or the connection cannot be made. The userID scopes the
-// fetch: the session user for admin paths, or the api's owner for the public
+// missing/not owned or the connection cannot be made. The teamID scopes the
+// fetch: the request's team for admin paths, or the api's owner for the public
 // API path (which has no session). Every dashboard, script, API, console,
 // schema and agent connection comes through here, which is why the outcome
 // is recorded here (connectDatabaseRow).
-func (s *Server) connectDatabase(ctx context.Context, userID, id int64) (*pgx.Conn, error) {
-	row, err := s.fetchDatabase(ctx, userID, id)
+func (s *Server) connectDatabase(ctx context.Context, teamID, id int64) (*pgx.Conn, error) {
+	row, err := s.fetchDatabase(ctx, teamID, id)
 	if err != nil {
 		return nil, err
 	}

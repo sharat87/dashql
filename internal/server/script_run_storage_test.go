@@ -18,7 +18,7 @@ import (
 func TestThreadTargetGetScriptRun(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 
 	code := "function main() { console.log('hello there'); return {ok: true, n: 3} }"
 	r := tg.execute(ctx, threadCall("1", "create_script", map[string]any{"title": "Runner", "code": code}))
@@ -26,7 +26,7 @@ func TestThreadTargetGetScriptRun(t *testing.T) {
 		t.Fatalf("create: %q", r)
 	}
 	var id int64
-	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE user_id = $1 AND title = 'Runner'`, uid).Scan(&id); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE team_id = $1 AND title = 'Runner'`, teamOf(uid)).Scan(&id); err != nil {
 		t.Fatalf("created row: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM scripts WHERE id = $1`, id) })
@@ -76,12 +76,9 @@ func TestThreadTargetGetScriptRun(t *testing.T) {
 
 	// Another user's run.
 	var uid2 int64
-	if err := s.db.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
-		fmt.Sprintf("test-run-other-%d@dashql.local", time.Now().UnixNano())).Scan(&uid2); err != nil {
-		t.Fatalf("create other user: %v", err)
-	}
+	uid2 = insertTestUser(t, s.db, fmt.Sprintf("test-run-other-%d@dashql.local", time.Now().UnixNano()), "x", false)
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM users WHERE id = $1`, uid2) })
-	tg2 := &threadTarget{s: s, userID: uid2}
+	tg2 := &threadTarget{s: s, teamID: teamOf(uid2), userID: uid2}
 	if r := tg2.execute(ctx, threadCall("6", "get_script_run", map[string]any{"run": runID})); !strings.HasPrefix(r, "error: no run with that id") {
 		t.Fatalf("other user's run: %q", r)
 	}
@@ -94,14 +91,14 @@ func TestThreadTargetGetScriptRun(t *testing.T) {
 func TestThreadTargetScriptStorage(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 
 	r := tg.execute(ctx, threadCall("1", "create_script", map[string]any{"title": "Stor", "code": "function main() {}"}))
 	if !strings.HasPrefix(r, "ok: created script ") {
 		t.Fatalf("create: %q", r)
 	}
 	var id int64
-	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE user_id = $1 AND title = 'Stor'`, uid).Scan(&id); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE team_id = $1 AND title = 'Stor'`, teamOf(uid)).Scan(&id); err != nil {
 		t.Fatalf("created row: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM scripts WHERE id = $1`, id) })

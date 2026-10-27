@@ -36,10 +36,10 @@ type Api struct {
 	// the row is read — never stored.
 	Kind string `json:"kind"`
 
-	// UserID is the owning user. Never serialized — it is internal plumbing so
-	// the public API (which has no session user) can connect to the api's
+	// TeamID is the owning team. Never serialized — it is internal plumbing so
+	// the public API (which has no session) can connect to the api's
 	// database as the api's owner rather than as nobody.
-	UserID int64 `json:"-"`
+	TeamID int64 `json:"-"`
 }
 
 // apiListRow is the lightweight row shape used by list queries (no SQL body).
@@ -55,7 +55,7 @@ type apiListRow struct {
 // --- persistence -----------------------------------------------------------
 
 // apiColumns is what scanApi reads.
-const apiColumns = `id, name, title, description, sql, params, database_id, COALESCE(api_key, ''), user_id`
+const apiColumns = `id, name, title, description, sql, params, database_id, COALESCE(api_key, ''), team_id`
 
 // scanApi reads one apis row (apiColumns), mapping no-row to errNotFound.
 func scanApi(row pgx.Row) (*Api, error) {
@@ -63,7 +63,7 @@ func scanApi(row pgx.Row) (*Api, error) {
 	var stored qParamsJSON
 	err := row.Scan(
 		&a.ID, &a.Name, &a.Title, &a.Description, &a.SQL,
-		&stored, &a.DatabaseID, &a.ApiKey, &a.UserID,
+		&stored, &a.DatabaseID, &a.ApiKey, &a.TeamID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
@@ -77,17 +77,17 @@ func scanApi(row pgx.Row) (*Api, error) {
 	return &a, nil
 }
 
-// fetchApi loads an api row, scoped to the owning user. A row that exists but
-// belongs to another user is indistinguishable from a missing one (errNotFound).
-func (s *Server) fetchApi(ctx context.Context, userID, id int64) (*Api, error) {
+// fetchApi loads an api row, scoped to the owning team. A row that exists but
+// belongs to another team is indistinguishable from a missing one (errNotFound).
+func (s *Server) fetchApi(ctx context.Context, teamID, id int64) (*Api, error) {
 	return scanApi(s.db.QueryRow(ctx,
-		`SELECT `+apiColumns+` FROM apis WHERE id = $1 AND user_id = $2`, id, userID))
+		`SELECT `+apiColumns+` FROM apis WHERE id = $1 AND team_id = $2`, id, teamID))
 }
 
 // fetchApiByKey is the unscoped public lookup by API key — the public API
 // (/api/q/{name}) is authorized by its Bearer key, not a session, so the
 // key is the identity and the row is found by it regardless of owner. It
-// returns the owner's user_id so the caller can connect to the api's database
+// returns the owner's team_id so the caller can connect to the api's database
 // as that owner. Keys are 256-bit random, so one matches at most one row in
 // practice; an empty key never matches (a row without one is unreachable,
 // and the query refuses it anyway).
@@ -137,8 +137,8 @@ func (s *Server) listApis(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
 		SELECT id, name, title, description,
 		       (api_key IS NOT NULL AND api_key <> '') AS has_api_key, sql
-		FROM apis WHERE user_id = $1 ORDER BY title
-	`, currentUser(r).ID)
+		FROM apis WHERE team_id = $1 ORDER BY title
+	`, currentTeam(r))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -179,7 +179,7 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := Api{Name: spec.Name, Title: spec.Title, Description: spec.Description, SQL: spec.SQL, DatabaseID: spec.DatabaseID}
-	if err := s.saveApi(r.Context(), currentUser(r).ID, &a); err != nil {
+	if err := s.saveApi(r.Context(), currentTeam(r), &a); err != nil {
 		writeSaveErr(w, err)
 		return
 	}
@@ -188,7 +188,7 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 
 // saveApi is the one way an API is written — by the form's handlers and by
 // the agent's tools alike. a.ID 0 creates it (minting its key, set on a);
-// otherwise every editable field of the user's row is replaced by a's and the
+// otherwise every editable field of the team's row is replaced by a's and the
 // key is untouched.
 //
 // It verifies before it writes: the fields (validateApiSpec), then the SQL,
@@ -198,11 +198,11 @@ func (s *Server) createApi(w http.ResponseWriter, r *http.Request) {
 // one too, with status 409.
 //
 // The write is one transaction: the row and a code version.
-func (s *Server) saveApi(ctx context.Context, userID int64, a *Api) error {
+func (s *Server) saveApi(ctx context.Context, teamID int64, a *Api) error {
 	if err := validateApiSpec(a); err != nil {
 		return invalidSpec(err)
 	}
-	params, err := s.inferApiParams(ctx, userID, a.DatabaseID, a.SQL)
+	params, err := s.inferApiParams(ctx, teamID, a.DatabaseID, a.SQL)
 	if err != nil {
 		return verifyFailed(err)
 	}
@@ -221,10 +221,10 @@ func (s *Server) saveApi(ctx context.Context, userID int64, a *Api) error {
 		}
 		a.ApiKey = key
 		err = tx.QueryRow(ctx, `
-			INSERT INTO apis (name, title, description, sql, params, database_id, api_key, user_id)
+			INSERT INTO apis (name, title, description, sql, params, database_id, api_key, team_id)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			RETURNING id
-		`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, key, userID,
+		`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, key, teamID,
 		).Scan(&a.ID)
 		if err != nil {
 			return apiNameTaken(err)
@@ -233,8 +233,8 @@ func (s *Server) saveApi(ctx context.Context, userID int64, a *Api) error {
 		tag, err := tx.Exec(ctx, `
 			UPDATE apis
 			SET name = $1, title = $2, description = $3, sql = $4, params = $5, database_id = $6
-			WHERE id = $7 AND user_id = $8
-		`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, a.ID, userID)
+			WHERE id = $7 AND team_id = $8
+		`, a.Name, a.Title, a.Description, a.SQL, qParamsJSON(a.Params), a.DatabaseID, a.ID, teamID)
 		if err != nil {
 			return apiNameTaken(err)
 		}
@@ -262,13 +262,13 @@ func (s *Server) getApi(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	a, err := s.fetchApi(r.Context(), currentUser(r).ID, id)
+	a, err := s.fetchApi(r.Context(), currentTeam(r), id)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	// Name the database this endpoint runs against, for the view page.
-	if row, err := s.fetchDatabase(r.Context(), currentUser(r).ID, a.DatabaseID); err == nil {
+	if row, err := s.fetchDatabase(r.Context(), currentTeam(r), a.DatabaseID); err == nil {
 		a.DatabaseTitle = row.Title
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"api": a})
@@ -282,8 +282,8 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	uid := currentUser(r).ID
-	a, err := s.fetchApi(r.Context(), uid, id)
+	tid := currentTeam(r)
+	a, err := s.fetchApi(r.Context(), tid, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -295,7 +295,7 @@ func (s *Server) updateApi(w http.ResponseWriter, r *http.Request) {
 	}
 	// The name, template and schema all edit; the API key is unchanged.
 	a.Name, a.Title, a.Description, a.SQL, a.DatabaseID = in.Name, in.Title, in.Description, in.SQL, in.DatabaseID
-	if err := s.saveApi(r.Context(), uid, a); err != nil {
+	if err := s.saveApi(r.Context(), tid, a); err != nil {
 		writeSaveErr(w, err)
 		return
 	}
@@ -308,7 +308,7 @@ func (s *Server) deleteApi(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tag, err := s.db.Exec(r.Context(), `DELETE FROM apis WHERE id = $1 AND user_id = $2`, id, currentUser(r).ID)
+	tag, err := s.db.Exec(r.Context(), `DELETE FROM apis WHERE id = $1 AND team_id = $2`, id, currentTeam(r))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -328,8 +328,8 @@ func (s *Server) regenerateApiKey(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	uid := currentUser(r).ID
-	if _, err := s.fetchApi(r.Context(), uid, id); err != nil {
+	tid := currentTeam(r)
+	if _, err := s.fetchApi(r.Context(), tid, id); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -339,7 +339,7 @@ func (s *Server) regenerateApiKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.db.Exec(r.Context(),
-		`UPDATE apis SET api_key = $1 WHERE id = $2 AND user_id = $3`, key, id, uid,
+		`UPDATE apis SET api_key = $1 WHERE id = $2 AND team_id = $3`, key, id, tid,
 	); err != nil {
 		writeErr(w, err)
 		return
@@ -405,9 +405,9 @@ func (s *Server) servePublicApi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// No session here — the Bearer key authorized the call. Connect to the
-	// api's database as its owner (the api row carries user_id), so the
+	// api's database as its owner (the api row carries team_id), so the
 	// scoped fetchDatabase inside connectDatabase finds the row.
-	conn, err := s.connectDatabase(r.Context(), a.UserID, a.DatabaseID)
+	conn, err := s.connectDatabase(r.Context(), a.TeamID, a.DatabaseID)
 	if err != nil {
 		fail(http.StatusBadRequest, err.Error())
 		return
@@ -497,8 +497,8 @@ func apiReadSQL(sql string) string {
 // SQL that can't be verified against its target can't be saved. The fetch is
 // user-scoped, so an API can only be saved against a database the user owns —
 // a cross-user id fails as "not found".
-func (s *Server) inferParamsForDB(ctx context.Context, userID, dbID int64, sql string) ([]BindParam, error) {
-	conn, err := s.connectDatabase(ctx, userID, dbID)
+func (s *Server) inferParamsForDB(ctx context.Context, teamID, dbID int64, sql string) ([]BindParam, error) {
+	conn, err := s.connectDatabase(ctx, teamID, dbID)
 	if err != nil {
 		return nil, err
 	}
@@ -510,12 +510,12 @@ func (s *Server) inferParamsForDB(ctx context.Context, userID, dbID int64, sql s
 // that infers the param types IS the verification; nothing is executed —
 // and returns the params. A read is Prepared in the wrapped form it runs in,
 // so a data-modifying CTE fails the save with a message saying why.
-func (s *Server) inferApiParams(ctx context.Context, userID, dbID int64, sql string) ([]BindParam, error) {
+func (s *Server) inferApiParams(ctx context.Context, teamID, dbID int64, sql string) ([]BindParam, error) {
 	switch apiSQLKind(sql) {
 	case apiKindWrite:
-		return s.inferParamsForDB(ctx, userID, dbID, sql)
+		return s.inferParamsForDB(ctx, teamID, dbID, sql)
 	case apiKindRead:
-		params, err := s.inferParamsForDB(ctx, userID, dbID, apiReadSQL(sql))
+		params, err := s.inferParamsForDB(ctx, teamID, dbID, apiReadSQL(sql))
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && strings.Contains(pgErr.Message, "data-modifying") {
 			return nil, &databaseTitleError{"a read API cannot modify data (this WITH holds an INSERT, UPDATE or DELETE); a write API must start with INSERT, UPDATE or DELETE"}

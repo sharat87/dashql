@@ -72,9 +72,8 @@ func TestDatabaseConsole(t *testing.T) {
 		t.Fatalf("empty sql: %d %+v", code, r)
 	}
 
-	other, _ := newTestAgentServer(t)
-	_ = other
-	if code, _ = run(uid+1_000_000, `SELECT 1`); code != http.StatusNotFound {
-		t.Fatalf("another user's database should be 404, got %d", code)
+	_, other := newTestAgentServer(t)
+	if code, _ = run(other, `SELECT 1`); code != http.StatusNotFound {
+		t.Fatalf("another team's database should be 404, got %d", code)
 	}
 }

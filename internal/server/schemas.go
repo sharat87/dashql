@@ -324,7 +324,7 @@ func (s *Server) handleSchema(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, err := s.connectDatabase(r.Context(), currentUser(r).ID, req.DatabaseID)
+	conn, err := s.connectDatabase(r.Context(), currentTeam(r), req.DatabaseID)
 	if err != nil {
 		writeInferErr(w, err)
 		return

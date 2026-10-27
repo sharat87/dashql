@@ -91,19 +91,19 @@ func (r *runRequest) validate() error {
 
 // --- persistence -----------------------------------------------------------
 
-// fetchDashboard loads a dashboard row, scoped to the owning user. A dashboard
-// that exists but belongs to another user is indistinguishable from a missing
+// fetchDashboard loads a dashboard row, scoped to the owning team. A dashboard
+// that exists but belongs to another team is indistinguishable from a missing
 // one (errNotFound) — both 404. It reads the row and nothing else: the code
 // is not run, so a dashboard whose code currently fails is still readable —
 // which is what lets it be fixed. Params is the inference cached at save.
-func (s *Server) fetchDashboard(ctx context.Context, userID, id int64) (*Dashboard, error) {
+func (s *Server) fetchDashboard(ctx context.Context, teamID, id int64) (*Dashboard, error) {
 	var d Dashboard
 	var stored qParamsJSON
 	err := s.db.QueryRow(ctx, `
 		SELECT d.id, d.title, d.description, d.code, d.params, d.updated_at,
 		       `+dashboardDatabasesSQL+`
-		FROM dashboards d WHERE d.id = $1 AND d.user_id = $2
-	`, id, userID).Scan(
+		FROM dashboards d WHERE d.id = $1 AND d.team_id = $2
+	`, id, teamID).Scan(
 		&d.ID, &d.Title, &d.Description, &d.Code,
 		&stored, &d.UpdatedAt, &d.Databases,
 	)
@@ -121,8 +121,8 @@ func (s *Server) fetchDashboard(ctx context.Context, userID, id int64) (*Dashboa
 // fills in what only an evaluation knows: Widgets, and Params as the tables
 // returned just now name them (names are a pure function of that SQL; types
 // are the cached inference, joined by name, default "text").
-func (s *Server) evaluateDashboard(ctx context.Context, userID int64, d *Dashboard) (dashboardScriptResult, error) {
-	res, err := s.evalDashboard(ctx, userID, d.Code)
+func (s *Server) evaluateDashboard(ctx context.Context, teamID int64, d *Dashboard) (dashboardScriptResult, error) {
+	res, err := s.evalDashboard(ctx, teamID, d.Code)
 	if err != nil {
 		return res, err
 	}
@@ -134,12 +134,12 @@ func (s *Server) evaluateDashboard(ctx context.Context, userID int64, d *Dashboa
 // fetchEvaluatedDashboard is a dashboard as the view page shows it: the row,
 // evaluated. A failed evaluation is not an error here — it is the dashboard's
 // state, reported in EvalError.
-func (s *Server) fetchEvaluatedDashboard(ctx context.Context, userID, id int64) (*Dashboard, error) {
-	d, err := s.fetchDashboard(ctx, userID, id)
+func (s *Server) fetchEvaluatedDashboard(ctx context.Context, teamID, id int64) (*Dashboard, error) {
+	d, err := s.fetchDashboard(ctx, teamID, id)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.evaluateDashboard(ctx, userID, d); err != nil {
+	if _, err := s.evaluateDashboard(ctx, teamID, d); err != nil {
 		d.EvalError = err.Error()
 	}
 	return d, nil
@@ -156,18 +156,18 @@ type openTable struct {
 }
 
 // openDashboardTable is how /run, /export and /action all begin: load the
-// user's dashboard, evaluate its saved code once, find the table by its
+// team's dashboard, evaluate its saved code once, find the table by its
 // widget id (a stale id is the 412 that makes the page refetch) and connect
 // to its database. It answers the error itself; on ok the caller closes
 // conn.
 func (s *Server) openDashboardTable(w http.ResponseWriter, r *http.Request, id int64, widgetID string) (*openTable, bool) {
-	ctx, uid := r.Context(), currentUser(r).ID
-	d, err := s.fetchDashboard(ctx, uid, id)
+	ctx, tid := r.Context(), currentTeam(r)
+	d, err := s.fetchDashboard(ctx, tid, id)
 	if err != nil {
 		writeErr(w, err)
 		return nil, false
 	}
-	res, err := s.evaluateDashboard(ctx, uid, d)
+	res, err := s.evaluateDashboard(ctx, tid, d)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return nil, false
@@ -177,7 +177,7 @@ func (s *Server) openDashboardTable(w http.ResponseWriter, r *http.Request, id i
 		writeWidgetErr(w, err)
 		return nil, false
 	}
-	conn, err := s.connectWidgetDatabase(ctx, uid, widget)
+	conn, err := s.connectWidgetDatabase(ctx, tid, widget)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return nil, false
@@ -244,8 +244,8 @@ func (s *Server) routeDashboardDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listDashboards(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
 		SELECT d.id, d.title, d.description, d.updated_at, `+dashboardDatabasesSQL+`
-		FROM dashboards d WHERE d.user_id = $1 ORDER BY lower(d.title)
-	`, currentUser(r).ID)
+		FROM dashboards d WHERE d.team_id = $1 ORDER BY lower(d.title)
+	`, currentTeam(r))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -280,7 +280,7 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := Dashboard{Title: spec.Title, Description: spec.Description, Code: spec.Code}
-	if err := s.saveDashboard(r.Context(), currentUser(r).ID, &d); err != nil {
+	if err := s.saveDashboard(r.Context(), currentTeam(r), &d); err != nil {
 		writeSaveErr(w, err)
 		return
 	}
@@ -289,22 +289,22 @@ func (s *Server) createDashboard(w http.ResponseWriter, r *http.Request) {
 
 // saveDashboard is the one way a dashboard is written — by the form's
 // handlers and by the agent's tools alike. d.ID 0 creates (and sets it);
-// otherwise the user's row is replaced by d.
+// otherwise the team's row is replaced by d.
 //
 // It verifies before it writes: the fields (validateDashboardSpec), then the
 // code, which must evaluate, with every table's db`Title` resolving among the
-// user's own databases (so a dashboard can never reach another user's) and
+// team's own databases (so a dashboard can never reach another team's) and
 // its SQL and actions Parsing there. That Parse is also what infers the
 // params, cached on the row. A refusal is a saveError.
 //
 // The write is one transaction: the row, its database and connection links
 // re-derived from the code (so they never drift from it), and a code version.
 // d.Params, d.Databases and d.UpdatedAt are set from what was saved.
-func (s *Server) saveDashboard(ctx context.Context, userID int64, d *Dashboard) error {
+func (s *Server) saveDashboard(ctx context.Context, teamID int64, d *Dashboard) error {
 	if err := validateDashboardSpec(d); err != nil {
 		return invalidSpec(err)
 	}
-	res, err := s.evalDashboard(ctx, userID, d.Code)
+	res, err := s.evalDashboard(ctx, teamID, d.Code)
 	var missing *missingConnectionsError
 	switch {
 	case errors.As(err, &missing):
@@ -317,7 +317,7 @@ func (s *Server) saveDashboard(ctx context.Context, userID int64, d *Dashboard) 
 	case err != nil:
 		return &saveError{status: http.StatusBadRequest, msg: err.Error(), verify: true}
 	default:
-		if d.Params, err = s.inferParamsForWidgets(ctx, userID, res); err != nil {
+		if d.Params, err = s.inferParamsForWidgets(ctx, teamID, res); err != nil {
 			return verifyFailed(err)
 		}
 	}
@@ -329,20 +329,20 @@ func (s *Server) saveDashboard(ctx context.Context, userID int64, d *Dashboard) 
 	defer tx.Rollback(ctx)
 	if d.ID == 0 {
 		err = tx.QueryRow(ctx, `
-			INSERT INTO dashboards (title, description, code, params, user_id)
+			INSERT INTO dashboards (title, description, code, params, team_id)
 			VALUES ($1, $2, $3, $4, $5)
 			RETURNING id, updated_at
-		`, d.Title, d.Description, d.Code, qParamsJSON(d.Params), userID,
+		`, d.Title, d.Description, d.Code, qParamsJSON(d.Params), teamID,
 		).Scan(&d.ID, &d.UpdatedAt)
 	} else {
-		// WHERE user_id scopes the update to the owner: another user's id
+		// WHERE team_id scopes the update to the owner: another team's id
 		// matches nothing.
 		err = tx.QueryRow(ctx, `
 			UPDATE dashboards
 			SET title = $1, description = $2, code = $3, params = $4
-			WHERE id = $5 AND user_id = $6
+			WHERE id = $5 AND team_id = $6
 			RETURNING updated_at
-		`, d.Title, d.Description, d.Code, qParamsJSON(d.Params), d.ID, userID,
+		`, d.Title, d.Description, d.Code, qParamsJSON(d.Params), d.ID, teamID,
 		).Scan(&d.UpdatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound
@@ -351,7 +351,7 @@ func (s *Server) saveDashboard(ctx context.Context, userID int64, d *Dashboard) 
 	if err != nil {
 		return err
 	}
-	if err := saveCode(ctx, tx, dashboardCode, userID, d.ID, d.Code); err != nil {
+	if err := saveCode(ctx, tx, dashboardCode, teamID, d.ID, d.Code); err != nil {
 		return err
 	}
 	if err := tx.QueryRow(ctx, `SELECT `+dashboardDatabasesSQL+` FROM dashboards d WHERE d.id = $1`,
@@ -368,7 +368,7 @@ func (s *Server) getDashboard(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	d, err := s.fetchEvaluatedDashboard(r.Context(), currentUser(r).ID, id)
+	d, err := s.fetchEvaluatedDashboard(r.Context(), currentTeam(r), id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -382,8 +382,8 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	uid := currentUser(r).ID
-	d, err := s.fetchDashboard(r.Context(), uid, id)
+	tid := currentTeam(r)
+	d, err := s.fetchDashboard(r.Context(), tid, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -394,7 +394,7 @@ func (s *Server) updateDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Title, d.Description, d.Code = in.Title, in.Description, in.Code
-	if err := s.saveDashboard(r.Context(), uid, d); err != nil {
+	if err := s.saveDashboard(r.Context(), tid, d); err != nil {
 		writeSaveErr(w, err)
 		return
 	}
@@ -407,7 +407,7 @@ func (s *Server) deleteDashboard(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tag, err := s.db.Exec(r.Context(), `DELETE FROM dashboards WHERE id = $1 AND user_id = $2`, id, currentUser(r).ID)
+	tag, err := s.db.Exec(r.Context(), `DELETE FROM dashboards WHERE id = $1 AND team_id = $2`, id, currentTeam(r))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -493,14 +493,14 @@ func columnType(oid uint32) string {
 // which handlers surface as a 400), and its SQL is Parsed there. The result
 // is the union of the tables' params in first-seen order; a name two tables
 // type differently is an error, since the view has one input per name.
-func (s *Server) inferParamsForWidgets(ctx context.Context, userID int64, res dashboardScriptResult) ([]BindParam, error) {
+func (s *Server) inferParamsForWidgets(ctx context.Context, teamID int64, res dashboardScriptResult) ([]BindParam, error) {
 	out := []BindParam{}
 	typeOf := map[string]string{}
 	for i, w := range res.Widgets {
 		if w.Type != "table" {
 			continue
 		}
-		ps, err := s.verifyTableWidget(ctx, userID, w)
+		ps, err := s.verifyTableWidget(ctx, teamID, w)
 		if err != nil {
 			return nil, fmt.Errorf("widget %d: %w", i, err)
 		}
@@ -520,8 +520,8 @@ func (s *Server) inferParamsForWidgets(ctx context.Context, userID int64, res da
 
 // verifyTableWidget Parses one table widget's SQL — and its actions, if any —
 // against the database it names, returning the SQL's inferred params.
-func (s *Server) verifyTableWidget(ctx context.Context, userID int64, w dashboardWidget) ([]BindParam, error) {
-	conn, err := s.connectWidgetDatabase(ctx, userID, w)
+func (s *Server) verifyTableWidget(ctx context.Context, teamID int64, w dashboardWidget) ([]BindParam, error) {
+	conn, err := s.connectWidgetDatabase(ctx, teamID, w)
 	if err != nil {
 		return nil, err
 	}
@@ -538,12 +538,12 @@ func (s *Server) verifyTableWidget(ctx context.Context, userID int64, w dashboar
 
 // connectWidgetDatabase opens the database a dashboard widget named, resolved
 // among the user's own. The caller closes the connection.
-func (s *Server) connectWidgetDatabase(ctx context.Context, userID int64, w dashboardWidget) (*pgx.Conn, error) {
-	id, err := scriptDBProvider{s: s, userID: userID}.resolve(ctx, w.DB)
+func (s *Server) connectWidgetDatabase(ctx context.Context, teamID int64, w dashboardWidget) (*pgx.Conn, error) {
+	id, err := scriptDBProvider{s: s, teamID: teamID}.resolve(ctx, w.DB)
 	if err != nil {
 		return nil, err
 	}
-	return s.connectDatabase(ctx, userID, id)
+	return s.connectDatabase(ctx, teamID, id)
 }
 
 // runDashboard handles POST /api/dashboards/{id}/run — one table of the saved

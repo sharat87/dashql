@@ -308,10 +308,10 @@ turn so far, or its answer.
 It works on the workspace and nothing else: its prompt has it decline
 general-purpose requests. That is a prompt rule, and a determined user can
 talk past one, so the real bound is money. Every LLM call is charged to
-the account at DeepInfra's own price for it (`agent_usage`), and an account
-gets **$5 of agent use in total** (`agentBudgetUSD`, `agent_budget.go`).
-That is a lifetime figure, not a monthly one, and it applies to the
-`free` plan. An account whose `users.plan` is `paid` has no cap. Once it is spent the agent
+the team at DeepInfra's own price for it (`agent_usage`, which also records
+who made it), and a team gets **$5 of agent use in total** (`agentBudgetUSD`,
+`agent_budget.go`). That is a lifetime figure, not a monthly one, and it
+applies to the `free` plan. A team whose `teams.plan` is `paid` has no cap. Once it is spent the agent
 refuses new turns, while everything already built keeps running. The
 Account page shows the spend.
 
@@ -330,6 +330,10 @@ holds the key. Rows from before encryption are sealed at boot; after that a
 value that isn't sealed is refused, never read as plaintext. Lose or change
 the key and every stored password and secret must be entered again — there
 is no rotation yet.
+
+Everything you make belongs to a team. Signup creates your personal team,
+with you as its only member; deleting an account deletes its personal team
+and everything in it. (Sharing a team with others is not built yet.)
 
 Signup is open to anyone. A new account can do nothing until it verifies its
 email: every API call except "who am I", sign out and resend is refused.

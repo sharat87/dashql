@@ -66,6 +66,35 @@ func withUser(r *http.Request, u *User) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), authCtxKey{}, u))
 }
 
+type teamCtxKey struct{}
+
+// currentTeam is the id of the team the request acts for: everything a
+// signed-in request lists, reads or writes is scoped to it. Set beside the
+// user by ServeHTTP (resolveTeam); 0 only on a request with no user.
+func currentTeam(r *http.Request) int64 {
+	id, _ := r.Context().Value(teamCtxKey{}).(int64)
+	return id
+}
+
+func withTeam(r *http.Request, teamID int64) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), teamCtxKey{}, teamID))
+}
+
+// resolveTeam picks the team a signed-in user's request acts for. Today
+// every user belongs to exactly one team, their personal one, so that is
+// the one; choosing among several (from a header or cookie, checked against
+// the memberships) belongs here. A user with no team is an error, never a
+// guess.
+func (s *Server) resolveTeam(r *http.Request, userID int64) (int64, error) {
+	var teamID int64
+	err := s.db.QueryRow(r.Context(),
+		`SELECT team_id FROM team_members WHERE user_id = $1 ORDER BY team_id LIMIT 1`, userID).Scan(&teamID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("user %d belongs to no team", userID)
+	}
+	return teamID, err
+}
+
 // loadSession resolves the session cookie to a user, renewing the session's
 // expiry on every request. A missing/invalid/expired cookie is not an error —
 // it just means no user (nil, nil).
@@ -234,12 +263,7 @@ func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
 	// The dev build's throwaway account can't receive mail, so it is born
 	// verified; everyone else has to follow the emailed link.
 	verified := isDevVerifiedEmail(email)
-	var userID int64
-	err = s.db.QueryRow(r.Context(), `
-		INSERT INTO users (email, password_hash, email_verified_at)
-		VALUES ($1, $2, CASE WHEN $3::boolean THEN NOW() END)
-		RETURNING id
-	`, email, hash, verified).Scan(&userID)
+	userID, err := s.createUser(r.Context(), email, hash, verified)
 	if err != nil {
 		if isUniqueViolation(err) {
 			writeJSONError(w, http.StatusConflict, "an account with this email already exists")
@@ -262,6 +286,32 @@ func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": User{ID: userID, Email: email, EmailVerified: verified}})
+}
+
+// createUser inserts the account together with its personal team, the user
+// that team's editor, in one transaction: there is never a user without a
+// team to own what they make.
+func (s *Server) createUser(ctx context.Context, email, passwordHash string, verified bool) (int64, error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	var userID int64
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO users (email, password_hash, email_verified_at)
+		VALUES ($1, $2, CASE WHEN $3::boolean THEN NOW() END)
+		RETURNING id
+	`, email, passwordHash, verified).Scan(&userID); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(ctx, `
+		WITH t AS (INSERT INTO teams (name, personal_user_id) VALUES ($1, $2) RETURNING id)
+		INSERT INTO team_members (team_id, user_id, role) SELECT id, $2, 'editor' FROM t
+	`, email, userID); err != nil {
+		return 0, err
+	}
+	return userID, tx.Commit(ctx)
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {

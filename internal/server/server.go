@@ -107,7 +107,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if u != nil {
-		r = withUser(r, u)
+		teamID, err := s.resolveTeam(r, u.ID)
+		if err != nil {
+			log.Printf("team lookup: %v", err)
+			writeJSONError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		r = withTeam(withUser(r, u), teamID)
 	}
 
 	if !isPublicPath(r) && currentUser(r) == nil {

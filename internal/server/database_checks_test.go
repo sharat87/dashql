@@ -18,7 +18,7 @@ import (
 // TestDatabaseTestEndpoint pins POST /api/databases/{id}/test and the list's
 // lastCheck: a database never connected to lists null, a test of a good one
 // records ok, a test of one with bad credentials is still a 200 — ok false
-// with the error — and the list shows that error. Another user's database
+// with the error — and the list shows that error. Another team's database
 // is a JSON 404. DB-backed.
 func TestDatabaseTestEndpoint(t *testing.T) {
 	s, uid := newTestAgentServer(t)
@@ -97,8 +97,9 @@ func TestDatabaseTestEndpoint(t *testing.T) {
 		t.Fatalf("bad database should list its error %q: %+v", *r.Error, c)
 	}
 
-	if code, _ := test(uid+1_000_000, good); code != http.StatusNotFound {
-		t.Fatalf("another user's database should be 404, got %d", code)
+	_, other := newTestAgentServer(t)
+	if code, _ := test(other, good); code != http.StatusNotFound {
+		t.Fatalf("another team's database should be 404, got %d", code)
 	}
 	if code, _ := test(uid, 1<<60); code != http.StatusNotFound {
 		t.Fatalf("a missing database should be 404, got %d", code)
@@ -128,7 +129,7 @@ func TestDatabaseCheckThrottle(t *testing.T) {
 		}
 	}
 
-	conn, err := s.connectDatabase(ctx, uid, id)
+	conn, err := s.connectDatabase(ctx, teamOf(uid), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +177,7 @@ func TestDatabaseCheckIgnoresCancellation(t *testing.T) {
 	id := insertTestDatabase(t, s, uid)
 
 	// The row is fetched first, so it is the dial the cancellation fails.
-	row, err := s.fetchDatabase(context.Background(), uid, id)
+	row, err := s.fetchDatabase(context.Background(), teamOf(uid), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +206,7 @@ func TestDatabaseTestTimesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The handshake completes, so it is the ping that hangs.
-	row, err := s.fetchDatabase(ctx, uid, id)
+	row, err := s.fetchDatabase(ctx, teamOf(uid), id)
 	if err != nil {
 		t.Fatal(err)
 	}

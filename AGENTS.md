@@ -127,6 +127,23 @@ work.
   header. Over the limit is a `429`.
 - Signup is open to any email address. What keeps an account out until it is
   real is verification, below.
+- **Teams own everything** (migration 047). Databases, dashboards, APIs,
+  scripts, connections and agent threads carry `team_id`, never `user_id`;
+  a user reaches them through `team_members` (`role` is `editor` or
+  `viewer`). Signup creates the account's **personal team** (`teams.name`
+  is the email, `teams.personal_user_id` the account) with the account as
+  its one editor, in the same transaction (`createUser`, `auth.go`).
+  Deleting a user deletes their personal team through that column's
+  cascade, and the team takes everything it owns; their other memberships
+  just go. Every request resolves its team once, beside the user, in
+  `ServeHTTP` (`resolveTeam`, read with `currentTeam(r)`), and every query
+  scopes by that id — today a user's only team; choosing among several is
+  `resolveTeam`'s to grow. A cross-team id is a `404`, indistinguishable
+  from a missing one (`ownership_test.go`). Paths with no session use the
+  row's own team: the public API the api's, the scheduler and inbound mail
+  the script's, an OAuth callback the team its consent was started for.
+  Tests make users with `insertTestUser` and act as them with
+  `withTestUser` (their personal team); `teamOf(uid)` is that team.
 - Email verification: a new signup gets a session immediately but is gated —
   while `users.email_verified_at` is NULL, every `/api/*` call except
   `me`/`logout`/`resend-verification` returns `403 {"error":"email not
@@ -253,12 +270,12 @@ work.
     arrays of Postgres text (null for NULL), at most 1000 (`truncated` past
     that), each cell cut at 10000 chars; `columns` is empty for a statement
     without rows. Any failure is a `400` with the message and rolls the whole
-    call back; another user's database is a `404`.
+    call back; another team's database is a `404`.
     `POST /api/databases/{id}/test` connects and pings now, within 10s
     together (`databaseTestTimeout` — the dial's own 5s timeout does not
     cover the ping), and answers `{ok, error, checkedAt}` — a connection
     that fails or times out is still a `200`, `ok: false` with the error;
-    another user's database is a `404`. A
+    another team's database is a `404`. A
     database's status is `lastCheck` (`{at, error}`, error null when it
     connected; null when never tried) on the list and the GET, the row in
     `database_checks` (migration 046, `database_checks.go`) — a table of its
@@ -337,7 +354,7 @@ work.
     the new entity as the turn ends, unmounting the pane that showed it),
     leaves a notice (`AgentNotices.tsx`) linking to the focused entity's
     edit page, or `/agent/{id}`.
-  - `GET /api/agent/usage` → `{spentUsd, budgetUsd}`, the account's agent
+  - `GET /api/agent/usage` → `{spentUsd, budgetUsd}`, the team's agent
     spend against its budget (see *The agent*), `budgetUsd` null on the
     paid plan. A chat message from an account that has spent it is a `403`
     before anything is saved.
@@ -403,7 +420,7 @@ work.
   guard, and the rename rewrite (`renameDatabaseInCode` covers scripts and
   dashboards).
 - Saving verifies: the code must evaluate, every table's ``db`Title` `` must
-  resolve (400 otherwise, user-scoped so another user's title is just
+  resolve (400 otherwise, team-scoped so another team's title is just
   unknown), and every table's SQL must Parse against its database — as must
   its actions, each `$name` of which must be a column of the table. The one
   exception: an evaluation that failed after asking for a connection that
@@ -484,8 +501,8 @@ work.
   browser's zone sent each turn as `clientTimezone`. Reads return
   `nextRuns` (next 3 fire times), which the UI shows in local time.
 - Only the last 20 runs per script are kept.
-- A failed run nobody watched mails the owner
-  (`internal/server/script_failure_email.go`, called from `recordScriptRun`,
+- A failed run nobody watched mails the script's team's editor (its first,
+  while a team has one) (`internal/server/script_failure_email.go`, called from `recordScriptRun`,
   which every trigger finishes through, for a run whose status is `error`).
   The rule, in `shouldEmailFailure`: trigger `schedule` or `email` (never `manual` — whoever ran
   it is looking), and only the first failure of a streak — the script's
@@ -591,8 +608,9 @@ work.
   drive the page's counts, the delete guard (`409`) and the rewrite of the
   tag on a rename (`renameConnectionInCode`). Their foreign keys to
   `databases` and `connections` (and `apis.database_id`) are `DEFERRABLE
-  INITIALLY DEFERRED` (migration 045): a user's delete cascades to their
-  databases and their code by separate paths, and checked mid-statement
+  INITIALLY DEFERRED` (migration 045): a team's delete (and so a user's,
+  through their personal team) cascades to its databases and its code by
+  separate paths, and checked mid-statement
   the links refused it. At commit they still refuse a database or
   connection deleted alone while in use. An unknown title is a runtime
   error, not a failed save.
@@ -643,7 +661,12 @@ work.
 
 - There is ONE agent (`internal/server/global_agent.go`), for the whole
   workspace. Its threads (`threads.go`, table `agent_threads`, messages in
-  `llm_messages.thread_id`) are listed on the Agents page
+  `llm_messages.thread_id`) belong to the team, like what the agent works
+  on: they are listed and fetched by `team_id`. `agent_threads.user_id` is
+  who started one and each user message records who sent it
+  (`llm_messages.user_id`, `ChatMessage.UserID`, never sent to the model);
+  both go NULL when that account is deleted, and the thread stays. The
+  threads are listed on the Agents page
   (`frontend/components/AgentPage.tsx`) and, focused on an entity, in the
   Agent tab of the edit sidebar (`EntityAgentPane.tsx`, below). The
   conversation state is `lib/useThread.ts` in both places. There are no
@@ -746,13 +769,15 @@ work.
   is a prompt rule, so it can be talked past. The bound that holds is money.
   The stream asks for usage (`stream_options.include_usage`), and every
   round's DeepInfra `estimated_cost` is a row in `agent_usage` (migration
-  043) for the user. A call that comes back without a cost is a failure,
-  never a free call. `runAgentTurn` checks the user's total before every
+  043) charged to the team, recording the user whose turn it was
+  (`user_id`, NULL once that account is gone: a departure refunds
+  nothing). A call that comes back without a cost is a failure,
+  never a free call. `runAgentTurn` checks the team's total before every
   round, and at `agentBudgetUSD` ($5, lifetime, not monthly) the turn ends
   with that error. A turn overshoots by at most the round in flight.
-  `users.plan` (migration 044) is `free` or `paid`. A paid account has no
-  cap, though its spend is still recorded. There is no billing, so the
-  owner sets `paid` by hand in the database.
+  `teams.plan` (migration 044 put it on users, 047 moved it) is `free` or
+  `paid`. A paid team has no cap, though its spend is still recorded.
+  There is no billing, so the owner sets `paid` by hand in the database.
   Deleting a thread refunds nothing (`thread_id` goes NULL).
 - Each LLM round is one call to DeepInfra (`callDeepInfra`, `agent.go`),
   always streamed (`stream: true`) — not for the UI, which still sees the

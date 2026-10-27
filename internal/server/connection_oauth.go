@@ -244,13 +244,13 @@ func (s *Server) startConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "returnTo must be a path on this site")
 		return
 	}
-	uid := currentUser(r).ID
+	uid, tid := currentUser(r).ID, currentTeam(r)
 	ctx := r.Context()
 
 	var title string
 	var connectionID *int64
 	if req.ConnectionID != 0 {
-		c, err := s.fetchConnection(ctx, uid, req.ConnectionID)
+		c, err := s.fetchConnection(ctx, tid, req.ConnectionID)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -268,7 +268,7 @@ func (s *Server) startConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 		}
 		var taken bool
 		if err := s.db.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM connections WHERE user_id = $1 AND title = $2)`, uid, title).Scan(&taken); err != nil {
+			`SELECT EXISTS (SELECT 1 FROM connections WHERE team_id = $1 AND title = $2)`, tid, title).Scan(&taken); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -288,9 +288,9 @@ func (s *Server) startConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.db.Exec(ctx, `
-		INSERT INTO connection_oauth_states (state_hash, user_id, provider, title, connection_id, return_to, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		tokenHash(state), uid, p.ID, title, connectionID, req.ReturnTo, time.Now().Add(oauthStateTTL)); err != nil {
+		INSERT INTO connection_oauth_states (state_hash, user_id, team_id, provider, title, connection_id, return_to, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		tokenHash(state), uid, tid, p.ID, title, connectionID, req.ReturnTo, time.Now().Add(oauthStateTTL)); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -319,7 +319,8 @@ func (s *Server) startConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 //
 // The `state` is its authorization: one-shot, ten minutes, and good only for
 // the signed-in user who started the flow — so a callback URL replayed, or
-// fed to another account, connects nothing.
+// fed to another account, connects nothing. The connection is written into
+// the team the flow was started for, while the user is still a member of it.
 func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 	fail := func(msg string) {
 		http.Redirect(w, r, "/connections?error="+url.QueryEscape(msg), http.StatusFound)
@@ -330,13 +331,15 @@ func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 	var (
 		providerID, title, returnTo string
 		connectionID                *int64
+		tid                         int64
 	)
 	err := s.db.QueryRow(ctx, `
 		DELETE FROM connection_oauth_states
 		WHERE state_hash = $1 AND user_id = $2 AND expires_at > NOW()
-		RETURNING provider, title, connection_id, return_to`,
+		  AND team_id IN (SELECT team_id FROM team_members WHERE user_id = $2)
+		RETURNING provider, title, connection_id, return_to, team_id`,
 		tokenHash(r.URL.Query().Get("state")), uid,
-	).Scan(&providerID, &title, &connectionID, &returnTo)
+	).Scan(&providerID, &title, &connectionID, &returnTo, &tid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		fail("That connection attempt has expired or was already used. Start it again.")
 		return
@@ -395,11 +398,11 @@ func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 	var previous string
 	if connectionID != nil {
 		err = s.db.QueryRow(ctx, `
-			WITH old AS (SELECT account FROM connections WHERE id = $5 AND user_id = $6 FOR UPDATE)
+			WITH old AS (SELECT account FROM connections WHERE id = $5 AND team_id = $6 FOR UPDATE)
 			UPDATE connections c SET secret = $1, access_token = $2, access_expires_at = $3, account = $4
 			FROM old WHERE c.id = $5
 			RETURNING old.account, c.title`,
-			sealedRefresh, sealedAccess, tok.expiresAt(), account, *connectionID, uid).Scan(&previous, &title)
+			sealedRefresh, sealedAccess, tok.expiresAt(), account, *connectionID, tid).Scan(&previous, &title)
 		if errors.Is(err, pgx.ErrNoRows) {
 			fail("That connection was deleted while it was being reconnected.")
 			return
@@ -407,11 +410,11 @@ func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var id int64
 		err = s.db.QueryRow(ctx, `
-			INSERT INTO connections (user_id, title, kind, provider, secret, access_token, access_expires_at, account)
+			INSERT INTO connections (team_id, title, kind, provider, secret, access_token, access_expires_at, account)
 			VALUES ($1, $2, 'oauth', $3, $4, $5, $6, $7) RETURNING id`,
-			uid, title, p.ID, sealedRefresh, sealedAccess, tok.expiresAt(), account).Scan(&id)
+			tid, title, p.ID, sealedRefresh, sealedAccess, tok.expiresAt(), account).Scan(&id)
 		if err == nil {
-			err = linkNamedCode(ctx, s.db, connectionRef, uid, id, title)
+			err = linkNamedCode(ctx, s.db, connectionRef, tid, id, title)
 		}
 	}
 	if isUniqueViolation(err) {

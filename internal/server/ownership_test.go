@@ -20,15 +20,18 @@ import (
 	"dashql/migrations"
 )
 
-// TestOwnershipIsolatesUsers is the core guarantee of the ownership model: a
-// database or dashboard created by one user is invisible and untouchable by
-// another. Listing, fetching, updating, running, and deleting all scope by the
-// logged-in user, and a cross-user id is indistinguishable from a missing one
-// (404, never 403 — so ownership is not leaked by a status distinction). It
-// also confirms a dashboard cannot be saved against another user's database
-// (the save-time inference connects via the scoped fetch). The public API
-// (/api/q/{name}, API-key auth) is out of scope here.
-func TestOwnershipIsolatesUsers(t *testing.T) {
+// TestOwnershipIsolatesTeams is the core guarantee of the ownership model: a
+// database, dashboard or agent thread made in one team is invisible and
+// untouchable from another. Listing, fetching, updating, running, and
+// deleting all scope by the request's team, and a cross-team id is
+// indistinguishable from a missing one (404, never 403 — so ownership is not
+// leaked by a status distinction). It also confirms a dashboard cannot be
+// saved against another team's database (the save-time inference connects
+// via the scoped fetch). Access follows the team, not the user: a second
+// member of alice's team sees what is in it, and the same member acting in
+// their own personal team does not. The public API (/api/q/{name}, API-key
+// auth) is out of scope here.
+func TestOwnershipIsolatesTeams(t *testing.T) {
 	dbURL := os.Getenv("DB_URL")
 	if dbURL == "" {
 		t.Skip("DB_URL not set; skipping DB-backed test")
@@ -42,17 +45,13 @@ func TestOwnershipIsolatesUsers(t *testing.T) {
 		t.Fatalf("migrations: %v", err)
 	}
 
-	// Two throwaway users sharing the one pool. Cascade deletes their data.
+	// Throwaway users sharing the one pool, each with a personal team.
+	// Deleting them deletes their teams, and the teams their data.
 	mkUser := func() int64 {
 		t.Helper()
 		seq := atomic.AddInt64(&testUserSeq, 1)
 		var id int64
-		if err := pool.QueryRow(context.Background(),
-			`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
-			fmt.Sprintf("iso-%d-%d@dashql.local", time.Now().UnixNano(), seq),
-		).Scan(&id); err != nil {
-			t.Fatalf("create user: %v", err)
-		}
+		id = insertTestUser(t, pool, fmt.Sprintf("iso-%d-%d@dashql.local", time.Now().UnixNano(), seq), "x", false)
 		t.Cleanup(func() {
 			if _, err := pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, id); err != nil {
 				t.Errorf("deleting test user %d: %v", id, err)
@@ -62,19 +61,29 @@ func TestOwnershipIsolatesUsers(t *testing.T) {
 	}
 	alice := mkUser()
 	bob := mkUser()
-	if alice == bob {
-		t.Fatal("alice and bob must be different users")
+	if teamOf(alice) == teamOf(bob) {
+		t.Fatal("alice and bob must be in different teams")
+	}
+	// carol is a member of alice's team as well as of her own.
+	carol := mkUser()
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, 'editor')`, teamOf(alice), carol); err != nil {
+		t.Fatalf("add carol to alice's team: %v", err)
 	}
 
 	s := New(pool)
-	// req stamps uid onto a request so the handler sees a logged-in user
-	// (the real ServeHTTP middleware would have done this).
-	req := func(method, path, body string, uid int64) *http.Request {
+	// req stamps uid and their personal team onto a request so the handler
+	// sees a logged-in user (the real ServeHTTP middleware would have done
+	// this); reqIn acts in team instead.
+	reqIn := func(method, path, body string, uid, team int64) *http.Request {
 		var rdr io.Reader
 		if body != "" {
 			rdr = strings.NewReader(body)
 		}
-		return withTestUser(httptest.NewRequest(method, path, rdr), uid)
+		return withTeam(withUser(httptest.NewRequest(method, path, rdr), &User{ID: uid, EmailVerified: true}), team)
+	}
+	req := func(method, path, body string, uid int64) *http.Request {
+		return reqIn(method, path, body, uid, teamOf(uid))
 	}
 
 	// Alice creates a connectable database (mirrors DB_URL so inference runs).
@@ -95,9 +104,9 @@ func TestOwnershipIsolatesUsers(t *testing.T) {
 
 	var aliceDB int64
 	if err := pool.QueryRow(context.Background(), `
-		INSERT INTO databases (title, host, port, database, "user", password, user_id)
+		INSERT INTO databases (title, host, port, database, "user", password, team_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-		"Alice DB", host, port, dbname, dbuser, mustSealSecret(t, dbpass), alice,
+		"Alice DB", host, port, dbname, dbuser, mustSealSecret(t, dbpass), teamOf(alice),
 	).Scan(&aliceDB); err != nil {
 		t.Fatalf("insert alice db: %v", err)
 	}
@@ -139,9 +148,9 @@ func TestOwnershipIsolatesUsers(t *testing.T) {
 	}
 
 	// Bob cannot create a dashboard naming Alice's database by title: title
-	// resolution is user-scoped (scriptDBProvider.resolve), so from bob's
+	// resolution is team-scoped (scriptDBProvider.resolve), so from bob's
 	// account "Alice DB" names none of his own databases — an unknown-database
-	// 400, never 200, and never a peek at another user's database.
+	// 400, never 200, and never a peek at another team's database.
 	body := fmt.Sprintf(`{"title":"spy","description":"","code":%s}`, dashCodeJSON("Alice DB", "SELECT 1"))
 	rec = httptest.NewRecorder()
 	s.createDashboard(rec, req(http.MethodPost, "/api/dashboards", body, bob))
@@ -206,6 +215,53 @@ func TestOwnershipIsolatesUsers(t *testing.T) {
 	s.runDashboard(rec, req(http.MethodPost, dashPath+"/run", `{}`, bob))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("bob run alice dash: %d (want 404) %s", rec.Code, rec.Body.String())
+	}
+
+	// The agent's threads are the team's: bob cannot read or delete one of
+	// alice's team's threads.
+	var thread int64
+	if err := pool.QueryRow(context.Background(),
+		`INSERT INTO agent_threads (team_id, user_id, title) VALUES ($1, $2, 'Alice thread') RETURNING id`,
+		teamOf(alice), alice).Scan(&thread); err != nil {
+		t.Fatalf("insert thread: %v", err)
+	}
+	threadPath := "/api/agent/threads/" + strconv.FormatInt(thread, 10)
+	rec = httptest.NewRecorder()
+	s.routeThreads(rec, req(http.MethodGet, threadPath, "", bob))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("bob get alice thread: %d (want 404) %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	s.routeThreads(rec, req(http.MethodDelete, threadPath, "", bob))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("bob delete alice thread: %d (want 404) %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	s.routeThreads(rec, req(http.MethodGet, "/api/agent/threads", "", bob))
+	if strings.Contains(rec.Body.String(), "Alice thread") {
+		t.Fatalf("bob's thread list carries alice's thread: %s", rec.Body.String())
+	}
+
+	// carol, in alice's team, sees its database, dashboard and thread; in
+	// her own personal team she sees none of them.
+	for _, path := range []string{dbPath, dashPath, threadPath} {
+		rec = httptest.NewRecorder()
+		s.ServeHTTP(rec, reqIn(http.MethodGet, path, "", carol, teamOf(alice)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("carol in alice's team get %s: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	rec = httptest.NewRecorder()
+	s.listDatabases(rec, req(http.MethodGet, "/api/databases", "", carol))
+	if strings.Contains(rec.Body.String(), "Alice DB") {
+		t.Fatalf("carol's personal team lists alice's database: %s", rec.Body.String())
+	}
+	for _, path := range []string{dbPath, dashPath, threadPath} {
+		rec = httptest.NewRecorder()
+		s.ServeHTTP(rec, req(http.MethodGet, path, "", carol))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("carol in her own team get %s: %d (want 404) %s", path, rec.Code, rec.Body.String())
+		}
 	}
 
 	// Sanity: alice can still see and run her own dashboard.

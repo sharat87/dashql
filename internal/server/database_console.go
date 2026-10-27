@@ -29,7 +29,7 @@ const (
 // `columns` is empty for a statement that returns no rows. Cells are
 // Postgres's text form (null for NULL). A failure — the SQL's own error, a
 // timeout, a database that can't be reached — is a 400 with the message, and
-// nothing it did is kept; another user's database id is a 404.
+// nothing it did is kept; another team's database id is a 404.
 func (s *Server) queryDatabase(w http.ResponseWriter, r *http.Request) {
 	id, ok := idFromPath(w, r, "/api/databases/")
 	if !ok {
@@ -42,7 +42,7 @@ func (s *Server) queryDatabase(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	stmts, err := s.runDatabaseSQL(r.Context(), currentUser(r).ID, id, body.SQL, consoleMaxRows, consoleMaxCell)
+	stmts, err := s.runDatabaseSQL(r.Context(), currentTeam(r), id, body.SQL, consoleMaxRows, consoleMaxCell)
 	if err != nil {
 		var ie *sqlInputError
 		var pgErr *pgconn.PgError

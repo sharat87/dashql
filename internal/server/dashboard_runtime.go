@@ -214,7 +214,7 @@ func (r dashboardScriptResult) tableSQLs() []string {
 // value, awaited. There is no normalization or repair: if the code does not
 // compile, throws, or does not return valid widgets, the dashboard fails to
 // load with a clear error.
-func (s *Server) evalDashboard(ctx context.Context, userID int64, code string) (dashboardScriptResult, error) {
+func (s *Server) evalDashboard(ctx context.Context, teamID int64, code string) (dashboardScriptResult, error) {
 	if strings.TrimSpace(code) == "" {
 		return dashboardScriptResult{}, fmt.Errorf("code is required")
 	}
@@ -222,10 +222,10 @@ func (s *Server) evalDashboard(ctx context.Context, userID int64, code string) (
 if (typeof main !== "function") throw new Error("dashboard code must define function main()")
 return await main()
 `
-	conns := &noticingConnections{inner: connectionProvider{s: s, userID: userID}}
+	conns := &noticingConnections{inner: connectionProvider{s: s, teamID: teamID}}
 	res := jsrun.Run(ctx, src, jsrun.Options{
 		Limits: dashboardEvalLimits,
-		DB:     dashboardDBProvider{s: s, userID: userID},
+		DB:     dashboardDBProvider{s: s, teamID: teamID},
 		// Tokens for the HTTP APIs a dashboard reads (rowsToTable over a
 		// fetch). What it does with one is not read-only by construction the
 		// way its db handle is — that is the remote API's to enforce.

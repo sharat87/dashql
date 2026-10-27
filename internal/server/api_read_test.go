@@ -22,7 +22,7 @@ func TestReadApi(t *testing.T) {
 	dbID := insertTestDatabase(t, s, uid)
 	ctx := context.Background()
 
-	conn, err := s.connectDatabase(ctx, uid, dbID)
+	conn, err := s.connectDatabase(ctx, teamOf(uid), dbID)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -37,7 +37,7 @@ func TestReadApi(t *testing.T) {
 	}
 	conn.Close(ctx)
 	t.Cleanup(func() {
-		c, err := s.connectDatabase(context.Background(), uid, dbID)
+		c, err := s.connectDatabase(context.Background(), teamOf(uid), dbID)
 		if err != nil {
 			return
 		}
@@ -45,7 +45,7 @@ func TestReadApi(t *testing.T) {
 		c.Close(context.Background())
 	})
 	countRows := func() int {
-		c, err := s.connectDatabase(ctx, uid, dbID)
+		c, err := s.connectDatabase(ctx, teamOf(uid), dbID)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -57,7 +57,7 @@ func TestReadApi(t *testing.T) {
 		return n
 	}
 
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 	create := func(name, sql string) (int64, string) {
 		t.Helper()
 		r := tg.execute(ctx, threadCall("1", "create_api", map[string]any{
@@ -68,7 +68,7 @@ func TestReadApi(t *testing.T) {
 		}
 		var id int64
 		var key string
-		if err := s.db.QueryRow(ctx, `SELECT id, api_key FROM apis WHERE user_id = $1 AND name = $2`, uid, name).Scan(&id, &key); err != nil {
+		if err := s.db.QueryRow(ctx, `SELECT id, api_key FROM apis WHERE team_id = $1 AND name = $2`, teamOf(uid), name).Scan(&id, &key); err != nil {
 			t.Fatalf("created row: %v", err)
 		}
 		t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM apis WHERE id = $1`, id) })
@@ -111,7 +111,7 @@ func TestReadApi(t *testing.T) {
 	if _, ok := out["rowsAffected"]; ok {
 		t.Fatalf("a read must not answer rowsAffected: %v", out)
 	}
-	if a, err := s.fetchApi(ctx, uid, id); err != nil || a.Kind != apiKindRead {
+	if a, err := s.fetchApi(ctx, teamOf(uid), id); err != nil || a.Kind != apiKindRead {
 		t.Fatalf("fetchApi kind = %v (%v)", a, err)
 	}
 
@@ -163,9 +163,9 @@ func TestReadApi(t *testing.T) {
 	sneakyKey := "test-sneaky-" + strconv.FormatInt(uid, 10)
 	var sneakyID int64
 	if err := s.db.QueryRow(ctx, `
-		INSERT INTO apis (name, title, description, sql, params, database_id, api_key, user_id)
+		INSERT INTO apis (name, title, description, sql, params, database_id, api_key, team_id)
 		VALUES ($5, 'Sneaky', '', $1, '[]', $2, $3, $4) RETURNING id`,
-		cte, dbID, sneakyKey, uid, sneaky).Scan(&sneakyID); err != nil {
+		cte, dbID, sneakyKey, teamOf(uid), sneaky).Scan(&sneakyID); err != nil {
 		t.Fatalf("insert sneaky api: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM apis WHERE id = $1`, sneakyID) })

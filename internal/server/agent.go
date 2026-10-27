@@ -82,6 +82,10 @@ type ChatMessage struct {
 	ToolCalls  []ChatToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
 	Name       string         `json:"name,omitempty"`
+	// UserID is who sent a user message (0 on every other message, and on
+	// one whose sender's account is gone). Stored with the transcript
+	// (llm_messages.user_id), never sent to the model.
+	UserID int64 `json:"-"`
 }
 
 // ChatToolCall is one assistant request to run a tool, exactly as the API
@@ -241,7 +245,7 @@ type deepInfraRequest struct {
 	ToolChoice string        `json:"tool_choice"`
 	Stream     bool          `json:"stream"`
 	// StreamOptions asks for the usage chunk at the end of the stream,
-	// which is what the per-user budget is charged from.
+	// which is what the per-team budget is charged from.
 	StreamOptions struct {
 		IncludeUsage bool `json:"include_usage"`
 	} `json:"stream_options"`
@@ -534,7 +538,7 @@ func readChatStream(r io.Reader) (ChatMessage, chatUsage, error) {
 // doesn't exist is empty, not an error.
 func (s *Server) loadChat(ctx context.Context, threadID int64) ([]ChatMessage, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT role, content, tool_calls, tool_call_id, name
+		SELECT role, content, tool_calls, tool_call_id, name, COALESCE(user_id, 0)
 		FROM llm_messages WHERE thread_id = $1 ORDER BY seq`, threadID)
 	if err != nil {
 		return nil, err
@@ -549,7 +553,7 @@ func (s *Server) loadChat(ctx context.Context, threadID int64) ([]ChatMessage, e
 		// the message shape doesn't use them.
 		var toolCalls json.RawMessage
 		var toolCallID, name *string
-		if err := rows.Scan(&m.Role, &m.Content, &toolCalls, &toolCallID, &name); err != nil {
+		if err := rows.Scan(&m.Role, &m.Content, &toolCalls, &toolCallID, &name, &m.UserID); err != nil {
 			return nil, err
 		}
 		if toolCalls != nil {
@@ -596,10 +600,14 @@ func (s *Server) saveChat(ctx context.Context, threadID int64, messages []ChatMe
 		if m.Name != "" {
 			name = &m.Name
 		}
+		var userID *int64
+		if m.UserID != 0 {
+			userID = &m.UserID
+		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO llm_messages (thread_id, seq, role, content, tool_calls, tool_call_id, name)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			threadID, i, m.Role, m.Content, toolCalls, toolCallID, name); err != nil {
+			INSERT INTO llm_messages (thread_id, seq, role, content, tool_calls, tool_call_id, name, user_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			threadID, i, m.Role, m.Content, toolCalls, toolCallID, name, userID); err != nil {
 			return err
 		}
 	}

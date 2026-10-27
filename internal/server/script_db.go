@@ -29,10 +29,10 @@ const (
 	scriptDBMaxRows = 10000
 )
 
-// scriptDBProvider gives one script run access to one user's databases.
+// scriptDBProvider gives one script run access to one team's databases.
 type scriptDBProvider struct {
 	s      *Server
-	userID int64
+	teamID int64
 }
 
 // Open resolves a database title to a live connection. The lookup is scoped to
@@ -43,7 +43,7 @@ func (p scriptDBProvider) Open(ctx context.Context, name string) (jsrun.DBHandle
 	if err != nil {
 		return nil, err
 	}
-	conn, err := p.s.connectDatabase(ctx, p.userID, id)
+	conn, err := p.s.connectDatabase(ctx, p.teamID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +83,7 @@ func (p scriptDBProvider) resolve(ctx context.Context, name string) (int64, erro
 
 func (p scriptDBProvider) idsByTitle(ctx context.Context, title string) ([]int64, error) {
 	rows, err := p.s.db.Query(ctx,
-		`SELECT id FROM databases WHERE user_id = $1 AND title = $2 ORDER BY id`, p.userID, title)
+		`SELECT id FROM databases WHERE team_id = $1 AND title = $2 ORDER BY id`, p.teamID, title)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +101,7 @@ func (p scriptDBProvider) idsByTitle(ctx context.Context, title string) ([]int64
 
 func (p scriptDBProvider) titles(ctx context.Context) ([]string, error) {
 	rows, err := p.s.db.Query(ctx,
-		`SELECT title FROM databases WHERE user_id = $1 ORDER BY title`, p.userID)
+		`SELECT title FROM databases WHERE team_id = $1 ORDER BY title`, p.teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -307,11 +307,11 @@ func uuidString(b [16]byte) string {
 // exec is refused outright.
 type dashboardDBProvider struct {
 	s      *Server
-	userID int64
+	teamID int64
 }
 
 func (p dashboardDBProvider) Open(ctx context.Context, name string) (jsrun.DBHandle, error) {
-	h, err := scriptDBProvider{s: p.s, userID: p.userID}.Open(ctx, name)
+	h, err := scriptDBProvider{s: p.s, teamID: p.teamID}.Open(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -338,13 +338,13 @@ func (d readOnlyDB) Exec(ctx context.Context, sql string, args ...any) (int64, e
 // through here, so a run can never end up with someone else's databases — or
 // with none. $storage is bound to scriptID's keys: a run always has a saved
 // script behind it. A nil event becomes the manual one.
-func (s *Server) scriptOptions(userID, scriptID int64, lim jsrun.Limits, event *jsrun.Event) jsrun.Options {
+func (s *Server) scriptOptions(teamID, scriptID int64, lim jsrun.Limits, event *jsrun.Event) jsrun.Options {
 	if event == nil {
 		event = &jsrun.Event{Type: "manual"}
 	}
 	return jsrun.Options{
-		Limits: lim, DB: scriptDBProvider{s: s, userID: userID},
+		Limits: lim, DB: scriptDBProvider{s: s, teamID: teamID},
 		Storage:     scriptStorageProvider{s: s, scriptID: scriptID},
-		Connections: connectionProvider{s: s, userID: userID}, Event: event,
+		Connections: connectionProvider{s: s, teamID: teamID}, Event: event,
 	}
 }

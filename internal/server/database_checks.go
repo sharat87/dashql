@@ -109,14 +109,14 @@ func (s *Server) databaseCheck(ctx context.Context, id int64) (*DatabaseCheck, e
 // testDatabase handles POST /api/databases/{id}/test: connect and ping now,
 // within databaseTestTimeout, record the outcome, and answer it. A
 // connection that fails or times out is still a successful test — 200 with
-// ok false and the error; another user's or a missing database is a 404.
+// ok false and the error; another team's or a missing database is a 404.
 func (s *Server) testDatabase(w http.ResponseWriter, r *http.Request) {
 	id, ok := idFromPath(w, r, "/api/databases/")
 	if !ok {
 		return
 	}
 	ctx := r.Context()
-	row, err := s.fetchDatabase(ctx, currentUser(r).ID, id)
+	row, err := s.fetchDatabase(ctx, currentTeam(r), id)
 	if err != nil {
 		writeErr(w, err)
 		return
