@@ -507,11 +507,17 @@ func (s *Server) connectDatabase(ctx context.Context, userID, id int64) (*pgx.Co
 // connectDatabaseRow dials a fetched database row and records the outcome
 // as its connection status, throttled (recordDatabaseCheck).
 func (s *Server) connectDatabaseRow(ctx context.Context, row *databaseRow) (*pgx.Conn, error) {
+	conn, err := row.dial(ctx)
+	s.recordDatabaseCheck(ctx, row.ID, err, false)
+	return conn, err
+}
+
+// dial connects to the row's database without recording anything — for
+// the connection test, which records its whole outcome once, ping included.
+func (row *databaseRow) dial(ctx context.Context) (*pgx.Conn, error) {
 	spec := databaseSpec{
 		Host: row.Host, Port: row.Port, Database: row.Database.Database,
 		User: row.User, Password: row.Password,
 	}
-	conn, err := spec.connect(ctx, row.Title)
-	s.recordDatabaseCheck(ctx, row.ID, err, false)
-	return conn, err
+	return spec.connect(ctx, row.Title)
 }

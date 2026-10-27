@@ -123,7 +123,9 @@ func (s *Server) testDatabase(w http.ResponseWriter, r *http.Request) {
 	}
 	tctx, cancel := context.WithTimeout(ctx, databaseTestTimeout)
 	defer cancel()
-	conn, err := s.connectDatabaseRow(tctx, row)
+	// Dialled without recording: a connect that worked is not the outcome
+	// until the ping has, and a test cut short records nothing at all.
+	conn, err := row.dial(tctx)
 	if err == nil {
 		if err = conn.Ping(tctx); err != nil {
 			err = fmt.Errorf("could not ping %q: %w", row.Title, err)

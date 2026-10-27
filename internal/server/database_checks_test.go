@@ -242,6 +242,45 @@ func TestDatabaseTestTimesOut(t *testing.T) {
 	}
 }
 
+// TestDatabaseTestCancelledRecordsNothing: a test whose request ends while
+// the ping hangs leaves the stored check alone — the connect that worked
+// before it is not recorded as "connected" over an earlier failure, since
+// the test never finished. DB-backed.
+func TestDatabaseTestCancelledRecordsNothing(t *testing.T) {
+	s, uid := newTestAgentServer(t)
+	ctx := context.Background()
+	addr := silentPostgres(t)
+	id := insertTestDatabaseTitled(t, s, uid, "Silent")
+	if _, err := s.db.Exec(ctx, `UPDATE databases SET host = $1, port = $2 WHERE id = $3`,
+		addr.IP.String(), addr.Port, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(ctx, `INSERT INTO database_checks (database_id, checked_at, error)
+		VALUES ($1, now() - interval '1 hour', 'old failure')`, id); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.databaseCheck(ctx, id)
+	if err != nil || before == nil {
+		t.Fatalf("seeded check: %+v %v", before, err)
+	}
+
+	// The request ends well inside databaseTestTimeout, during the ping.
+	rctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	rec := httptest.NewRecorder()
+	path := "/api/databases/" + strconv.FormatInt(id, 10) + "/test"
+	req := httptest.NewRequest(http.MethodPost, path, nil).WithContext(rctx)
+	s.routeDatabaseDetail(rec, withTestUser(req, uid))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a cancelled test: %d %s, want 503", rec.Code, rec.Body.String())
+	}
+
+	after, err := s.databaseCheck(ctx, id)
+	if err != nil || after == nil || after.Error == nil || *after.Error != "old failure" || !after.At.Equal(before.At) {
+		t.Fatalf("a cancelled test should leave the old failure %+v, got %+v (%v)", before, after, err)
+	}
+}
+
 // silentPostgres listens on a local port and speaks just enough of the
 // Postgres protocol to let a client connect — refusing SSL, accepting the
 // startup message with no password — and then never answers anything.
