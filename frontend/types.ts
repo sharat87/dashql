@@ -33,6 +33,16 @@ export interface Database {
 	dashboardCount: number
 	apiCount: number
 	scriptCount: number
+	// The last attempt at connecting to it — by any dashboard, script, API,
+	// console or a Test — null when there has been none.
+	lastCheck: DatabaseCheck | null
+}
+
+// One recorded connection attempt: when (ISO), and the error it failed with
+// (null when it connected).
+export interface DatabaseCheck {
+	at: string
+	error: string | null
 }
 
 // A connection is a named credential code uses as connection`Title`: a pasted

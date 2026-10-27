@@ -17,6 +17,7 @@ import type {
 	ConnectionProvider,
 	Dashboard,
 	Database,
+	DatabaseCheck,
 	InboundEmail,
 	RunOptions,
 	RunResult,
@@ -406,6 +407,17 @@ export async function updateDatabase(
 
 export async function deleteDatabase(id: number): Promise<void> {
 	await request<{ ok: true }>(`/api/databases/${id}`, { method: "DELETE" })
+}
+
+// testDatabase connects to a saved database now and records the outcome as
+// its status. A connection that fails still resolves, with the error.
+export async function testDatabase(id: number): Promise<DatabaseCheck> {
+	const d = await request<{
+		ok: boolean
+		error: string | null
+		checkedAt: string
+	}>(`/api/databases/${id}/test`, { method: "POST" })
+	return { at: d.checkedAt, error: d.error }
 }
 
 // --- connections -------------------------------------------------------------
