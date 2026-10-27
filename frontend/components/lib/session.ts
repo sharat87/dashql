@@ -13,6 +13,13 @@ export function useMe(): Me {
 	return me
 }
 
+// useCanEdit says whether the user may change the current team's things. A
+// viewer can look, run scripts and use dashboards, but the server refuses
+// every edit from them, so pages hide the controls that would be refused.
+export function useCanEdit(): boolean {
+	return useMe().team.role === "editor"
+}
+
 // memberLabel names a member by email, or "you" for the signed-in user;
 // null when there is no one to name (an account since deleted).
 export function memberLabel(

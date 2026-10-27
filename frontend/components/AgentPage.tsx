@@ -6,7 +6,7 @@ import { entities } from "./lib/entities"
 import { starters } from "./lib/examples"
 import { useDatabases } from "./SchemaPane"
 import { navigate } from "./lib/router"
-import { memberLabel, useMe } from "./lib/session"
+import { memberLabel, useCanEdit, useMe } from "./lib/session"
 import { relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
 import { useThread } from "./lib/useThread"
@@ -20,6 +20,7 @@ import { errorMessage } from "./lib/errors"
 // useThread; the edit pages' agent pane (EntityAgentPane) shares it.
 export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 	const me = useMe()
+	const canEdit = useCanEdit()
 	const [threads, setThreads] = useState<AgentThread[]>([])
 	const [threadsLoaded, setThreadsLoaded] = useState(false)
 	const [listError, setListError] = useState("")
@@ -153,10 +154,12 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 			>
 				<div class="d-flex align-items-center justify-content-between gap-2 p-3 pb-2">
 					<span class="small text-uppercase text-body-secondary">Threads</span>
-					<a role="button" class="btn-outline-primary small" href="/agent">
-						<i class="bi bi-plus-lg" />
-						New
-					</a>
+					{canEdit && (
+						<a role="button" class="btn-outline-primary small" href="/agent">
+							<i class="bi bi-plus-lg" />
+							New
+						</a>
+					)}
 				</div>
 				<div class="flex-fill overflow-auto px-2 pb-2 vstack gap-1">
 					{listError && (
@@ -166,7 +169,7 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 						<span class="small text-body-tertiary px-2">Loading…</span>
 					) : threads.length === 0 ? (
 						<p class="small text-body-tertiary px-2 mb-0">
-							No threads yet. Ask something to start one.
+							No threads yet.{canEdit && " Ask something to start one."}
 						</p>
 					) : (
 						threads.map((t) => (
@@ -205,15 +208,17 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 										{t.startedBy && ` · by ${memberLabel(t.startedBy, me)}`}
 									</div>
 								</a>
-								<button
-									type="button"
-									class="btn btn-link small text-body-tertiary flex-shrink-0"
-									aria-label="Delete thread"
-									title="Delete thread"
-									onClick={() => remove(t)}
-								>
-									<i class="bi bi-trash3" />
-								</button>
+								{canEdit && (
+									<button
+										type="button"
+										class="btn btn-link small text-body-tertiary flex-shrink-0"
+										aria-label="Delete thread"
+										title="Delete thread"
+										onClick={() => remove(t)}
+									>
+										<i class="bi bi-trash3" />
+									</button>
+								)}
 							</div>
 						))
 					)}
@@ -235,7 +240,11 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 						Threads
 					</button>
 					<span class="text-truncate fw-bold" style={{ minWidth: 0 }}>
-						{chat.thread ? chat.thread.title || "Untitled" : "New thread"}
+						{chat.thread
+							? chat.thread.title || "Untitled"
+							: canEdit
+								? "New thread"
+								: "No thread open"}
 					</span>
 				</div>
 				{chat.loading ? (

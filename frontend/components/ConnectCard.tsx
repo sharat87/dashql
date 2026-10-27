@@ -10,6 +10,7 @@ import {
 } from "./lib/api"
 import { connectionIcon, SharedAccount, sharedAccount } from "./lib/connections"
 import { errorMessage } from "./lib/errors"
+import { useCanEdit } from "./lib/session"
 
 // ConnectCard is what the agent's request_connection call looks like in the
 // chat: the way to set up the one connection it named. Nothing about it is
@@ -19,7 +20,8 @@ import { errorMessage } from "./lib/errors"
 //
 // An OAuth provider is a button that leaves for the provider's consent page
 // and comes back to this page. An API key is a field posted straight to the
-// server: the key never enters the conversation.
+// server: the key never enters the conversation. A viewer can't make one,
+// so they see only whether it exists.
 export function ConnectCard({
 	title,
 	provider,
@@ -27,6 +29,7 @@ export function ConnectCard({
 	title: string
 	provider: string
 }) {
+	const canEdit = useCanEdit()
 	const [list, setList] = useState<ConnectionList | null>(null)
 	const [error, setError] = useState("")
 	const [secret, setSecret] = useState("")
@@ -76,6 +79,14 @@ export function ConnectCard({
 					Connected{existing.account ? ` as ${existing.account}` : ""}
 				</div>
 				<SharedAccount others={sharedAccount(list.connections, existing)} />
+			</div>,
+		)
+	}
+
+	if (!canEdit) {
+		return frame(
+			<div class="small text-body-secondary">
+				Not connected yet. An editor of this team can set it up.
 			</div>,
 		)
 	}

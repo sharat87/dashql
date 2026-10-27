@@ -320,7 +320,8 @@ func (s *Server) startConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 // The `state` is its authorization: one-shot, ten minutes, and good only for
 // the signed-in user who started the flow — so a callback URL replayed, or
 // fed to another account, connects nothing. The connection is written into
-// the team the flow was started for, while the user is still a member of it.
+// the team the flow was started for, while the user is still an editor of it
+// (start is editor-only; a demotion in between voids the flow).
 func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 	fail := func(msg string) {
 		http.Redirect(w, r, "/connections?error="+url.QueryEscape(msg), http.StatusFound)
@@ -336,7 +337,7 @@ func (s *Server) finishConnectionOAuth(w http.ResponseWriter, r *http.Request) {
 	err := s.db.QueryRow(ctx, `
 		DELETE FROM connection_oauth_states
 		WHERE state_hash = $1 AND user_id = $2 AND expires_at > NOW()
-		  AND team_id IN (SELECT team_id FROM team_members WHERE user_id = $2)
+		  AND team_id IN (SELECT team_id FROM team_members WHERE user_id = $2 AND role = 'editor')
 		RETURNING provider, title, connection_id, return_to, team_id`,
 		tokenHash(r.URL.Query().Get("state")), uid,
 	).Scan(&providerID, &title, &connectionID, &returnTo, &tid)

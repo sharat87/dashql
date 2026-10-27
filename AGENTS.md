@@ -167,6 +167,33 @@ work.
   unverified session) and switches the browser to the team. A send failure
   is a `500` and leaves no invite. The sidebar's team switcher shows only
   for a user in more than one team.
+- **Roles are enforced in one place** (`roles.go`). `ServeHTTP` sends every
+  state-changing `/api/` call (`isStateChanging`) from a session through
+  `requireEditor` — a viewer gets `403 {"error":"only an editor of this team
+  can do that"}` before any handler runs — unless `viewerMayCall` lets it
+  through: running what is saved (`POST /api/scripts/{id}/run`,
+  `/api/dashboards/{id}/run`, `/export`, `/action`), the DDL read `POST
+  /api/databases/schema`, and the calls that aren't about the current
+  team's work (`teamlessWrites`: auth, creating and switching teams,
+  leaving, invites). So a new write endpoint is editor-only by default;
+  letting a viewer call it means adding it there. `roles_test.go` keeps the
+  list honest: `writeRoutes` names every write route and whether a viewer
+  may call it, `TestViewerRefusedEveryWrite` walks them as a viewer (each a
+  403 that changed nothing), and `TestEveryRouteIsClassified` parses the
+  package for every `"/api/…"` literal and every `HasSuffix(r.URL.Path, …)`
+  and fails on one no listed route mentions — add a route to `writeRoutes`
+  or `readRoutes` when you add an endpoint. The one GET that writes, the
+  OAuth callback, finishes a flow only while its starter is still an editor
+  of its team. Reads are open to every member, narrowed for a viewer where
+  the answer is a credential or config they can't use: an API's `apiKey` is
+  omitted, and a database is only `{id, title, counts, lastCheck}` (no
+  `host`, `port`, `database`, `user`; `Database.forViewer`). Check the role
+  in a handler with `isEditor`/`requireEditor`; it isn't in the request
+  context. The client reads it from `/api/auth/me` (`useCanEdit`,
+  `lib/session.ts`) and hides what a viewer can't do: create, edit and
+  delete controls, the Form tab, the agent's input, the console, database
+  and connection management, the API key. Code and transcripts stay
+  readable.
 - Email verification: a new signup gets a session immediately but is gated —
   while `users.email_verified_at` is NULL, every `/api/*` call except
   `me`/`logout`/`resend-verification` returns `403 {"error":"email not
@@ -204,6 +231,10 @@ work.
   and `TestUnknownAPIPathIsJSON404` (session_test.go) pin this.
 - Auth'd endpoints return `401` when signed out; the client bounces to
   `/login`.
+- A write a viewer may not make is a `403` `{"error":"only an editor of
+  this team can do that"}`, whatever the id (see *Auth*, `roles.go`). For a
+  viewer, `GET /api/apis/{id}` carries no `apiKey`, and `GET
+  /api/databases[/{id}]` no `host`, `port`, `database` or `user`.
 - `POST /api/q/{name}` (the public API, read or write) authenticates by Bearer key
   first — the api row is looked up by the key, then the name is
   compared — so a missing/wrong key is `401` for every name (no
@@ -433,8 +464,8 @@ work.
   the code returned (`dashboardWidget.MarshalJSON`): a table's `db`, `sql`
   and action statements never leave the server — the page gets `id`,
   `canDelete`, `canEdit`, `edit` and `buttons` (the labels). (The same GET still carries the
-  dashboard's `code`, which holds all of it; that is the next thing to
-  withhold from a viewer who may not edit.) The widget also carries `edit`, which is
+  dashboard's `code`, which holds all of it — a viewer reads code too, by
+  design.) The widget also carries `edit`, which is
   derived, never authored: the update's `$names` before `WHERE`, which are
   the edit form's fields. The view shows a checkbox column and, at `lg`
   width, per-row buttons (one-click actions, edit, delete). On a phone you

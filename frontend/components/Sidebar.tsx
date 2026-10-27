@@ -3,6 +3,7 @@ import { useState } from "preact/hooks"
 import type { AgentThread, Me, ThreadFocus } from "../types"
 import { listApis, listDashboards, listScripts, switchTeam } from "./lib/api"
 import { errorMessage } from "./lib/errors"
+import { useCanEdit } from "./lib/session"
 import { useLogout } from "./lib/useLogout"
 import { entities } from "./lib/entities"
 import { detailRoute } from "./lib/slug"
@@ -331,7 +332,7 @@ interface SidebarItem {
 // section's list page, carrying a chevron so it reads as clickable), a "new"
 // action, and the items themselves once loaded. Dashboards, Scripts and APIs
 // all render through this — see the Sidebar doc comment above for why
-// Databases doesn't.
+// Databases doesn't. A viewer gets no "new" action.
 function SidebarSection({
 	title,
 	titleHref,
@@ -351,6 +352,7 @@ function SidebarSection({
 	emptyText: string
 	items: SidebarItem[]
 }) {
+	const canEdit = useCanEdit()
 	return (
 		<div class="vstack gap-1 mt-2 flex-shrink-0">
 			<div class="d-flex align-items-center">
@@ -365,7 +367,7 @@ function SidebarSection({
 					<i class="bi bi-chevron-right" />
 				</a>
 				<span class="flex-grow-1" />
-				<LinkButton href={newHref} label={newLabel} />
+				{canEdit && <LinkButton href={newHref} label={newLabel} />}
 			</div>
 			{!loaded ? (
 				<span class="small text-body-tertiary ps-2">Loading…</span>

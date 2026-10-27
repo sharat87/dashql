@@ -13,6 +13,7 @@ import {
 	useConfirmDiscard,
 } from "./EditSidebar"
 import { deleteApi, getApi, listApiCalls, regenerateApiKey } from "./lib/api"
+import { useCanEdit } from "./lib/session"
 import { formatDateTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
 import { useLoad } from "./lib/useLoad"
@@ -100,6 +101,7 @@ function Header({
 	editing: boolean
 	onClose: (e: Event) => void
 }) {
+	const canEdit = useCanEdit()
 	return (
 		<header class="vstack gap-1">
 			<div class="d-flex flex-wrap align-items-center gap-2">
@@ -111,12 +113,14 @@ function Header({
 					editHref={`/apis/${api.id}/edit`}
 					onClose={onClose}
 				/>
-				<DeleteButton
-					confirm="Delete this API?"
-					onDelete={() => deleteApi(api.id)}
-					to="/apis"
-					class="btn btn-outline-danger small"
-				/>
+				{canEdit && (
+					<DeleteButton
+						confirm="Delete this API?"
+						onDelete={() => deleteApi(api.id)}
+						to="/apis"
+						class="btn btn-outline-danger small"
+					/>
+				)}
 			</div>
 			{api.description && (
 				<p class="text-body-secondary mb-0 text-break">{api.description}</p>
@@ -144,7 +148,9 @@ function EndpointDetail({
 	// A regenerated key replaces the row's in place.
 	onKey: (apiKey: string) => void
 }) {
-	// The key as stored — a regenerate swaps it for a new one in place.
+	// The key as stored — a regenerate swaps it for a new one in place. A
+	// viewer is never sent it, so they see neither it nor a way to replace it.
+	const canEdit = useCanEdit()
 	const apiKey = api.apiKey ?? ""
 	const [regenerating, setRegenerating] = useState(false)
 
@@ -190,40 +196,42 @@ function EndpointDetail({
 				</div>
 			</section>
 
-			<section class="vstack gap-2">
-				<h2 class="h5 mb-0">API key</h2>
-				{apiKey ? (
-					<>
+			{canEdit && (
+				<section class="vstack gap-2">
+					<h2 class="h5 mb-0">API key</h2>
+					{apiKey ? (
+						<>
+							<p class="text-body-secondary small mb-0">
+								Anyone holding this key can {reads ? "read" : "write"} through
+								this endpoint.
+							</p>
+							<div class="d-flex align-items-center gap-2">
+								<code class="text-break flex-grow-1">{apiKey}</code>
+								<CopyButton text={apiKey} />
+							</div>
+						</>
+					) : (
 						<p class="text-body-secondary small mb-0">
-							Anyone holding this key can {reads ? "read" : "write"} through
-							this endpoint.
+							No API key — this endpoint answers 401 until you make one.
 						</p>
-						<div class="d-flex align-items-center gap-2">
-							<code class="text-break flex-grow-1">{apiKey}</code>
-							<CopyButton text={apiKey} />
-						</div>
-					</>
-				) : (
-					<p class="text-body-secondary small mb-0">
-						No API key — this endpoint answers 401 until you make one.
-					</p>
-				)}
-				<div>
-					<button
-						type="button"
-						class="btn btn-outline-secondary"
-						disabled={regenerating}
-						onClick={() => void handleRegenerate()}
-					>
-						<i class="bi bi-arrow-repeat" />
-						{regenerating
-							? "Regenerating…"
-							: apiKey
-								? "Regenerate key"
-								: "Create key"}
-					</button>
-				</div>
-			</section>
+					)}
+					<div>
+						<button
+							type="button"
+							class="btn btn-outline-secondary"
+							disabled={regenerating}
+							onClick={() => void handleRegenerate()}
+						>
+							<i class="bi bi-arrow-repeat" />
+							{regenerating
+								? "Regenerating…"
+								: apiKey
+									? "Regenerate key"
+									: "Create key"}
+						</button>
+					</div>
+				</section>
+			)}
 
 			<section class="vstack gap-2">
 				<h2 class="h5 mb-0">Example</h2>

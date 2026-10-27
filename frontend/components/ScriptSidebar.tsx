@@ -57,6 +57,7 @@ export function ScriptSidebar({
 				bodyClass: "container py-4",
 				children: <SandboxDocs />,
 			}}
+			source={script?.code ?? ""}
 			form={(active) => (
 				<ScriptForm script={script} active={active} onDirty={onDirty} />
 			)}

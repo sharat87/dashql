@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { AgentPendingQuery, ChatMessage } from "../types"
 import { ConnectCard } from "./ConnectCard"
-import { memberLabel, useMe } from "./lib/session"
+import { memberLabel, useCanEdit, useMe } from "./lib/session"
 import { formatAndHighlightSql } from "./lib/sql"
 import { Markdown } from "./Markdown"
 
@@ -51,7 +51,8 @@ interface AgentChatProps {
 // pinned composer at the bottom. The transcript, the tool loop, and the
 // sending/error state live in useThread (held by the page, so they survive
 // tab switches); this component only renders what it's told. The pendingApproval
-// approval list is the one interactive element beyond the composer.
+// approval list is the one interactive element beyond the composer. A viewer
+// reads the transcript only: no composer, no verdicts, no Stop.
 export function AgentChat({
 	messages,
 	senders,
@@ -71,6 +72,7 @@ export function AgentChat({
 	focusInfo,
 }: AgentChatProps) {
 	const me = useMe()
+	const canEdit = useCanEdit()
 	const textareaRef = useRef<HTMLTextAreaElement>(null)
 	const threadRef = useRef<HTMLDivElement>(null)
 
@@ -131,7 +133,11 @@ export function AgentChat({
 				ref={threadRef}
 				class="flex-grow-1 min-h-0 overflow-y-auto px-3 py-3 vstack gap-2"
 			>
-				{messages.length === 0 && !sending ? (
+				{messages.length === 0 && !sending && !canEdit ? (
+					<p class="text-body-secondary small mb-0">
+						No conversation here yet.
+					</p>
+				) : messages.length === 0 && !sending ? (
 					<>
 						<p class="text-body-secondary small mb-0">{intro}</p>
 						{starters && starters.length > 0 && (
@@ -188,6 +194,7 @@ export function AgentChat({
 						key={pendingApproval.map((q) => q.toolCallId).join(",")}
 						queries={pendingApproval}
 						busy={sending}
+						canEdit={canEdit}
 						onSubmitApprovals={onSubmitApprovals}
 						onDenyAll={onDenyAll}
 					/>
@@ -221,33 +228,41 @@ export function AgentChat({
 						)}
 					</div>
 				)}
-				<div class="d-flex gap-2 p-3 align-items-start">
-					<textarea
-						ref={textareaRef}
-						class="form-control flex-grow-1"
-						rows={2}
-						style={{ maxHeight: "25dvh", overflowY: "auto", resize: "none" }}
-						onInput={(e) => autogrow(e.currentTarget)}
-						disabled={!!pendingApproval}
-						placeholder={
-							pendingApproval ? "Waiting for your approval above…" : placeholder
-						}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" && !e.shiftKey) {
-								e.preventDefault()
-								submit()
+				{!canEdit ? (
+					<p class="small text-body-secondary mb-0 p-3">
+						Viewers can read the team's agent chats but can't post.
+					</p>
+				) : (
+					<div class="d-flex gap-2 p-3 align-items-start">
+						<textarea
+							ref={textareaRef}
+							class="form-control flex-grow-1"
+							rows={2}
+							style={{ maxHeight: "25dvh", overflowY: "auto", resize: "none" }}
+							onInput={(e) => autogrow(e.currentTarget)}
+							disabled={!!pendingApproval}
+							placeholder={
+								pendingApproval
+									? "Waiting for your approval above…"
+									: placeholder
 							}
-						}}
-					/>
-					<button
-						type="button"
-						class="btn btn-primary text-nowrap"
-						disabled={!sending && !!pendingApproval}
-						onClick={() => (sending ? onStop() : submit())}
-					>
-						<i class={`bi ${sending ? "bi-stop-fill" : "bi-send"}`} />
-					</button>
-				</div>
+							onKeyDown={(e) => {
+								if (e.key === "Enter" && !e.shiftKey) {
+									e.preventDefault()
+									submit()
+								}
+							}}
+						/>
+						<button
+							type="button"
+							class="btn btn-primary text-nowrap"
+							disabled={!sending && !!pendingApproval}
+							onClick={() => (sending ? onStop() : submit())}
+						>
+							<i class={`bi ${sending ? "bi-stop-fill" : "bi-send"}`} />
+						</button>
+					</div>
+				)}
 			</div>
 		</div>
 	)
@@ -257,15 +272,18 @@ export function AgentChat({
 // It shows every call the agent wants to make with a checkbox each, so the user
 // checks the ones to allow and submits once. While a submit is in flight (busy)
 // the whole card flips to a working state — spinner + message — so it's obvious
-// something is happening, instead of a frozen disabled button.
+// something is happening, instead of a frozen disabled button. A viewer sees
+// the calls but no checkboxes or verdict buttons: only an editor decides.
 function ApprovalList({
 	queries,
 	busy,
+	canEdit,
 	onSubmitApprovals,
 	onDenyAll,
 }: {
 	queries: AgentPendingQuery[]
 	busy: boolean
+	canEdit: boolean
 	onSubmitApprovals: (approvedIds: ReadonlySet<string>) => void
 	onDenyAll: (reason: string) => void
 }) {
@@ -315,37 +333,42 @@ function ApprovalList({
 					<div class="d-flex align-items-center gap-2 small text-body-secondary mb-1">
 						<i class="bi bi-shield-lock" />
 						<span>
-							I want to run {queries.length > 1 ? "these" : "this"} — check what
-							to approve:
+							{canEdit
+								? `I want to run ${queries.length > 1 ? "these" : "this"} — check what to approve:`
+								: `Waiting for an editor to approve ${queries.length > 1 ? "these" : "this"}:`}
 						</span>
 					</div>
 
 					<div class="vstack gap-2 mb-2">
-						<label
-							class="form-check d-flex align-items-center gap-2 mb-0"
-							style={{ cursor: "pointer" }}
-						>
-							<input
-								type="checkbox"
-								class="form-check-input mt-0"
-								checked={allChecked}
-								onChange={(e) =>
-									toggleAll((e.target as HTMLInputElement).checked)
-								}
-							/>
-							<span class="small fw-bold text-body-secondary">
-								All {queries.length}
-							</span>
-						</label>
+						{canEdit && (
+							<label
+								class="form-check d-flex align-items-center gap-2 mb-0"
+								style={{ cursor: "pointer" }}
+							>
+								<input
+									type="checkbox"
+									class="form-check-input mt-0"
+									checked={allChecked}
+									onChange={(e) =>
+										toggleAll((e.target as HTMLInputElement).checked)
+									}
+								/>
+								<span class="small fw-bold text-body-secondary">
+									All {queries.length}
+								</span>
+							</label>
+						)}
 						{queries.map((q) => (
 							<div key={q.toolCallId} class="border rounded px-2 py-1 bg-body">
 								<label
 									class="form-check d-flex align-items-start gap-2 mb-1"
-									style={{ cursor: "pointer" }}
+									style={canEdit ? { cursor: "pointer" } : undefined}
 								>
 									<input
 										type="checkbox"
 										class="form-check-input mt-1"
+										hidden={!canEdit}
+										disabled={!canEdit}
 										checked={checked.has(q.toolCallId)}
 										onChange={() => toggleOne(q.toolCallId)}
 									/>
@@ -382,7 +405,7 @@ function ApprovalList({
 						))}
 					</div>
 
-					{!denying ? (
+					{!canEdit ? null : !denying ? (
 						<div class="d-flex flex-wrap gap-2">
 							<button
 								type="button"

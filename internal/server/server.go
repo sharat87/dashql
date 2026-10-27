@@ -138,6 +138,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "email not verified")
 		return
 	}
+	// A viewer changes nothing (roles.go). Public writes have no session
+	// and authorize themselves.
+	if currentUser(r) != nil && isStateChanging(r) && !viewerMayCall(r) && !s.requireEditor(w, r) {
+		return
+	}
 
 	switch {
 	case r.URL.Path == "/api/health":

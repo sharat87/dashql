@@ -345,6 +345,18 @@ between them in the sidebar. The agent's chats belong to the team too:
 every member sees every thread, who started it and who said what, and any
 editor can carry one on.
 
+**Editors** can do everything. **Viewers** can see and run everything but
+change nothing: they open dashboards, scripts and APIs and read their code,
+runs, logs and versions; run scripts; use a dashboard's tables, including
+its row actions (delete, edit, one-click buttons); see databases and
+connections by name and status; and read the agent's chats. They can't
+create, edit, rename or delete anything, use a database's SQL console, test
+a database or see its connection settings, add or reconnect a connection,
+see or regenerate an API key, set a script's `$storage`, mint an email
+address for a script, talk to the agent or manage members. The server
+enforces it — a viewer's attempt is refused with a 403 — and the UI hides
+the controls.
+
 Signup is open to anyone. A new account can do nothing until it verifies its
 email: every API call except "who am I", sign out and resend is refused.
 Forgot-password

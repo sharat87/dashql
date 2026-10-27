@@ -76,6 +76,7 @@ export function DashboardSidebar({
 					/>
 				),
 			}}
+			source={dashboard?.code ?? ""}
 			form={(active) => (
 				<DashboardForm
 					dashboard={dashboard}

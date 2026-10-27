@@ -19,18 +19,26 @@ import (
 // APIs run against. The app's own config DB (DB_URL) is not one of these —
 // this is the set of *target* databases the owner reaches through DashQL.
 type Database struct {
-	ID             int64  `json:"id"`
-	Title          string `json:"title"`
-	Host           string `json:"host"`
-	Port           int    `json:"port"`
-	Database       string `json:"database"`
-	User           string `json:"user"`
+	ID    int64  `json:"id"`
+	Title string `json:"title"`
+	// The connection settings, absent for a viewer (forViewer).
+	Host           string `json:"host,omitempty"`
+	Port           int    `json:"port,omitempty"`
+	Database       string `json:"database,omitempty"`
+	User           string `json:"user,omitempty"`
 	DashboardCount int    `json:"dashboardCount"` // only populated by listDatabases
 	ApiCount       int    `json:"apiCount"`       // only populated by listDatabases
 	ScriptCount    int    `json:"scriptCount"`    // only populated by listDatabases
 	// LastCheck is the last recorded attempt at connecting (database_checks),
 	// null when there has been none.
 	LastCheck *DatabaseCheck `json:"lastCheck"`
+}
+
+// forViewer is what a viewer sees of a database: its title, usage and
+// status, never where it is or who it connects as (roles.go).
+func (d Database) forViewer() Database {
+	d.Host, d.Port, d.Database, d.User = "", 0, "", ""
+	return d
 }
 
 // databaseRow is the storage row plus its password, decrypted (never
@@ -258,6 +266,11 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if !s.isEditor(r) {
+		for i := range list {
+			list[i] = list[i].forViewer()
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"databases": list})
 }
 
@@ -324,7 +337,11 @@ func (s *Server) getDatabase(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"database": row.Database})
+	d := row.Database
+	if !s.isEditor(r) {
+		d = d.forViewer()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"database": d})
 }
 
 // updateDatabase handles PUT /api/databases/{id}.

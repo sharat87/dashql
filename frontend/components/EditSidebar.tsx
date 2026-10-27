@@ -5,6 +5,7 @@ import { EntityAgentPane } from "./EntityAgentPane"
 import { announceChanged } from "./lib/api"
 import { errorMessage } from "./lib/errors"
 import { navigate } from "./lib/router"
+import { useCanEdit } from "./lib/session"
 import { Tabs } from "./Tabs"
 
 // The shape every entity page with an agent shares (dashboards, scripts,
@@ -61,6 +62,9 @@ export function SidebarPage({
 // `prompt` is a message the page hands the agent (a run's "Send to agent", a
 // failed save's "Fix it"): it switches to the Agent tab and is sent once,
 // then onPromptSent clears it. `form` is told whether its tab is showing.
+// A viewer can't save, so the form gives way to a read-only Code tab
+// showing `source` (the saved code), open first, and the agent's threads
+// can be read but not posted to (AgentChat).
 export function EntitySidebar({
 	focus,
 	editHref,
@@ -71,6 +75,7 @@ export function EntitySidebar({
 	onPromptSent,
 	reference,
 	form,
+	source,
 }: {
 	focus: ThreadFocus
 	editHref: (id: number) => string
@@ -81,8 +86,12 @@ export function EntitySidebar({
 	onPromptSent?: () => void
 	reference: { label: string; bodyClass: string; children: ComponentChildren }
 	form: (active: boolean) => ComponentChildren
+	source: string
 }) {
-	const [tab, setTab] = useState<"agent" | "reference" | "form">("agent")
+	const canEdit = useCanEdit()
+	const [tab, setTab] = useState<"agent" | "reference" | "form">(
+		canEdit ? "agent" : "form",
+	)
 	useEffect(() => {
 		if (prompt) setTab("agent")
 	}, [prompt])
@@ -109,19 +118,31 @@ export function EntitySidebar({
 					),
 				},
 				{ key: "reference", ...reference },
-				{
-					key: "form",
-					label: "Form",
-					bodyClass: "container py-4",
-					children: form(tab === "form"),
-				},
+				canEdit
+					? {
+							key: "form",
+							label: "Form",
+							bodyClass: "container py-4",
+							children: form(tab === "form"),
+						}
+					: {
+							key: "form",
+							label: "Code",
+							bodyClass: "container py-4",
+							children: (
+								<pre class="bg-body-secondary rounded p-3 font-monospace small overflow-auto mb-0">
+									{source}
+								</pre>
+							),
+						},
 			]}
 		/>
 	)
 }
 
 // EditToggle is the page header's Edit button: it opens the sidebar, and
-// while it is open it is Done, which closes it.
+// while it is open it is Done, which closes it. A viewer gets Code instead:
+// the same sidebar, read-only.
 export function EditToggle({
 	editing,
 	viewHref,
@@ -133,6 +154,20 @@ export function EditToggle({
 	editHref: string
 	onClose: (e: Event) => void
 }) {
+	const canEdit = useCanEdit()
+	if (!canEdit) {
+		return editing ? (
+			<a role="button" class="btn-outline-secondary small" href={viewHref}>
+				<i class="bi bi-x-lg" />
+				Close code
+			</a>
+		) : (
+			<a role="button" class="btn-outline-secondary small" href={editHref}>
+				<i class="bi bi-code-slash" />
+				Code
+			</a>
+		)
+	}
 	return editing ? (
 		<a
 			role="button"

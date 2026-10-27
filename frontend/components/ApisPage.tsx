@@ -1,4 +1,5 @@
 import { listApis } from "./lib/api"
+import { useCanEdit } from "./lib/session"
 import { usePageTitle } from "./lib/title"
 import { useLoad } from "./lib/useLoad"
 
@@ -10,6 +11,7 @@ export function ApisPage() {
 	const list = useLoad(listApis, "Failed to load APIs")
 	const apis = list.data ?? []
 	const { loaded } = list
+	const canEdit = useCanEdit()
 	const error = list.error || list.stale
 
 	return (
@@ -21,10 +23,12 @@ export function ApisPage() {
 						Endpoints your other apps can call to read or write data.
 					</p>
 				</div>
-				<a role="button" class="btn-primary small" href="/apis/new">
-					<i class="bi bi-plus-lg" />
-					New API
-				</a>
+				{canEdit && (
+					<a role="button" class="btn-primary small" href="/apis/new">
+						<i class="bi bi-plus-lg" />
+						New API
+					</a>
+				)}
 			</header>
 
 			{error && <div class="alert alert-danger py-2 mb-0 small">{error}</div>}
@@ -33,7 +37,8 @@ export function ApisPage() {
 				<p class="text-body-tertiary small mb-0">Loading…</p>
 			) : apis.length === 0 ? (
 				<p class="text-body-secondary mb-0">
-					No APIs yet. <a href="/apis/new">Create your first endpoint</a>.
+					No APIs yet.{" "}
+					{canEdit && <a href="/apis/new">Create your first endpoint</a>}
 				</p>
 			) : (
 				<div class="table-responsive">
@@ -68,7 +73,11 @@ export function ApisPage() {
 										{!q.hasApiKey && (
 											<span
 												class="text-warning-emphasis ms-2"
-												title="No API key — regenerate one on the API page"
+												title={
+													canEdit
+														? "No API key — regenerate one on the API page"
+														: "No API key"
+												}
 											>
 												<i class="bi bi-exclamation-triangle" /> no key
 											</span>

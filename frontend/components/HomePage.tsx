@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact"
 import type { Script } from "../types"
 import { listDashboards, listScripts } from "./lib/api"
+import { useCanEdit } from "./lib/session"
 import { detailRoute } from "./lib/slug"
 import { formatDateTime, relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
@@ -181,6 +182,7 @@ function Section({
 	inRow?: boolean
 	children: ComponentChildren
 }) {
+	const canEdit = useCanEdit()
 	return (
 		<section
 			class="vstack gap-2"
@@ -196,7 +198,7 @@ function Section({
 						title
 					)}
 				</h2>
-				{newHref && (
+				{newHref && canEdit && (
 					<a role="button" class="btn-outline-secondary small" href={newHref}>
 						<i class="bi bi-plus-lg" />
 						{newLabel}
@@ -210,8 +212,9 @@ function Section({
 
 // One failing script: its name, when the run failed, the run's error (first
 // line), and the two ways forward — look at the runs, or hand the failed run
-// to the agent to fix.
+// to the agent to fix (an editor's only: a viewer can't post to the agent).
 function FailingScript({ script }: { script: Script }) {
+	const canEdit = useCanEdit()
 	const run = script.lastRun
 	if (!run) return null
 	const firstLine = run.error.split("\n", 1)[0]
@@ -239,14 +242,16 @@ function FailingScript({ script }: { script: Script }) {
 					</code>
 				)}
 			</div>
-			<a
-				role="button"
-				class="btn-outline-primary small"
-				href={`/scripts/${script.id}/edit?fix=${run.id}`}
-			>
-				<i class="bi bi-stars" />
-				Fix with agent
-			</a>
+			{canEdit && (
+				<a
+					role="button"
+					class="btn-outline-primary small"
+					href={`/scripts/${script.id}/edit?fix=${run.id}`}
+				>
+					<i class="bi bi-stars" />
+					Fix with agent
+				</a>
+			)}
 		</div>
 	)
 }

@@ -83,10 +83,12 @@ export interface Param {
 export interface Database {
 	id: number
 	title: string
-	host: string
-	port: number
-	database: string
-	user: string
+	// Where it connects: absent for a viewer, who sees only the name and
+	// status.
+	host?: string
+	port?: number
+	database?: string
+	user?: string
 	dashboardCount: number
 	apiCount: number
 	scriptCount: number
