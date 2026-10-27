@@ -19,7 +19,7 @@ func TestCodeVersions(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	insertTestDatabase(t, s, uid)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 
 	code1 := "function main() { console.log('v1') }"
 	r := tg.execute(ctx, threadCall("1", "create_script", map[string]any{"title": "Hist", "code": code1}))
@@ -27,7 +27,7 @@ func TestCodeVersions(t *testing.T) {
 		t.Fatalf("create: %q", r)
 	}
 	var scriptID int64
-	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE user_id = $1 AND title = 'Hist'`, uid).Scan(&scriptID); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE team_id = $1 AND title = 'Hist'`, teamOf(uid)).Scan(&scriptID); err != nil {
 		t.Fatalf("created row: %v", err)
 	}
 
@@ -72,12 +72,9 @@ func TestCodeVersions(t *testing.T) {
 
 	// Another user's entity.
 	var uid2 int64
-	if err := s.db.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
-		fmt.Sprintf("test-cv-other-%d@dashql.local", time.Now().UnixNano())).Scan(&uid2); err != nil {
-		t.Fatalf("create other user: %v", err)
-	}
+	uid2 = insertTestUser(t, s.db, fmt.Sprintf("test-cv-other-%d@dashql.local", time.Now().UnixNano()), "x", false)
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM users WHERE id = $1`, uid2) })
-	tg2 := &threadTarget{s: s, userID: uid2}
+	tg2 := &threadTarget{s: s, teamID: teamOf(uid2), userID: uid2}
 	if r := tg2.execute(ctx, threadCall("7", "get_code_history", map[string]any{"kind": "script", "id": scriptID})); !strings.HasPrefix(r, "error: no script with that id") {
 		t.Fatalf("other user's history: %q", r)
 	}
@@ -103,7 +100,7 @@ func TestCodeVersions(t *testing.T) {
 		t.Fatalf("create dashboard: %q", r)
 	}
 	var dashID int64
-	if err := s.db.QueryRow(ctx, `SELECT id FROM dashboards WHERE user_id = $1 AND title = 'CV Dash'`, uid).Scan(&dashID); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT id FROM dashboards WHERE team_id = $1 AND title = 'CV Dash'`, teamOf(uid)).Scan(&dashID); err != nil {
 		t.Fatalf("created dashboard row: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM dashboards WHERE id = $1`, dashID) })
@@ -112,13 +109,13 @@ func TestCodeVersions(t *testing.T) {
 	}
 
 	// SQL that verifies (prepares) fine but is never actually run — $id AND
-	// a never-matching user_id keeps this safe even if something did execute it.
-	r = tg.execute(ctx, threadCall("11", "create_api", map[string]any{"name": "cv-api", "title": "CV Api", "database": testDBTitle, "sql": "DELETE FROM apis WHERE id = $id AND user_id = -1"}))
+	// a never-matching team_id keeps this safe even if something did execute it.
+	r = tg.execute(ctx, threadCall("11", "create_api", map[string]any{"name": "cv-api", "title": "CV Api", "database": testDBTitle, "sql": "DELETE FROM apis WHERE id = $id AND team_id = -1"}))
 	if !strings.HasPrefix(r, "ok: created api ") {
 		t.Fatalf("create api: %q", r)
 	}
 	var apiID int64
-	if err := s.db.QueryRow(ctx, `SELECT id FROM apis WHERE user_id = $1 AND name = 'cv-api'`, uid).Scan(&apiID); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT id FROM apis WHERE team_id = $1 AND name = 'cv-api'`, teamOf(uid)).Scan(&apiID); err != nil {
 		t.Fatalf("created api row: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM apis WHERE id = $1`, apiID) })

@@ -36,10 +36,10 @@ func insertTestDatabaseTitled(t *testing.T, s *Server, userID int64, title strin
 
 	var id int64
 	err = s.db.QueryRow(context.Background(), `
-		INSERT INTO databases (title, host, port, database, "user", password, user_id)
+		INSERT INTO databases (title, host, port, database, "user", password, team_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING id
-	`, title, host, port, db, user, mustSealSecret(t, pass), userID).Scan(&id)
+	`, title, host, port, db, user, mustSealSecret(t, pass), teamOf(userID)).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert database: %v", err)
 	}
@@ -263,7 +263,7 @@ func TestRenameDatabaseRewritesDashboardCode(t *testing.T) {
 	id := created.Dashboard.ID
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id) })
 
-	drow, err := s.fetchDatabase(context.Background(), uid, dbID)
+	drow, err := s.fetchDatabase(context.Background(), teamOf(uid), dbID)
 	if err != nil {
 		t.Fatalf("fetch database: %v", err)
 	}
@@ -276,7 +276,7 @@ func TestRenameDatabaseRewritesDashboardCode(t *testing.T) {
 		t.Fatalf("rename database: %d %s", urec.Code, urec.Body.String())
 	}
 
-	got, err := s.fetchDashboard(context.Background(), uid, id)
+	got, err := s.fetchDashboard(context.Background(), teamOf(uid), id)
 	if err != nil {
 		t.Fatalf("fetch dashboard: %v", err)
 	}

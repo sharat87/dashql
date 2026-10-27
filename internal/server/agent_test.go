@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ var testUserSeq int64
 // newTestAgentServer connects to the config DB (DB_URL), applies migrations,
 // and returns a Server backed by it plus the id of a throwaway test user it
 // creates. All test fixtures (databases, dashboards, apis) are owned by that
-// user and deleted with it (ON DELETE CASCADE) on cleanup, so tests never
+// user's personal team and deleted with it (ON DELETE CASCADE) on cleanup, so tests never
 // pollute the owner's account — the very isolation the ownership model exists
 // to provide. Skips when DB_URL is unset so the package still builds/tests
 // without a database.
@@ -47,19 +48,12 @@ func newTestAgentServer(t *testing.T) (*Server, int64) {
 		t.Fatalf("run migrations: %v", err)
 	}
 
-	// Inserted directly (bypassing signup and its verification mail) so a test can run
-	// without touching the owner's credentials. Cascade removes its databases,
-	// dashboards, apis, and their llm_messages.
+	// Created like a signup, minus its verification mail, so a test can run
+	// without touching the owner's credentials. Deleting the user takes
+	// their personal team, and with it its databases, dashboards, apis and
+	// threads.
 	seq := atomic.AddInt64(&testUserSeq, 1)
-	var uid int64
-	err = pool.QueryRow(context.Background(), `
-		INSERT INTO users (email, password_hash)
-		VALUES ($1, 'test-hash')
-		RETURNING id
-	`, fmt.Sprintf("test-%d-%d@dashql.local", time.Now().UnixNano(), seq)).Scan(&uid)
-	if err != nil {
-		t.Fatalf("create test user: %v", err)
-	}
+	uid := insertTestUser(t, pool, fmt.Sprintf("test-%d-%d@dashql.local", time.Now().UnixNano(), seq), "test-hash", false)
 	t.Cleanup(func() {
 		if _, err := pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, uid); err != nil {
 			t.Errorf("deleting test user %d: %v", uid, err)
@@ -68,11 +62,42 @@ func newTestAgentServer(t *testing.T) (*Server, int64) {
 	return New(pool), uid
 }
 
-// withTestUser stamps the test user onto the request context so the auth-gated
-// handlers under test see a logged-in, verified user (the real ServeHTTP
-// middleware would have done this from the session row).
+// testTeams maps each user insertTestUser made to their personal team, so
+// withTestUser and teamOf need no query.
+var testTeams sync.Map
+
+// insertTestUser creates a user and their personal team the way signup does
+// (createUser), without the session or the mail. The caller deletes the
+// user on cleanup, which takes the team with it.
+func insertTestUser(t *testing.T, pool *pgxpool.Pool, email, passwordHash string, verified bool) int64 {
+	t.Helper()
+	uid, err := (&Server{db: pool}).createUser(context.Background(), email, passwordHash, verified)
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	var tid int64
+	if err := pool.QueryRow(context.Background(), `SELECT id FROM teams WHERE personal_user_id = $1`, uid).Scan(&tid); err != nil {
+		t.Fatalf("personal team of user %d: %v", uid, err)
+	}
+	testTeams.Store(uid, tid)
+	return uid
+}
+
+// teamOf is the personal team of a user insertTestUser made.
+func teamOf(userID int64) int64 {
+	tid, ok := testTeams.Load(userID)
+	if !ok {
+		panic(fmt.Sprintf("user %d was not made by insertTestUser", userID))
+	}
+	return tid.(int64)
+}
+
+// withTestUser stamps the test user and their personal team onto the
+// request context so the auth-gated handlers under test see a logged-in,
+// verified user (the real ServeHTTP middleware would have done this from
+// the session row).
 func withTestUser(r *http.Request, userID int64) *http.Request {
-	return withUser(r, &User{ID: userID, EmailVerified: true})
+	return withTeam(withUser(r, &User{ID: userID, EmailVerified: true}), teamOf(userID))
 }
 
 // insertTestDatabase inserts a configured-database row that mirrors DB_URL, so
@@ -98,10 +123,10 @@ func insertTestDatabase(t *testing.T, s *Server, userID int64) int64 {
 
 	var id int64
 	err = s.db.QueryRow(context.Background(), `
-		INSERT INTO databases (title, host, port, database, "user", password, user_id)
+		INSERT INTO databases (title, host, port, database, "user", password, team_id)
 		VALUES ('Agent test DB', $1, $2, $3, $4, $5, $6)
 		RETURNING id
-	`, host, port, db, user, mustSealSecret(t, pass), userID).Scan(&id)
+	`, host, port, db, user, mustSealSecret(t, pass), teamOf(userID)).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert database: %v", err)
 	}
@@ -127,10 +152,10 @@ func insertTestDashboard(t *testing.T, s *Server, userID, dbID int64) int64 {
 	}
 	var id int64
 	err := s.db.QueryRow(context.Background(), `
-		INSERT INTO dashboards (title, description, code, user_id)
+		INSERT INTO dashboards (title, description, code, team_id)
 		VALUES ('Agent test', '', $1, $2)
 		RETURNING id
-	`, dashCode(title, "SELECT 1"), userID).Scan(&id)
+	`, dashCode(title, "SELECT 1"), teamOf(userID)).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert dashboard: %v", err)
 	}
@@ -285,9 +310,9 @@ func TestUpdateDashboardDerivesParams(t *testing.T) {
 
 	var id int64
 	if err := s.db.QueryRow(context.Background(), `
-		INSERT INTO dashboards (title, description, code, user_id)
+		INSERT INTO dashboards (title, description, code, team_id)
 		VALUES ('T', '', $1, $2)
-		RETURNING id`, dashCode(testDBTitle, "SELECT $level"), uid).Scan(&id); err != nil {
+		RETURNING id`, dashCode(testDBTitle, "SELECT $level"), teamOf(uid)).Scan(&id); err != nil {
 		t.Fatalf("insert dashboard: %v", err)
 	}
 	t.Cleanup(func() {
@@ -354,9 +379,9 @@ func TestUpdateApiDerivesParams(t *testing.T) {
 
 	var id int64
 	if err := s.db.QueryRow(context.Background(), `
-		INSERT INTO apis (name, title, description, sql, database_id, user_id)
+		INSERT INTO apis (name, title, description, sql, database_id, team_id)
 		VALUES ($1, 'T', '', 'INSERT INTO migration_log (migration_name) VALUES ($x)', $2, $3)
-		RETURNING id`, name, dbID, uid).Scan(&id); err != nil {
+		RETURNING id`, name, dbID, teamOf(uid)).Scan(&id); err != nil {
 		t.Fatalf("insert api: %v", err)
 	}
 	t.Cleanup(func() {

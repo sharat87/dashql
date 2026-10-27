@@ -38,7 +38,7 @@ func TestDashboardSavesBeforeItsConnection(t *testing.T) {
 	}
 	id := created.Dashboard.ID
 
-	d, err := s.fetchEvaluatedDashboard(ctx, uid, id)
+	d, err := s.fetchEvaluatedDashboard(ctx, teamOf(uid), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestDashboardSavesBeforeItsConnection(t *testing.T) {
 	if linked != 1 {
 		t.Fatalf("dashboard_connections rows = %d, want the new connection linked to the dashboard", linked)
 	}
-	d, err = s.fetchEvaluatedDashboard(ctx, uid, id)
+	d, err = s.fetchEvaluatedDashboard(ctx, teamOf(uid), id)
 	if err != nil {
 		t.Fatal(err)
 	}

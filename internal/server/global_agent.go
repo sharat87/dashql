@@ -67,9 +67,13 @@ const (
 	threadTestRunLogMax = 4000
 )
 
-// threadTarget adapts the whole workspace of one user to the agent loop.
+// threadTarget adapts the whole workspace of one team to the agent loop.
 type threadTarget struct {
-	s        *Server
+	s *Server
+	// teamID scopes everything the agent reads and writes; userID is the
+	// member whose turn this is (who the agent is talking to, and who its
+	// spend is recorded against).
+	teamID   int64
 	userID   int64
 	threadID int64
 	// clientTZ is the browser's IANA zone (may be ""), so the agent can
@@ -764,7 +768,7 @@ func (t *threadTarget) ephemeral(ctx context.Context) string {
 	}
 
 	b.WriteString("\n## Databases\n")
-	dbs, err := t.s.databaseTitles(ctx, t.userID)
+	dbs, err := t.s.databaseTitles(ctx, t.teamID)
 	switch {
 	case err != nil:
 		b.WriteString("(lookup failed: " + err.Error() + ")\n")
@@ -775,7 +779,7 @@ func (t *threadTarget) ephemeral(ctx context.Context) string {
 		b.WriteString(schemaIndexGuide)
 		for _, db := range dbs {
 			fmt.Fprintf(&b, "\n### db`%s` (id %d, path /databases/%d/edit)\n", db.Title, db.ID, db.ID)
-			b.WriteString(t.s.schemaIndexText(ctx, t.userID, db.ID))
+			b.WriteString(t.s.schemaIndexText(ctx, t.teamID, db.ID))
 		}
 	}
 
@@ -787,7 +791,7 @@ func (t *threadTarget) ephemeral(ctx context.Context) string {
 		}
 	}
 	b.WriteString("Connectable with request_connection: " + strings.Join(connectable, ", ") + ".\n")
-	conns, err := t.s.userConnections(ctx, t.userID)
+	conns, err := t.s.teamConnections(ctx, t.teamID)
 	switch {
 	case err != nil:
 		b.WriteString("(lookup failed: " + err.Error() + ")\n")
@@ -845,7 +849,7 @@ func (t *threadTarget) focusContext(ctx context.Context) string {
 		body, err = jsonOf(t.apiForAgent(ctx, t.focusID))
 	case "database":
 		var row *databaseRow
-		if row, err = t.s.fetchDatabase(ctx, t.userID, t.focusID); err == nil {
+		if row, err = t.s.fetchDatabase(ctx, t.teamID, t.focusID); err == nil {
 			body = fmt.Sprintf("db`%s` (id %d) — %s@%s:%d/%s; its schema index is under # WORKSPACE.\n"+
 				"This page has a SQL console where the user runs SQL themselves. When they want a query to run "+
 				"or keep there, give it in a sql code block for them to paste; run only what they ask you to run.",
@@ -862,7 +866,7 @@ func (t *threadTarget) focusContext(ctx context.Context) string {
 }
 
 func (t *threadTarget) catalogDashboards(ctx context.Context) ([]string, error) {
-	rows, err := t.s.db.Query(ctx, `SELECT id, title, description FROM dashboards WHERE user_id = $1 ORDER BY title`, t.userID)
+	rows, err := t.s.db.Query(ctx, `SELECT id, title, description FROM dashboards WHERE team_id = $1 ORDER BY title`, t.teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -890,8 +894,8 @@ func (t *threadTarget) catalogScripts(ctx context.Context) ([]string, error) {
 		LEFT JOIN LATERAL (
 			SELECT status, started_at FROM script_runs WHERE script_id = sc.id ORDER BY id DESC LIMIT 1
 		) lr ON true
-		WHERE sc.user_id = $1
-		ORDER BY sc.title`, t.userID)
+		WHERE sc.team_id = $1
+		ORDER BY sc.title`, t.teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -934,8 +938,8 @@ func (t *threadTarget) catalogApis(ctx context.Context) ([]string, error) {
 		SELECT a.id, a.name, a.title, a.description, a.sql, coalesce(db.title, ''), lc.status, lc.called_at
 		FROM apis a LEFT JOIN databases db ON db.id = a.database_id
 		LEFT JOIN LATERAL (SELECT status, called_at FROM api_calls c WHERE c.api_id = a.id ORDER BY c.id DESC LIMIT 1) lc ON true
-		WHERE a.user_id = $1
-		ORDER BY a.title`, t.userID)
+		WHERE a.team_id = $1
+		ORDER BY a.title`, t.teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -1131,7 +1135,7 @@ func (t *threadTarget) execute(ctx context.Context, call ChatToolCall) string {
 }
 
 func (t *threadTarget) resolveDatabase(ctx context.Context, title string) (int64, error) {
-	return scriptDBProvider{s: t.s, userID: t.userID}.resolve(ctx, title)
+	return scriptDBProvider{s: t.s, teamID: t.teamID}.resolve(ctx, title)
 }
 
 func jsonResult(v any) string {
@@ -1163,7 +1167,7 @@ func notFoundOr(err error, kind string) string {
 // dashboardForAgent is a dashboard as the model reads it: what get_dashboard
 // answers and what # FOCUS carries.
 func (t *threadTarget) dashboardForAgent(ctx context.Context, id int64) (map[string]any, error) {
-	d, err := t.s.fetchDashboard(ctx, t.userID, id)
+	d, err := t.s.fetchDashboard(ctx, t.teamID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1185,7 +1189,7 @@ func (t *threadTarget) getDashboard(ctx context.Context, args threadArgs) string
 // scriptForAgent is a script as the model reads it, with a summary of its
 // last run.
 func (t *threadTarget) scriptForAgent(ctx context.Context, id int64) (map[string]any, error) {
-	sc, err := t.s.fetchScript(ctx, t.userID, id)
+	sc, err := t.s.fetchScript(ctx, t.teamID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1283,7 +1287,7 @@ func runSummary(run *ScriptRun, logMax int) map[string]any {
 
 func (t *threadTarget) getScriptRuns(ctx context.Context, args threadArgs) string {
 	id, _ := args.id()
-	if _, err := t.s.fetchScript(ctx, t.userID, id); err != nil {
+	if _, err := t.s.fetchScript(ctx, t.teamID, id); err != nil {
 		return notFoundOr(err, "script")
 	}
 	rows, err := t.s.db.Query(ctx,
@@ -1337,7 +1341,7 @@ func receiptSummary(e *InboundEmail) map[string]any {
 func (t *threadTarget) getInboundEmails(ctx context.Context, args threadArgs) string {
 	var scriptID *int64
 	if id, ok := args.integer("script"); ok && id > 0 {
-		if _, err := t.s.fetchScript(ctx, t.userID, id); err != nil {
+		if _, err := t.s.fetchScript(ctx, t.teamID, id); err != nil {
 			return notFoundOr(err, "script")
 		}
 		scriptID = &id
@@ -1372,7 +1376,7 @@ func textLikeAttachment(contentType string) bool {
 	return false
 }
 
-// getScriptRun reads one run in full, scoped to the user's scripts.
+// getScriptRun reads one run in full, scoped to the team's scripts.
 func (t *threadTarget) getScriptRun(ctx context.Context, args threadArgs) string {
 	runID, ok := args.integer("run")
 	if !ok || runID <= 0 {
@@ -1380,7 +1384,7 @@ func (t *threadTarget) getScriptRun(ctx context.Context, args threadArgs) string
 	}
 	run, err := scanScriptRun(t.s.db.QueryRow(ctx,
 		`SELECT `+scriptRunColumns+` FROM script_runs
-		 WHERE id = $1 AND script_id IN (SELECT id FROM scripts WHERE user_id = $2)`, runID, t.userID))
+		 WHERE id = $1 AND script_id IN (SELECT id FROM scripts WHERE team_id = $2)`, runID, t.teamID))
 	if err != nil {
 		return notFoundOr(err, "run")
 	}
@@ -1398,7 +1402,7 @@ func (t *threadTarget) getScriptRun(ctx context.Context, args threadArgs) string
 // getScriptStorage reads every key of a script's $storage.
 func (t *threadTarget) getScriptStorage(ctx context.Context, args threadArgs) string {
 	id, _ := args.id()
-	if _, err := t.s.fetchScript(ctx, t.userID, id); err != nil {
+	if _, err := t.s.fetchScript(ctx, t.teamID, id); err != nil {
 		return notFoundOr(err, "script")
 	}
 	values, err := t.s.readScriptStorage(ctx, id)
@@ -1415,7 +1419,7 @@ func (t *threadTarget) getScriptStorage(ctx context.Context, args threadArgs) st
 // reached only through resolveApprovals.
 func (t *threadTarget) setScriptStorage(ctx context.Context, args threadArgs) string {
 	id, _ := args.id()
-	if _, err := t.s.fetchScript(ctx, t.userID, id); err != nil {
+	if _, err := t.s.fetchScript(ctx, t.teamID, id); err != nil {
 		return notFoundOr(err, "script")
 	}
 	values, ok := args["values"].(map[string]any)
@@ -1460,7 +1464,7 @@ func (t *threadTarget) requestConnection(ctx context.Context, args threadArgs) s
 		}
 		name = p.Name
 	}
-	conns, err := t.s.userConnections(ctx, t.userID)
+	conns, err := t.s.teamConnections(ctx, t.teamID)
 	if err != nil {
 		return "error: " + err.Error()
 	}
@@ -1485,7 +1489,7 @@ func connectionProviderIDs() []string {
 // getApiCalls reads an API's receipts.
 func (t *threadTarget) getApiCalls(ctx context.Context, args threadArgs) string {
 	id, _ := args.id()
-	if _, err := t.s.fetchApi(ctx, t.userID, id); err != nil {
+	if _, err := t.s.fetchApi(ctx, t.teamID, id); err != nil {
 		return notFoundOr(err, "api")
 	}
 	calls, err := t.s.listApiCalls(ctx, id, args.limit(apiCallsRetained))
@@ -1517,11 +1521,11 @@ func (t *threadTarget) getApiCalls(ctx context.Context, args threadArgs) string 
 // runDashboard runs one widget the way the view page does.
 func (t *threadTarget) runDashboard(ctx context.Context, args threadArgs) string {
 	id, _ := args.id()
-	d, err := t.s.fetchDashboard(ctx, t.userID, id)
+	d, err := t.s.fetchDashboard(ctx, t.teamID, id)
 	if err != nil {
 		return notFoundOr(err, "dashboard")
 	}
-	res, err := t.s.evalDashboard(ctx, t.userID, d.Code)
+	res, err := t.s.evalDashboard(ctx, t.teamID, d.Code)
 	if err != nil {
 		return "error: evaluating the dashboard's code: " + err.Error()
 	}
@@ -1558,7 +1562,7 @@ func (t *threadTarget) runDashboard(ctx context.Context, args threadArgs) string
 		out["total"] = len(w.Rows)
 	case "table":
 		values, _ := args["params"].(map[string]any)
-		conn, err := t.s.connectWidgetDatabase(ctx, t.userID, w)
+		conn, err := t.s.connectWidgetDatabase(ctx, t.teamID, w)
 		if err != nil {
 			return "error: " + err.Error()
 		}
@@ -1582,11 +1586,11 @@ func (t *threadTarget) ownsEntity(ctx context.Context, kind string, id int64) st
 	var err error
 	switch kind {
 	case "dashboard":
-		_, err = t.s.fetchDashboard(ctx, t.userID, id)
+		_, err = t.s.fetchDashboard(ctx, t.teamID, id)
 	case "script":
-		_, err = t.s.fetchScript(ctx, t.userID, id)
+		_, err = t.s.fetchScript(ctx, t.teamID, id)
 	case "api":
-		_, err = t.s.fetchApi(ctx, t.userID, id)
+		_, err = t.s.fetchApi(ctx, t.teamID, id)
 	default:
 		return "error: kind must be dashboard, script or api"
 	}
@@ -1640,8 +1644,8 @@ func (t *threadTarget) getCodeVersion(ctx context.Context, args threadArgs) stri
 }
 
 // getEmail fetches one inbound message from Resend. Ownership is the
-// receipt: an email is readable only if it ran one of this user's scripts,
-// so an id from another user (or any id Resend happens to hold under this
+// receipt: an email is readable only if it ran one of this team's scripts,
+// so an id from another team (or any id Resend happens to hold under this
 // account) is "unknown" here, never fetched.
 func (t *threadTarget) getEmail(ctx context.Context, args threadArgs) string {
 	id, ok := args.str("id")
@@ -1655,7 +1659,7 @@ func (t *threadTarget) getEmail(ctx context.Context, args threadArgs) string {
 	err := t.s.db.QueryRow(ctx,
 		`SELECT e.script_id, e.run_id, e.received_at FROM inbound_emails e
 		 JOIN scripts s ON s.id = e.script_id
-		 WHERE e.email_id = $1 AND s.user_id = $2`, id, t.userID).Scan(&scriptID, &runID, &receivedAt)
+		 WHERE e.email_id = $1 AND s.team_id = $2`, id, t.teamID).Scan(&scriptID, &runID, &receivedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "error: no inbound email with that id ran one of the user's scripts (ids are on email-triggered runs and on get_inbound_emails receipts)"
@@ -1696,11 +1700,11 @@ func (t *threadTarget) getEmail(ctx context.Context, args threadArgs) string {
 
 // apiForAgent is an API as the model reads it. The key is left out.
 func (t *threadTarget) apiForAgent(ctx context.Context, id int64) (map[string]any, error) {
-	a, err := t.s.fetchApi(ctx, t.userID, id)
+	a, err := t.s.fetchApi(ctx, t.teamID, id)
 	if err != nil {
 		return nil, err
 	}
-	db, err := t.s.fetchDatabase(ctx, t.userID, a.DatabaseID)
+	db, err := t.s.fetchDatabase(ctx, t.teamID, a.DatabaseID)
 	if err != nil {
 		return nil, fmt.Errorf("the API's database: %w", err)
 	}
@@ -1756,7 +1760,7 @@ func (t *threadTarget) dashboardSaved(verb string, d *Dashboard) string {
 
 func (t *threadTarget) createDashboard(ctx context.Context, args threadArgs) string {
 	d := &Dashboard{Title: args.text("title"), Description: args.text("description"), Code: args.text("code")}
-	if err := t.s.saveDashboard(ctx, t.userID, d); err != nil {
+	if err := t.s.saveDashboard(ctx, t.teamID, d); err != nil {
 		return saveErrText(err, "dashboard")
 	}
 	t.noteCreated("dashboard", d.ID)
@@ -1765,14 +1769,14 @@ func (t *threadTarget) createDashboard(ctx context.Context, args threadArgs) str
 
 func (t *threadTarget) updateDashboard(ctx context.Context, args threadArgs) string {
 	id, _ := args.id()
-	d, err := t.s.fetchDashboard(ctx, t.userID, id)
+	d, err := t.s.fetchDashboard(ctx, t.teamID, id)
 	if err != nil {
 		return notFoundOr(err, "dashboard")
 	}
 	if !args.into(map[string]*string{"title": &d.Title, "description": &d.Description, "code": &d.Code}) {
 		return "error: nothing to change (give title, description and/or code)"
 	}
-	if err := t.s.saveDashboard(ctx, t.userID, d); err != nil {
+	if err := t.s.saveDashboard(ctx, t.teamID, d); err != nil {
 		return saveErrText(err, "dashboard")
 	}
 	return t.dashboardSaved("updated", d)
@@ -1793,7 +1797,7 @@ func (t *threadTarget) scriptSaved(verb string, sc *Script) string {
 
 func (t *threadTarget) createScript(ctx context.Context, args threadArgs) string {
 	sc := &Script{Title: args.text("title"), Description: args.text("description"), Code: args.text("code"), Schedule: args.text("schedule"), Enabled: true}
-	saved, err := t.s.saveScript(ctx, t.userID, sc)
+	saved, err := t.s.saveScript(ctx, t.teamID, sc)
 	if err != nil {
 		return saveErrText(err, "script")
 	}
@@ -1803,7 +1807,7 @@ func (t *threadTarget) createScript(ctx context.Context, args threadArgs) string
 
 func (t *threadTarget) updateScript(ctx context.Context, args threadArgs) string {
 	id, _ := args.id()
-	sc, err := t.s.fetchScript(ctx, t.userID, id)
+	sc, err := t.s.fetchScript(ctx, t.teamID, id)
 	if err != nil {
 		return notFoundOr(err, "script")
 	}
@@ -1815,7 +1819,7 @@ func (t *threadTarget) updateScript(ctx context.Context, args threadArgs) string
 	if !changed {
 		return "error: nothing to change (give title, description, code, schedule and/or enabled)"
 	}
-	saved, err := t.s.saveScript(ctx, t.userID, sc)
+	saved, err := t.s.saveScript(ctx, t.teamID, sc)
 	if err != nil {
 		return saveErrText(err, "script")
 	}
@@ -1833,7 +1837,7 @@ func (t *threadTarget) createApi(ctx context.Context, args threadArgs) string {
 		return "error: " + err.Error()
 	}
 	a := &Api{Name: strings.ToLower(args.text("name")), Title: args.text("title"), Description: args.text("description"), SQL: args.text("sql"), DatabaseID: dbID}
-	if err := t.s.saveApi(ctx, t.userID, a); err != nil {
+	if err := t.s.saveApi(ctx, t.teamID, a); err != nil {
 		return saveErrText(err, "api")
 	}
 	t.noteCreated("api", a.ID)
@@ -1842,7 +1846,7 @@ func (t *threadTarget) createApi(ctx context.Context, args threadArgs) string {
 
 func (t *threadTarget) updateApi(ctx context.Context, args threadArgs) string {
 	id, _ := args.id()
-	a, err := t.s.fetchApi(ctx, t.userID, id)
+	a, err := t.s.fetchApi(ctx, t.teamID, id)
 	if err != nil {
 		return notFoundOr(err, "api")
 	}
@@ -1857,7 +1861,7 @@ func (t *threadTarget) updateApi(ctx context.Context, args threadArgs) string {
 	if !changed {
 		return "error: nothing to change (give name, title, description, database and/or sql)"
 	}
-	if err := t.s.saveApi(ctx, t.userID, a); err != nil {
+	if err := t.s.saveApi(ctx, t.teamID, a); err != nil {
 		return saveErrText(err, "api")
 	}
 	return t.apiSaved("updated", a)
@@ -1896,29 +1900,29 @@ func (t *threadTarget) executeBatch(ctx context.Context, calls []ChatToolCall) [
 	return results
 }
 
-// loadCode fetches the user's entity and returns its code (an API's SQL)
+// loadCode fetches the team's entity and returns its code (an API's SQL)
 // with the function that saves it back with new code — the kind's save
 // function, so an edit is verified exactly as a full update is.
 func (t *threadTarget) loadCode(ctx context.Context, kind string, id int64) (code string, save func(string) error, err error) {
 	switch kind {
 	case "dashboard":
-		d, err := t.s.fetchDashboard(ctx, t.userID, id)
+		d, err := t.s.fetchDashboard(ctx, t.teamID, id)
 		if err != nil {
 			return "", nil, err
 		}
-		return d.Code, func(c string) error { d.Code = c; return t.s.saveDashboard(ctx, t.userID, d) }, nil
+		return d.Code, func(c string) error { d.Code = c; return t.s.saveDashboard(ctx, t.teamID, d) }, nil
 	case "script":
-		sc, err := t.s.fetchScript(ctx, t.userID, id)
+		sc, err := t.s.fetchScript(ctx, t.teamID, id)
 		if err != nil {
 			return "", nil, err
 		}
-		return sc.Code, func(c string) error { sc.Code = c; _, err := t.s.saveScript(ctx, t.userID, sc); return err }, nil
+		return sc.Code, func(c string) error { sc.Code = c; _, err := t.s.saveScript(ctx, t.teamID, sc); return err }, nil
 	case "api":
-		a, err := t.s.fetchApi(ctx, t.userID, id)
+		a, err := t.s.fetchApi(ctx, t.teamID, id)
 		if err != nil {
 			return "", nil, err
 		}
-		return a.SQL, func(c string) error { a.SQL = c; return t.s.saveApi(ctx, t.userID, a) }, nil
+		return a.SQL, func(c string) error { a.SQL = c; return t.s.saveApi(ctx, t.teamID, a) }, nil
 	}
 	return "", nil, errors.New(`kind must be "dashboard", "script" or "api"`)
 }
@@ -1948,7 +1952,7 @@ func (t *threadTarget) getTableSchema(ctx context.Context, args threadArgs) stri
 	if err != nil {
 		return "error: " + err.Error()
 	}
-	return t.s.getTableSchemaResult(ctx, t.userID, dbID, args.strings("tables"))
+	return t.s.getTableSchemaResult(ctx, t.teamID, dbID, args.strings("tables"))
 }
 
 func (t *threadTarget) executeSQL(ctx context.Context, args threadArgs) string {
@@ -1956,7 +1960,7 @@ func (t *threadTarget) executeSQL(ctx context.Context, args threadArgs) string {
 	if err != nil {
 		return "error: " + err.Error()
 	}
-	return t.s.executeDatabaseSQL(ctx, t.userID, dbID, args.text("sql"))
+	return t.s.executeDatabaseSQL(ctx, t.teamID, dbID, args.text("sql"))
 }
 
 func (t *threadTarget) querySQL(ctx context.Context, args threadArgs) string {
@@ -1964,12 +1968,12 @@ func (t *threadTarget) querySQL(ctx context.Context, args threadArgs) string {
 	if err != nil {
 		return "error: " + err.Error()
 	}
-	return t.s.queryDatabaseSQL(ctx, t.userID, dbID, args.text("sql"))
+	return t.s.queryDatabaseSQL(ctx, t.teamID, dbID, args.text("sql"))
 }
 
 func (t *threadTarget) runScript(ctx context.Context, args threadArgs) string {
 	id, _ := args.id()
-	sc, err := t.s.fetchScript(ctx, t.userID, id)
+	sc, err := t.s.fetchScript(ctx, t.teamID, id)
 	if err != nil {
 		return notFoundOr(err, "script")
 	}
@@ -1977,13 +1981,13 @@ func (t *threadTarget) runScript(ctx context.Context, args threadArgs) string {
 	if err != nil {
 		return "error: " + err.Error()
 	}
-	return t.s.runScriptForAgent(ctx, t.userID, sc, ev)
+	return t.s.runScriptForAgent(ctx, t.teamID, sc, ev)
 }
 
 // deleteDatabase refuses while anything still uses the connection.
 func (t *threadTarget) deleteDatabase(ctx context.Context, args threadArgs) string {
 	id, _ := args.id()
-	n, err := t.s.databaseInUse(ctx, t.userID, id)
+	n, err := t.s.databaseInUse(ctx, t.teamID, id)
 	if err != nil {
 		return "error: " + err.Error()
 	}
@@ -2001,9 +2005,9 @@ func deleter(kind, table string) func(*threadTarget, context.Context, threadArgs
 	}
 }
 
-// deleteRow deletes the user's row id from table, reporting a miss as such.
+// deleteRow deletes the team's row id from table, reporting a miss as such.
 func (t *threadTarget) deleteRow(ctx context.Context, id int64, kind, table string) string {
-	tag, err := t.s.db.Exec(ctx, `DELETE FROM `+table+` WHERE id = $1 AND user_id = $2`, id, t.userID)
+	tag, err := t.s.db.Exec(ctx, `DELETE FROM `+table+` WHERE id = $1 AND team_id = $2`, id, t.teamID)
 	if err != nil {
 		return "error: " + err.Error()
 	}
@@ -2069,10 +2073,10 @@ func (t *threadTarget) callLabels(ctx context.Context, transcript []ChatMessage)
 // so a failure is logged, not returned.
 func (t *threadTarget) loadTitles(ctx context.Context) {
 	rows, err := t.s.db.Query(ctx, `
-		SELECT 'database', id, title FROM databases WHERE user_id = $1
-		UNION ALL SELECT 'dashboard', id, title FROM dashboards WHERE user_id = $1
-		UNION ALL SELECT 'script', id, title FROM scripts WHERE user_id = $1
-		UNION ALL SELECT 'api', id, title FROM apis WHERE user_id = $1`, t.userID)
+		SELECT 'database', id, title FROM databases WHERE team_id = $1
+		UNION ALL SELECT 'dashboard', id, title FROM dashboards WHERE team_id = $1
+		UNION ALL SELECT 'script', id, title FROM scripts WHERE team_id = $1
+		UNION ALL SELECT 'api', id, title FROM apis WHERE team_id = $1`, t.teamID)
 	if err != nil {
 		log.Printf("agent: reading titles for labels: %v", err)
 		return
@@ -2101,12 +2105,12 @@ func (t *threadTarget) loadTitles(ctx context.Context) {
 // the model supplied to exercise an email-triggered path. The run's trigger
 // stays "manual" either way: the trigger is what started the run, and this
 // run was started by hand, whatever event the code was handed.
-func (s *Server) runScriptForAgent(ctx context.Context, userID int64, sc *Script, event *jsrun.Event) string {
+func (s *Server) runScriptForAgent(ctx context.Context, teamID int64, sc *Script, event *jsrun.Event) string {
 	run, err := s.startScriptRun(ctx, sc.ID, "manual")
 	if err != nil {
 		return "error: " + err.Error()
 	}
-	res := jsrun.RunScript(ctx, sc.Code, s.scriptOptions(userID, sc.ID, scriptTestLimits(), event))
+	res := jsrun.RunScript(ctx, sc.Code, s.scriptOptions(teamID, sc.ID, scriptTestLimits(), event))
 	s.recordScriptRun(run, res)
 
 	var b strings.Builder

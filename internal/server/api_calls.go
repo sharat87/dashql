@@ -88,7 +88,7 @@ func (s *Server) listApiCallsHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.fetchApi(r.Context(), currentUser(r).ID, id); err != nil {
+	if _, err := s.fetchApi(r.Context(), currentTeam(r), id); err != nil {
 		writeErr(w, err)
 		return
 	}

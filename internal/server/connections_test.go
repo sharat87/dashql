@@ -78,11 +78,11 @@ func TestKeyConnection(t *testing.T) {
 		"  console.log('key is ' + k)\n" +
 		"  return {len: k.length, echo: [k]}\n" +
 		"}"
-	sc, err := s.saveScript(ctx, uid, &Script{Title: "uses conn " + testSlug(t), Code: code})
+	sc, err := s.saveScript(ctx, teamOf(uid), &Script{Title: "uses conn " + testSlug(t), Code: code})
 	if err != nil {
 		t.Fatalf("insert script: %v", err)
 	}
-	res := jsrun.RunScript(ctx, sc.Code, s.scriptOptions(uid, sc.ID, jsrun.DefaultLimits, nil))
+	res := jsrun.RunScript(ctx, sc.Code, s.scriptOptions(teamOf(uid), sc.ID, jsrun.DefaultLimits, nil))
 	if res.Err != nil {
 		t.Fatalf("run: %v", res.Err)
 	}
@@ -94,11 +94,11 @@ func TestKeyConnection(t *testing.T) {
 		t.Fatalf("result = %s", out)
 	}
 	res = jsrun.RunScript(ctx, "async function main() { throw new Error('bad ' + await connection`Conv`.token()) }",
-		s.scriptOptions(uid, sc.ID, jsrun.DefaultLimits, nil))
+		s.scriptOptions(teamOf(uid), sc.ID, jsrun.DefaultLimits, nil))
 	if res.Err == nil || strings.Contains(res.Err.Error(), key) || !strings.Contains(res.Err.Error(), "[connection Conv]") {
 		t.Fatalf("error not scrubbed: %v", res.Err)
 	}
-	res = jsrun.RunScript(ctx, "async function main() { await connection`Nope`.token() }", s.scriptOptions(uid, sc.ID, jsrun.DefaultLimits, nil))
+	res = jsrun.RunScript(ctx, "async function main() { await connection`Nope`.token() }", s.scriptOptions(teamOf(uid), sc.ID, jsrun.DefaultLimits, nil))
 	if res.Err == nil || !strings.Contains(res.Err.Error(), `no connection titled "Nope"`) {
 		t.Fatalf("unknown title: %v", res.Err)
 	}
@@ -108,14 +108,14 @@ func TestKeyConnection(t *testing.T) {
 	}
 	// A rename keeps the key (blank secret) and rewrites the tag.
 	connID(t, doConn(t, s, uid, http.MethodPut, "/api/connections/"+jsonNumber(id), map[string]string{"title": "Converter"}))
-	got, err := s.fetchScript(ctx, uid, sc.ID)
+	got, err := s.fetchScript(ctx, teamOf(uid), sc.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(got.Code, "connection`Converter`") {
 		t.Fatalf("code not rewritten: %s", got.Code)
 	}
-	tok, err := connectionProvider{s: s, userID: uid}.Token(ctx, "Converter")
+	tok, err := connectionProvider{s: s, teamID: teamOf(uid)}.Token(ctx, "Converter")
 	if err != nil || tok != key {
 		t.Fatalf("token after rename = %q, %v", tok, err)
 	}
@@ -125,7 +125,7 @@ func TestKeyConnection(t *testing.T) {
 	if rec := doConn(t, s, other, http.MethodGet, "/api/connections/"+jsonNumber(id), nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("other user's get: want 404, got %d", rec.Code)
 	}
-	if _, err := (connectionProvider{s: s, userID: other}).Token(ctx, "Converter"); err == nil {
+	if _, err := (connectionProvider{s: s, teamID: teamOf(other)}).Token(ctx, "Converter"); err == nil {
 		t.Fatal("other user resolved the connection by title")
 	}
 
@@ -233,7 +233,7 @@ func TestOAuthConnection(t *testing.T) {
 	// The agent's card: refused while the title exists or the provider is
 	// not configured, otherwise shown — and a connect started from a page
 	// comes back to it, but never to another site.
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 	for args, want := range map[*map[string]any]string{
 		{"title": "Drive", "provider": "google"}:     "already exists",
 		{"title": "Box", "provider": "dropbox"}:      "error: Dropbox is not configured",
@@ -258,12 +258,12 @@ func TestOAuthConnection(t *testing.T) {
 	if loc := callback(uid, "code=the-code&state="+su.Query().Get("state")); loc != "/scripts/4/edit?x=1" {
 		t.Fatalf("callback with returnTo went to %q", loc)
 	}
-	list, err := s.userConnections(ctx, uid)
+	list, err := s.teamConnections(ctx, teamOf(uid))
 	if err != nil || len(list) != 2 || list[0].Kind != "oauth" || list[0].Provider != "google" || list[0].Account != "me@example.com" {
 		t.Fatalf("connections = %+v, %v", list, err)
 	}
 
-	p := connectionProvider{s: s, userID: uid}
+	p := connectionProvider{s: s, teamID: teamOf(uid)}
 	if tok, err := p.Token(ctx, "Drive"); err != nil || tok != "at-1" {
 		t.Fatalf("fresh token = %q, %v", tok, err)
 	}
@@ -297,7 +297,7 @@ func TestOAuthConnection(t *testing.T) {
 	if lu.Path != "/connections" || !strings.Contains(lu.Query().Get("warning"), "Drive now reaches partner@example.com, not me@example.com") {
 		t.Fatalf("account-changing reconnect went to %q", loc)
 	}
-	if list, _ = s.userConnections(ctx, uid); list[0].Account != "partner@example.com" {
+	if list, _ = s.teamConnections(ctx, teamOf(uid)); list[0].Account != "partner@example.com" {
 		t.Fatalf("reconnected account = %q", list[0].Account)
 	}
 

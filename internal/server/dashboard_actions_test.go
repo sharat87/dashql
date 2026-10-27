@@ -112,7 +112,7 @@ func TestDashboardActions(t *testing.T) {
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM dashboards WHERE id = $1`, id) })
 	idStr := strconv.FormatInt(id, 10)
 
-	d, err := s.fetchEvaluatedDashboard(ctx, uid, id)
+	d, err := s.fetchEvaluatedDashboard(ctx, teamOf(uid), id)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestSqlToTableOptions(t *testing.T) {
 
 	eval := func(options string) error {
 		code := "function main() {\n  return sqlToTable(db`" + testDBTitle + "`, `SELECT 1 AS id`, " + options + ")\n}"
-		_, err := s.evalDashboard(context.Background(), uid, code)
+		_, err := s.evalDashboard(context.Background(), teamOf(uid), code)
 		return err
 	}
 	if err := eval("{actions: {delete: `DELETE FROM t WHERE id = $id`}}"); err != nil {

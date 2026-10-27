@@ -80,7 +80,7 @@ func TestThreadTargetDashboards(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	insertTestDatabase(t, s, uid)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 
 	if r := tg.execute(ctx, threadCall("1", "create_dashboard", map[string]any{"title": "Sales", "code": "function main() { return sqlToTable(db`Nope`, \"SELECT 1\") }"})); !strings.HasPrefix(r, "error: verification failed") {
 		t.Fatalf("unknown database must fail verification: %q", r)
@@ -93,7 +93,7 @@ func TestThreadTargetDashboards(t *testing.T) {
 		t.Fatal("a creation must be recorded for the focus rule")
 	}
 	var id int64
-	if err := s.db.QueryRow(ctx, `SELECT id FROM dashboards WHERE user_id = $1 AND title = 'Sales'`, uid).Scan(&id); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT id FROM dashboards WHERE team_id = $1 AND title = 'Sales'`, teamOf(uid)).Scan(&id); err != nil {
 		t.Fatalf("created row: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM dashboards WHERE id = $1`, id) })
@@ -161,14 +161,14 @@ func TestThreadTargetDashboards(t *testing.T) {
 func TestThreadTargetRunScriptEvent(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 
 	code := "function main(event) { console.log(event.type, event.from, event.subject, event.to.join('|'), event.attachments[0].filename) }"
 	if r := tg.execute(ctx, threadCall("1", "create_script", map[string]any{"title": "Mailed", "code": code})); !strings.HasPrefix(r, "ok: created script ") {
 		t.Fatalf("create: %q", r)
 	}
 	var id int64
-	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE user_id = $1 AND title = 'Mailed'`, uid).Scan(&id); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE team_id = $1 AND title = 'Mailed'`, teamOf(uid)).Scan(&id); err != nil {
 		t.Fatalf("created row: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM scripts WHERE id = $1`, id) })
@@ -213,7 +213,7 @@ func jsonNumber(n int64) string {
 func TestThreadTargetScripts(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid, clientTZ: "Asia/Kolkata"}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid, clientTZ: "Asia/Kolkata"}
 
 	if r := tg.execute(ctx, threadCall("1", "create_script", map[string]any{"title": "X", "code": "const = 1"})); !strings.Contains(r, "syntax error") {
 		t.Fatalf("bad code: %q", r)
@@ -226,7 +226,7 @@ func TestThreadTargetScripts(t *testing.T) {
 		t.Fatalf("create: %q", r)
 	}
 	var id int64
-	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE user_id = $1 AND title = 'Nightly'`, uid).Scan(&id); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE team_id = $1 AND title = 'Nightly'`, teamOf(uid)).Scan(&id); err != nil {
 		t.Fatalf("created row: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM scripts WHERE id = $1`, id) })
@@ -276,7 +276,7 @@ func TestThreadTargetApis(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	insertTestDatabase(t, s, uid)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 
 	if r := tg.execute(ctx, threadCall("1", "create_api", map[string]any{"name": "bad_name", "title": "T", "database": testDBTitle, "sql": "DELETE FROM users WHERE id = $id"})); !strings.HasPrefix(r, "error: name must match") {
 		t.Fatalf("bad name: %q", r)
@@ -293,7 +293,7 @@ func TestThreadTargetApis(t *testing.T) {
 	}
 	var id int64
 	var key string
-	if err := s.db.QueryRow(ctx, `SELECT id, api_key FROM apis WHERE user_id = $1 AND name = 'drop-user'`, uid).Scan(&id, &key); err != nil || key == "" {
+	if err := s.db.QueryRow(ctx, `SELECT id, api_key FROM apis WHERE team_id = $1 AND name = 'drop-user'`, teamOf(uid)).Scan(&id, &key); err != nil || key == "" {
 		t.Fatalf("created row: %v key=%q", err, key)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM apis WHERE id = $1`, id) })
@@ -319,7 +319,7 @@ func TestThreadTargetApis(t *testing.T) {
 	if results[0] != "ok" {
 		t.Fatalf("replace: %v", results)
 	}
-	a, err := s.fetchApi(ctx, uid, id)
+	a, err := s.fetchApi(ctx, teamOf(uid), id)
 	if err != nil || len(a.Params) != 1 || a.Params[0].Name != "id" {
 		t.Fatalf("params after replace: %+v %v", a, err)
 	}
@@ -335,7 +335,7 @@ func TestThreadTargetDeleteDatabase(t *testing.T) {
 	dbID := insertTestDatabase(t, s, uid)
 	dashID := insertTestDashboard(t, s, uid, dbID)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 
 	if r := tg.execute(ctx, threadCall("1", "delete_database", map[string]any{"id": dbID})); !strings.Contains(r, "still used by 1") {
 		t.Fatalf("guarded delete: %q", r)
@@ -374,7 +374,7 @@ func TestThreadHandlers(t *testing.T) {
 	}
 
 	var id int64
-	if err := s.db.QueryRow(ctx, `INSERT INTO agent_threads (user_id, title) VALUES ($1, 'First') RETURNING id`, uid).Scan(&id); err != nil {
+	if err := s.db.QueryRow(ctx, `INSERT INTO agent_threads (team_id, title) VALUES ($1, 'First') RETURNING id`, teamOf(uid)).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	content := "run it"
@@ -448,7 +448,7 @@ func TestExecuteDatabaseSQL(t *testing.T) {
 	dbID := insertTestDatabase(t, s, uid)
 	ctx := context.Background()
 
-	conn, err := s.connectDatabase(ctx, uid, dbID)
+	conn, err := s.connectDatabase(ctx, teamOf(uid), dbID)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -460,14 +460,14 @@ func TestExecuteDatabaseSQL(t *testing.T) {
 	}
 	conn.Close(ctx)
 	t.Cleanup(func() {
-		c, err := s.connectDatabase(context.Background(), uid, dbID)
+		c, err := s.connectDatabase(context.Background(), teamOf(uid), dbID)
 		if err != nil {
 			return
 		}
 		_, _ = c.Exec(context.Background(), `DROP TABLE IF EXISTS db_agent_test; DROP FUNCTION IF EXISTS db_agent_test_touch()`)
 		c.Close(context.Background())
 	})
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 	sql := func(id, q string) ChatToolCall {
 		return threadCall(id, toolExecuteSQL, map[string]any{"database": testDBTitle, "sql": q})
 	}
@@ -553,7 +553,7 @@ func TestThreadFocus(t *testing.T) {
 	dashID := insertTestDashboard(t, s, uid, dbID)
 	ctx := context.Background()
 
-	tg := &threadTarget{s: s, userID: uid, focusKind: "dashboard", focusID: dashID}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid, focusKind: "dashboard", focusID: dashID}
 	snap := tg.ephemeral(ctx)
 	if !strings.Contains(snap, "# FOCUS") || !strings.Contains(snap, "this dashboard") || !strings.Contains(snap, `"title":"Agent test"`) {
 		t.Fatalf("focus should carry the dashboard: %s", snap)
@@ -565,20 +565,20 @@ func TestThreadFocus(t *testing.T) {
 	if !strings.Contains(snap, "Talking to: "+email+" ") {
 		t.Fatalf("the catalog should name who the agent is talking to: %s", snap)
 	}
-	tg = &threadTarget{s: s, userID: uid, focusKind: "script", focusID: 0}
+	tg = &threadTarget{s: s, teamID: teamOf(uid), userID: uid, focusKind: "script", focusID: 0}
 	if snap := tg.ephemeral(ctx); !strings.Contains(snap, "new-script page") {
 		t.Fatalf("create-page focus: %s", snap)
 	}
-	tg = &threadTarget{s: s, userID: uid, focusKind: "api", focusID: 999999999}
+	tg = &threadTarget{s: s, teamID: teamOf(uid), userID: uid, focusKind: "api", focusID: 999999999}
 	if snap := tg.ephemeral(ctx); !strings.Contains(snap, "no longer exists") {
 		t.Fatalf("gone focus: %s", snap)
 	}
-	if snap := (&threadTarget{s: s, userID: uid}).ephemeral(ctx); strings.Contains(snap, "# FOCUS") {
+	if snap := (&threadTarget{s: s, teamID: teamOf(uid), userID: uid}).ephemeral(ctx); strings.Contains(snap, "# FOCUS") {
 		t.Fatal("no focus, no section")
 	}
 	// Labels name an entity by its title outside a turn too, with nothing
 	// rendered first.
-	labels := (&threadTarget{s: s, userID: uid}).callLabels(ctx, []ChatMessage{{
+	labels := (&threadTarget{s: s, teamID: teamOf(uid), userID: uid}).callLabels(ctx, []ChatMessage{{
 		Role: "assistant", ToolCalls: []ChatToolCall{threadCall("c1", "get_dashboard", map[string]any{"id": dashID})},
 	}})
 	if labels["c1"] != "Reading dashboard “Agent test”" {
@@ -596,7 +596,7 @@ func TestThreadFocus(t *testing.T) {
 		s.routeThreads(rec, withTestUser(r, uid))
 		return rec
 	}
-	if _, err := s.db.Exec(ctx, `INSERT INTO agent_threads (user_id, title, focus_kind, focus_id) VALUES ($1, 'Focused', 'dashboard', $2), ($1, 'Loose', NULL, NULL)`, uid, dashID); err != nil {
+	if _, err := s.db.Exec(ctx, `INSERT INTO agent_threads (team_id, title, focus_kind, focus_id) VALUES ($1, 'Focused', 'dashboard', $2), ($1, 'Loose', NULL, NULL)`, teamOf(uid), dashID); err != nil {
 		t.Fatal(err)
 	}
 	rec := do(http.MethodGet, "/api/agent/threads?focusKind=dashboard&focusId="+jsonNumber(dashID), "")
@@ -649,7 +649,7 @@ func TestThreadRunningAndRepair(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	ctx := context.Background()
 	var id int64
-	if err := s.db.QueryRow(ctx, `INSERT INTO agent_threads (user_id, title, running_since) VALUES ($1, 'Stuck', now()) RETURNING id`, uid).Scan(&id); err != nil {
+	if err := s.db.QueryRow(ctx, `INSERT INTO agent_threads (team_id, title, running_since) VALUES ($1, 'Stuck', now()) RETURNING id`, teamOf(uid)).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	content := "go"
@@ -714,14 +714,14 @@ func TestThreadRunningAndRepair(t *testing.T) {
 func TestThreadTargetGetEmail(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 
 	r := tg.execute(ctx, threadCall("1", "create_script", map[string]any{"title": "Mailer", "code": "function main(event) {}"}))
 	if !strings.HasPrefix(r, "ok: created script ") {
 		t.Fatalf("create: %q", r)
 	}
 	var scriptID int64
-	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE user_id = $1 AND title = 'Mailer'`, uid).Scan(&scriptID); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE team_id = $1 AND title = 'Mailer'`, teamOf(uid)).Scan(&scriptID); err != nil {
 		t.Fatalf("created row: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM scripts WHERE id = $1`, scriptID) })
@@ -820,13 +820,10 @@ func TestThreadTargetGetEmail(t *testing.T) {
 	// Ownership: a receipt on another user's script reads the same as
 	// unknown, and Resend is never contacted for it.
 	var uid2 int64
-	if err := s.db.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
-		fmt.Sprintf("test-other-%d@dashql.local", time.Now().UnixNano())).Scan(&uid2); err != nil {
-		t.Fatalf("create other user: %v", err)
-	}
+	uid2 = insertTestUser(t, s.db, fmt.Sprintf("test-other-%d@dashql.local", time.Now().UnixNano()), "x", false)
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM users WHERE id = $1`, uid2) })
 	var otherScriptID int64
-	if err := s.db.QueryRow(ctx, `INSERT INTO scripts (title, code, user_id) VALUES ('Other', 'function main() {}', $1) RETURNING id`, uid2).Scan(&otherScriptID); err != nil {
+	if err := s.db.QueryRow(ctx, `INSERT INTO scripts (title, code, team_id) VALUES ('Other', 'function main() {}', $1) RETURNING id`, teamOf(uid2)).Scan(&otherScriptID); err != nil {
 		t.Fatalf("create other script: %v", err)
 	}
 	otherEmailID := fmt.Sprintf("em_other_%d", time.Now().UnixNano())
@@ -856,14 +853,14 @@ func TestThreadTargetGetEmail(t *testing.T) {
 func TestThreadTargetGetEmailOnRuns(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 
 	r := tg.execute(ctx, threadCall("1", "create_script", map[string]any{"title": "Linked", "code": "function main(event) { console.log('ran') }"}))
 	if !strings.HasPrefix(r, "ok: created script ") {
 		t.Fatalf("create: %q", r)
 	}
 	var scriptID int64
-	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE user_id = $1 AND title = 'Linked'`, uid).Scan(&scriptID); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE team_id = $1 AND title = 'Linked'`, teamOf(uid)).Scan(&scriptID); err != nil {
 		t.Fatalf("created row: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(ctx, `DELETE FROM scripts WHERE id = $1`, scriptID) })
@@ -931,7 +928,7 @@ func TestThreadTargetGetEmailOnRuns(t *testing.T) {
 func TestThreadTargetGetInboundEmails(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 
 	// The no-script empty string, checked only while the table is actually
 	// empty of unowned receipts — this test doesn't own that global state,
@@ -953,7 +950,7 @@ func TestThreadTargetGetInboundEmails(t *testing.T) {
 		t.Fatalf("create: %q", r)
 	}
 	var scriptID int64
-	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE user_id = $1 AND title = 'Inbox'`, uid).Scan(&scriptID); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT id FROM scripts WHERE team_id = $1 AND title = 'Inbox'`, teamOf(uid)).Scan(&scriptID); err != nil {
 		t.Fatalf("created row: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM scripts WHERE id = $1`, scriptID) })
@@ -1009,13 +1006,10 @@ func TestThreadTargetGetInboundEmails(t *testing.T) {
 
 	// Ownership: another user's script id errors, distinct from an empty read.
 	var uid2 int64
-	if err := s.db.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
-		fmt.Sprintf("test-other-%d@dashql.local", time.Now().UnixNano())).Scan(&uid2); err != nil {
-		t.Fatalf("create other user: %v", err)
-	}
+	uid2 = insertTestUser(t, s.db, fmt.Sprintf("test-other-%d@dashql.local", time.Now().UnixNano()), "x", false)
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, uid2) })
 	var otherScriptID int64
-	if err := s.db.QueryRow(ctx, `INSERT INTO scripts (title, code, user_id) VALUES ('Other', 'function main() {}', $1) RETURNING id`, uid2).Scan(&otherScriptID); err != nil {
+	if err := s.db.QueryRow(ctx, `INSERT INTO scripts (title, code, team_id) VALUES ('Other', 'function main() {}', $1) RETURNING id`, teamOf(uid2)).Scan(&otherScriptID); err != nil {
 		t.Fatalf("create other script: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM scripts WHERE id = $1`, otherScriptID) })
@@ -1148,7 +1142,7 @@ func gatedTurn(t *testing.T, tg *threadTarget, transcript []ChatMessage, approva
 func TestGatedToolsWaitForApproval(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 	t.Setenv("DEEPINFRA_API_KEY", "test")
 	t.Setenv("AGENT_MODEL", "test")
 	hello := "go"
@@ -1181,7 +1175,7 @@ func TestGatedToolsWaitForApproval(t *testing.T) {
 	}
 
 	var scriptID int64
-	if err := s.db.QueryRow(ctx, `INSERT INTO scripts (title, code, user_id) VALUES ('Gate', 'function main() {}', $1) RETURNING id`, uid).Scan(&scriptID); err != nil {
+	if err := s.db.QueryRow(ctx, `INSERT INTO scripts (title, code, team_id) VALUES ('Gate', 'function main() {}', $1) RETURNING id`, teamOf(uid)).Scan(&scriptID); err != nil {
 		t.Fatal(err)
 	}
 	exists := func() bool {
@@ -1223,7 +1217,7 @@ func TestPendingCardsNameEntities(t *testing.T) {
 	transcript := []ChatMessage{{Role: "assistant", ToolCalls: []ChatToolCall{
 		threadCall("c1", "delete_dashboard", map[string]any{"id": dashID}),
 	}}}
-	st := s.threadState(context.Background(), &threadTarget{s: s, userID: uid}, &agentThread{}, transcript)
+	st := s.threadState(context.Background(), &threadTarget{s: s, teamID: teamOf(uid), userID: uid}, &agentThread{}, transcript)
 	p := st["pendingQueries"].([]agentPendingQuery)
 	if len(p) != 1 || !strings.Contains(p[0].Label, "“Agent test”") {
 		t.Fatalf("pending card: %+v, want it to name the dashboard by title", p)

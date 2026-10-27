@@ -42,12 +42,7 @@ func TestSessionTokenStoredHashed(t *testing.T) {
 	}
 	email := fmt.Sprintf("sess-%d-%d@dashql.local", time.Now().UnixNano(), atomic.AddInt64(&testUserSeq, 1))
 	var userID int64
-	if err := pool.QueryRow(context.Background(),
-		`INSERT INTO users (email, password_hash, email_verified_at) VALUES ($1, $2, NOW()) RETURNING id`,
-		email, string(hash),
-	).Scan(&userID); err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	userID = insertTestUser(t, pool, email, string(hash), true)
 	t.Cleanup(func() {
 		if _, err := pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID); err != nil {
 			t.Errorf("deleting test user %d: %v", userID, err)
@@ -186,12 +181,7 @@ func signedInServer(t *testing.T, dbURL string) (*Server, *http.Cookie) {
 	}
 	email := fmt.Sprintf("sess-%d-%d@dashql.local", time.Now().UnixNano(), atomic.AddInt64(&testUserSeq, 1))
 	var userID int64
-	if err := pool.QueryRow(context.Background(),
-		`INSERT INTO users (email, password_hash, email_verified_at) VALUES ($1, $2, NOW()) RETURNING id`,
-		email, string(hash),
-	).Scan(&userID); err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	userID = insertTestUser(t, pool, email, string(hash), true)
 	t.Cleanup(func() {
 		if _, err := pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID); err != nil {
 			t.Errorf("deleting test user %d: %v", userID, err)

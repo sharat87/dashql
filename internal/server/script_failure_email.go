@@ -85,9 +85,13 @@ func (s *Server) notifyRunFailure(ctx context.Context, run *ScriptRun, errText, 
 	if !shouldEmailFailure(run.Trigger, prev) {
 		return
 	}
+	// The mail goes to the team's editor (its first, while a team has one).
 	var title, to string
 	if err := s.db.QueryRow(ctx, `
-		SELECT sc.title, u.email FROM scripts sc JOIN users u ON u.id = sc.user_id WHERE sc.id = $1
+		SELECT sc.title, u.email FROM scripts sc
+		JOIN team_members m ON m.team_id = sc.team_id AND m.role = 'editor'
+		JOIN users u ON u.id = m.user_id
+		WHERE sc.id = $1 ORDER BY m.user_id LIMIT 1
 	`, run.ScriptID).Scan(&title, &to); err != nil {
 		log.Printf("script %d run %d: FAILURE EMAIL NOT SENT: read script owner: %v", run.ScriptID, run.ID, err)
 		return

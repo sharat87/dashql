@@ -162,8 +162,8 @@ func TestInboundEmailHandlerRecordsReceipt(t *testing.T) {
 	}
 	var scriptID int64
 	if err := s.db.QueryRow(ctx,
-		`INSERT INTO scripts (title, code, enabled, email_token, user_id) VALUES ($1, $2, true, $3, $4) RETURNING id`,
-		"Mail trigger", "function main(e){ console.log(e.subject, e.text) }", token, uid).Scan(&scriptID); err != nil {
+		`INSERT INTO scripts (title, code, enabled, email_token, team_id) VALUES ($1, $2, true, $3, $4) RETURNING id`,
+		"Mail trigger", "function main(e){ console.log(e.subject, e.text) }", token, teamOf(uid)).Scan(&scriptID); err != nil {
 		t.Fatalf("create script: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM scripts WHERE id = $1`, scriptID) })
@@ -345,8 +345,8 @@ func TestInboundEmailHandlerSkipsDisabled(t *testing.T) {
 	}
 	var scriptID int64
 	if err := s.db.QueryRow(ctx,
-		`INSERT INTO scripts (title, code, enabled, email_token, user_id) VALUES ($1, $2, false, $3, $4) RETURNING id`,
-		"Disabled mailer", "function main(e){ console.log('should not run') }", token, uid).Scan(&scriptID); err != nil {
+		`INSERT INTO scripts (title, code, enabled, email_token, team_id) VALUES ($1, $2, false, $3, $4) RETURNING id`,
+		"Disabled mailer", "function main(e){ console.log('should not run') }", token, teamOf(uid)).Scan(&scriptID); err != nil {
 		t.Fatalf("create script: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM scripts WHERE id = $1`, scriptID) })
@@ -507,8 +507,8 @@ func TestInboundEmailFetchFailureReceipt(t *testing.T) {
 	}
 	var scriptID int64
 	if err := s.db.QueryRow(ctx,
-		`INSERT INTO scripts (title, code, enabled, email_token, user_id) VALUES ($1, $2, true, $3, $4) RETURNING id`,
-		"Flaky fetch", "function main(e){ console.log('ran', e.subject) }", token, uid).Scan(&scriptID); err != nil {
+		`INSERT INTO scripts (title, code, enabled, email_token, team_id) VALUES ($1, $2, true, $3, $4) RETURNING id`,
+		"Flaky fetch", "function main(e){ console.log('ran', e.subject) }", token, teamOf(uid)).Scan(&scriptID); err != nil {
 		t.Fatalf("create script: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM scripts WHERE id = $1`, scriptID) })
@@ -633,8 +633,8 @@ func TestInboundEmailAttachmentsReachScript(t *testing.T) {
 	code := "async function main(e){ console.log(await e.attachments[0].text(), e.attachments[0].size) }"
 	var scriptID int64
 	if err := s.db.QueryRow(ctx,
-		`INSERT INTO scripts (title, code, enabled, email_token, user_id) VALUES ($1, $2, true, $3, $4) RETURNING id`,
-		"Attachment reader", code, token, uid).Scan(&scriptID); err != nil {
+		`INSERT INTO scripts (title, code, enabled, email_token, team_id) VALUES ($1, $2, true, $3, $4) RETURNING id`,
+		"Attachment reader", code, token, teamOf(uid)).Scan(&scriptID); err != nil {
 		t.Fatalf("create script: %v", err)
 	}
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM scripts WHERE id = $1`, scriptID) })

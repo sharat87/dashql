@@ -89,7 +89,7 @@ func (s *Server) routeConnectionDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		c, err := s.fetchConnection(r.Context(), currentUser(r).ID, id)
+		c, err := s.fetchConnection(r.Context(), currentTeam(r), id)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -122,15 +122,15 @@ func scanConnection(row pgx.Row) (*Connection, error) {
 	return &c, nil
 }
 
-// fetchConnection is one of the user's connections; another user's is
+// fetchConnection is one of the team's connections; another team's is
 // errNotFound, like a missing one.
-func (s *Server) fetchConnection(ctx context.Context, userID, id int64) (*Connection, error) {
-	return scanConnection(s.db.QueryRow(ctx, connectionSelect+` WHERE c.id = $1 AND c.user_id = $2`, id, userID))
+func (s *Server) fetchConnection(ctx context.Context, teamID, id int64) (*Connection, error) {
+	return scanConnection(s.db.QueryRow(ctx, connectionSelect+` WHERE c.id = $1 AND c.team_id = $2`, id, teamID))
 }
 
-// userConnections lists the user's connections by title.
-func (s *Server) userConnections(ctx context.Context, userID int64) ([]Connection, error) {
-	rows, err := s.db.Query(ctx, connectionSelect+` WHERE c.user_id = $1 ORDER BY c.title`, userID)
+// teamConnections lists the team's connections by title.
+func (s *Server) teamConnections(ctx context.Context, teamID int64) ([]Connection, error) {
+	rows, err := s.db.Query(ctx, connectionSelect+` WHERE c.team_id = $1 ORDER BY c.title`, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +151,7 @@ func (s *Server) userConnections(ctx context.Context, userID int64) ([]Connectio
 // client id and secret are set), which is what the page offers to connect,
 // and the two variables that configure it, which the page names when not.
 func (s *Server) listConnections(w http.ResponseWriter, r *http.Request) {
-	list, err := s.userConnections(r.Context(), currentUser(r).ID)
+	list, err := s.teamConnections(r.Context(), currentTeam(r))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -205,11 +205,11 @@ func (s *Server) createConnection(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	uid := currentUser(r).ID
+	tid := currentTeam(r)
 	var id int64
 	err = s.db.QueryRow(r.Context(),
-		`INSERT INTO connections (user_id, title, kind, secret, access_token) VALUES ($1, $2, 'key', $3, $4) RETURNING id`,
-		uid, title, sealed, noAccess).Scan(&id)
+		`INSERT INTO connections (team_id, title, kind, secret, access_token) VALUES ($1, $2, 'key', $3, $4) RETURNING id`,
+		tid, title, sealed, noAccess).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			writeJSONError(w, http.StatusConflict, "a connection with this title already exists")
@@ -218,11 +218,11 @@ func (s *Server) createConnection(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := linkNamedCode(r.Context(), s.db, connectionRef, uid, id, title); err != nil {
+	if err := linkNamedCode(r.Context(), s.db, connectionRef, tid, id, title); err != nil {
 		writeErr(w, err)
 		return
 	}
-	c, err := s.fetchConnection(r.Context(), uid, id)
+	c, err := s.fetchConnection(r.Context(), tid, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -236,8 +236,8 @@ func (s *Server) createConnection(w http.ResponseWriter, r *http.Request) {
 // Renaming rewrites the connection`Old` tag in every script and dashboard
 // that uses it, in the same transaction.
 func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request, id int64) {
-	uid := currentUser(r).ID
-	existing, err := s.fetchConnection(r.Context(), uid, id)
+	tid := currentTeam(r)
+	existing, err := s.fetchConnection(r.Context(), tid, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -280,7 +280,7 @@ func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request, id int
 	defer tx.Rollback(r.Context())
 	if _, err := tx.Exec(r.Context(),
 		`UPDATE connections SET title = $1, secret = CASE WHEN $2 = '' THEN secret ELSE $2 END
-		 WHERE id = $3 AND user_id = $4`, title, sealed, id, uid); err != nil {
+		 WHERE id = $3 AND team_id = $4`, title, sealed, id, tid); err != nil {
 		if isUniqueViolation(err) {
 			writeJSONError(w, http.StatusConflict, "a connection with this title already exists")
 			return
@@ -289,7 +289,7 @@ func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request, id int
 		return
 	}
 	if title != existing.Title {
-		if err := renameConnectionInCode(r.Context(), tx, uid, id, existing.Title, title); err != nil {
+		if err := renameConnectionInCode(r.Context(), tx, tid, id, existing.Title, title); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -298,7 +298,7 @@ func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request, id int
 		writeErr(w, err)
 		return
 	}
-	c, err := s.fetchConnection(r.Context(), uid, id)
+	c, err := s.fetchConnection(r.Context(), tid, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -309,8 +309,8 @@ func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request, id int
 // deleteConnection handles DELETE /api/connections/{id}. A connection that
 // code still names is refused, so nothing is left pointing nowhere.
 func (s *Server) deleteConnection(w http.ResponseWriter, r *http.Request, id int64) {
-	uid := currentUser(r).ID
-	c, err := s.fetchConnection(r.Context(), uid, id)
+	tid := currentTeam(r)
+	c, err := s.fetchConnection(r.Context(), tid, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -319,7 +319,7 @@ func (s *Server) deleteConnection(w http.ResponseWriter, r *http.Request, id int
 		writeJSONError(w, http.StatusConflict, "this connection still has scripts or dashboards using it; change or delete them first")
 		return
 	}
-	if _, err := s.db.Exec(r.Context(), `DELETE FROM connections WHERE id = $1 AND user_id = $2`, id, uid); err != nil {
+	if _, err := s.db.Exec(r.Context(), `DELETE FROM connections WHERE id = $1 AND team_id = $2`, id, tid); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -337,11 +337,11 @@ func (e noConnectionError) Error() string {
 	return fmt.Sprintf("no connection titled %q (add it on the Connections page)", e.title)
 }
 
-// connectionProvider is jsrun's ConnectionProvider for one user: a title
+// connectionProvider is jsrun's ConnectionProvider for one team: a title
 // resolves only among their own connections.
 type connectionProvider struct {
 	s      *Server
-	userID int64
+	teamID int64
 }
 
 // accessTokenSlack is how long before its expiry a cached access token stops
@@ -367,7 +367,7 @@ func (p connectionProvider) Token(ctx context.Context, name string) (string, err
 	)
 	err = tx.QueryRow(ctx, `
 		SELECT id, kind, provider, secret, access_token, access_expires_at
-		FROM connections WHERE user_id = $1 AND title = $2 FOR UPDATE`, p.userID, name,
+		FROM connections WHERE team_id = $1 AND title = $2 FOR UPDATE`, p.teamID, name,
 	).Scan(&id, &kind, &provider, &secret, &access, &expires)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", noConnectionError{name}

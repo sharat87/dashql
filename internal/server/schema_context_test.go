@@ -256,7 +256,7 @@ func TestSchemaContextAgent(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	insertTestDatabase(t, s, uid)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 
 	ephemeral := tg.ephemeral(ctx)
 	if !strings.Contains(ephemeral, "### db`"+testDBTitle+"`") {

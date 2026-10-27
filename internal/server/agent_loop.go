@@ -137,7 +137,7 @@ func runAgentTurn(ctx context.Context, t *threadTarget, transcript []ChatMessage
 		if ctx.Err() != nil {
 			return end(turnInterrupted), nil
 		}
-		if err := t.s.checkAgentBudget(ctx, t.userID); err != nil {
+		if err := t.s.checkAgentBudget(ctx, t.teamID); err != nil {
 			return end(turnRoundLimit), err
 		}
 		withSnapshot := appendEphemeralContext(transcript, t.ephemeral(ctx))
@@ -150,7 +150,7 @@ func runAgentTurn(ctx context.Context, t *threadTarget, transcript []ChatMessage
 			return end(turnRoundLimit), err
 		}
 		// Charged even if the turn is being stopped: the call was paid for.
-		if err := t.s.recordAgentUsage(context.WithoutCancel(ctx), t.userID, t.threadID, usage); err != nil {
+		if err := t.s.recordAgentUsage(context.WithoutCancel(ctx), t.teamID, t.userID, t.threadID, usage); err != nil {
 			return end(turnRoundLimit), err
 		}
 		transcript = append(transcript, assistant)

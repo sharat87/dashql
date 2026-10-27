@@ -144,12 +144,12 @@ func TestRunDashboardWidgetID(t *testing.T) {
 	t.Cleanup(func() { _, _ = s.db.Exec(context.Background(), `DELETE FROM dashboards WHERE id = $1`, id) })
 	idStr := strconv.FormatInt(id, 10)
 
-	d, err := s.fetchEvaluatedDashboard(ctx, uid, id)
+	d, err := s.fetchEvaluatedDashboard(ctx, teamOf(uid), id)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
 	// Ids are the same on every evaluation of one version, and distinct.
-	again, err := s.fetchEvaluatedDashboard(ctx, uid, id)
+	again, err := s.fetchEvaluatedDashboard(ctx, teamOf(uid), id)
 	if err != nil {
 		t.Fatalf("fetch again: %v", err)
 	}
@@ -358,7 +358,7 @@ func TestBrokenDashboardStaysReadable(t *testing.T) {
 		t.Fatalf("get = %#v, want the row with evalError and no widgets", got.Dashboard)
 	}
 
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 	if r := tg.execute(ctx, threadCall("1", "get_dashboard", map[string]any{"id": id})); !strings.Contains(r, "upstream down") {
 		t.Fatalf("get_dashboard should return the code, got %s", r)
 	}
@@ -375,7 +375,7 @@ func TestBrokenDashboardStaysReadable(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
 	}
-	d, err := s.fetchEvaluatedDashboard(ctx, uid, id)
+	d, err := s.fetchEvaluatedDashboard(ctx, teamOf(uid), id)
 	if err != nil || d.EvalError != "" || len(d.Widgets) != 1 {
 		t.Fatalf("after the fix: %#v, %v", d, err)
 	}

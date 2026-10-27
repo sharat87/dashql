@@ -69,7 +69,7 @@ func TestNormHost(t *testing.T) {
 }
 
 // TestDatabaseTitleUniquePerUser pins the constraint scripts rely on: a title
-// names exactly one of a user's databases (db`Title`). Two users may reuse a
+// names exactly one of a team's databases (db`Title`). Two users may reuse a
 // title; one user may not.
 func TestDatabaseTitleUniquePerUser(t *testing.T) {
 	dbURL := os.Getenv("DB_URL")
@@ -88,11 +88,7 @@ func TestDatabaseTitleUniquePerUser(t *testing.T) {
 		t.Helper()
 		seq := atomic.AddInt64(&testUserSeq, 1)
 		var id int64
-		if err := pool.QueryRow(context.Background(),
-			`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
-			fmt.Sprintf("dbt-%d-%d@dashql.local", time.Now().UnixNano(), seq)).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
+		id = insertTestUser(t, pool, fmt.Sprintf("dbt-%d-%d@dashql.local", time.Now().UnixNano(), seq), "x", false)
 		t.Cleanup(func() {
 			if _, err := pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, id); err != nil {
 				t.Errorf("deleting test user %d: %v", id, err)
@@ -103,8 +99,8 @@ func TestDatabaseTitleUniquePerUser(t *testing.T) {
 	alice, bob := mkUser(), mkUser()
 	insert := func(uid int64) error {
 		_, err := pool.Exec(context.Background(),
-			`INSERT INTO databases (title, host, port, database, "user", password, user_id)
-			 VALUES ('Same', 'localhost', 5432, 'x', 'u', '', $1)`, uid)
+			`INSERT INTO databases (title, host, port, database, "user", password, team_id)
+			 VALUES ('Same', 'localhost', 5432, 'x', 'u', '', $1)`, teamOf(uid))
 		return err
 	}
 	if err := insert(alice); err != nil {

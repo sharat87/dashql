@@ -18,7 +18,7 @@ func TestDashboardReadOnlyQuery(t *testing.T) {
 		"  const rows = await db`" + testDBTitle + "`.query(\"select 1 as x\")\n" +
 		"  return rowsToTable(rows)\n" +
 		"}"
-	res, err := s.evalDashboard(context.Background(), uid, code)
+	res, err := s.evalDashboard(context.Background(), teamOf(uid), code)
 	if err != nil {
 		t.Fatalf("evalDashboard: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestDashboardReadOnlyExecRefused(t *testing.T) {
 		"  await db`" + testDBTitle + "`.exec(\"select 1\")\n" +
 		"  return markdown(\"unreachable\")\n" +
 		"}"
-	_, err := s.evalDashboard(context.Background(), uid, code)
+	_, err := s.evalDashboard(context.Background(), teamOf(uid), code)
 	if err == nil {
 		t.Fatal("expected an error for .exec on a dashboard's db handle")
 	}
@@ -77,7 +77,7 @@ func TestDashboardReadOnlyWriteQueryRefused(t *testing.T) {
 		"  const rows = await db`" + testDBTitle + "`.query(\"insert into " + table + " values (1) returning n\")\n" +
 		"  return rowsToTable(rows)\n" +
 		"}"
-	_, err := s.evalDashboard(ctx, uid, code)
+	_, err := s.evalDashboard(ctx, teamOf(uid), code)
 	if err == nil {
 		t.Fatal("expected an error for an insert sent through .query")
 	}

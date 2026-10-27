@@ -74,11 +74,7 @@ func TestScriptDatabaseAccess(t *testing.T) {
 		t.Helper()
 		seq := atomic.AddInt64(&testUserSeq, 1)
 		var id int64
-		if err := pool.QueryRow(ctx,
-			`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`,
-			fmt.Sprintf("%s-%d-%d@dashql.local", prefix, time.Now().UnixNano(), seq)).Scan(&id); err != nil {
-			t.Fatalf("create user: %v", err)
-		}
+		id = insertTestUser(t, pool, fmt.Sprintf("%s-%d-%d@dashql.local", prefix, time.Now().UnixNano(), seq), "x", false)
 		t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, id) })
 		return id
 	}
@@ -99,10 +95,10 @@ func TestScriptDatabaseAccess(t *testing.T) {
 	pass, _ := u.User.Password()
 	var dbID int64
 	if err := pool.QueryRow(ctx, `
-		INSERT INTO databases (title, host, port, database, "user", password, user_id)
+		INSERT INTO databases (title, host, port, database, "user", password, team_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
 		"Script DB", u.Hostname(), port, strings.TrimPrefix(u.Path, "/"),
-		u.User.Username(), mustSealSecret(t, pass), owner,
+		u.User.Username(), mustSealSecret(t, pass), teamOf(owner),
 	).Scan(&dbID); err != nil {
 		t.Fatalf("insert database: %v", err)
 	}
@@ -115,7 +111,7 @@ func TestScriptDatabaseAccess(t *testing.T) {
 	lim.Timeout = 30 * time.Second
 	run := func(userID int64, code string) jsrun.Result {
 		t.Helper()
-		return jsrun.Run(ctx, code, jsrun.Options{Limits: lim, DB: scriptDBProvider{s: s, userID: userID}})
+		return jsrun.Run(ctx, code, jsrun.Options{Limits: lim, DB: scriptDBProvider{s: s, teamID: teamOf(userID)}})
 	}
 
 	// Create, insert (mixed types, bound parameters) and read back.
@@ -252,7 +248,7 @@ func TestScriptDatabaseAccess(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("rename database: %d %s", rec.Code, rec.Body.String())
 	}
-	renamed, err := s.fetchScript(ctx, owner, scriptID)
+	renamed, err := s.fetchScript(ctx, teamOf(owner), scriptID)
 	if err != nil {
 		t.Fatalf("fetch script: %v", err)
 	}

@@ -64,7 +64,7 @@ func TestPreviousAutomaticStatus(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	ctx := context.Background()
 	var sid int64
-	if err := s.db.QueryRow(ctx, `INSERT INTO scripts (title, code, user_id) VALUES ('Streak', 'function main() {}', $1) RETURNING id`, uid).Scan(&sid); err != nil {
+	if err := s.db.QueryRow(ctx, `INSERT INTO scripts (title, code, team_id) VALUES ('Streak', 'function main() {}', $1) RETURNING id`, teamOf(uid)).Scan(&sid); err != nil {
 		t.Fatal(err)
 	}
 	add := func(trigger, status string, finished bool) int64 {

@@ -100,7 +100,7 @@ func (s *Server) getScriptStorage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.fetchScript(r.Context(), currentUser(r).ID, id); err != nil {
+	if _, err := s.fetchScript(r.Context(), currentTeam(r), id); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -120,7 +120,7 @@ func (s *Server) putScriptStorage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.fetchScript(r.Context(), currentUser(r).ID, id); err != nil {
+	if _, err := s.fetchScript(r.Context(), currentTeam(r), id); err != nil {
 		writeErr(w, err)
 		return
 	}

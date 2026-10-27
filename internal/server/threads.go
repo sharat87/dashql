@@ -155,9 +155,9 @@ func scanThread(row pgx.Row) (*agentThread, error) {
 	return &th, nil
 }
 
-func (s *Server) fetchThread(ctx context.Context, userID, id int64) (*agentThread, error) {
+func (s *Server) fetchThread(ctx context.Context, teamID, id int64) (*agentThread, error) {
 	return scanThread(s.db.QueryRow(ctx,
-		`SELECT `+threadColumns+` FROM agent_threads WHERE id = $1 AND user_id = $2`, id, userID))
+		`SELECT `+threadColumns+` FROM agent_threads WHERE id = $1 AND team_id = $2`, id, teamID))
 }
 
 // threadTitle derives a thread's title from its first message: the first
@@ -202,8 +202,8 @@ func (s *Server) routeThreads(w http.ResponseWriter, r *http.Request) {
 // focusKind and focusId, only the threads opened from that entity's page.
 func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	where := `user_id = $1`
-	args := []any{currentUser(r).ID}
+	where := `team_id = $1`
+	args := []any{currentTeam(r)}
 	if kind := q.Get("focusKind"); kind != "" {
 		id, err := strconv.ParseInt(q.Get("focusId"), 10, 64)
 		if !validFocusKind(kind) || err != nil {
@@ -239,8 +239,8 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
 // getThread handles GET /api/agent/threads/{id}: the thread, its transcript
 // (checkpointed mid-turn when running) and the rest of threadState.
 func (s *Server) getThread(w http.ResponseWriter, r *http.Request, id int64) {
-	uid := currentUser(r).ID
-	th, err := s.fetchThread(r.Context(), uid, id)
+	tid := currentTeam(r)
+	th, err := s.fetchThread(r.Context(), tid, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -250,7 +250,7 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request, id int64) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.threadState(r.Context(), &threadTarget{s: s, userID: uid}, th, messages))
+	writeJSON(w, http.StatusOK, s.threadState(r.Context(), &threadTarget{s: s, teamID: tid}, th, messages))
 }
 
 // threadState is everything a client shows of a thread: the row (running,
@@ -283,7 +283,7 @@ func (s *Server) threadState(ctx context.Context, t *threadTarget, th *agentThre
 // step, closes out its transcript and clears the running mark; the reply
 // only says whether there was anything to stop.
 func (s *Server) stopThread(w http.ResponseWriter, r *http.Request, id int64) {
-	if _, err := s.fetchThread(r.Context(), currentUser(r).ID, id); err != nil {
+	if _, err := s.fetchThread(r.Context(), currentTeam(r), id); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -338,7 +338,7 @@ func (s *Server) RepairThreads(ctx context.Context) error {
 
 // deleteThread handles DELETE /api/agent/threads/{id}. Messages cascade.
 func (s *Server) deleteThread(w http.ResponseWriter, r *http.Request, id int64) {
-	tag, err := s.db.Exec(r.Context(), `DELETE FROM agent_threads WHERE id = $1 AND user_id = $2`, id, currentUser(r).ID)
+	tag, err := s.db.Exec(r.Context(), `DELETE FROM agent_threads WHERE id = $1 AND team_id = $2`, id, currentTeam(r))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -385,11 +385,11 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "send a message or approvals, not both")
 		return
 	}
-	uid := currentUser(r).ID
+	uid, tid := currentUser(r).ID, currentTeam(r)
 	ctx := r.Context()
 	// A spent budget refuses the message before anything is saved; the loop
 	// checks again before every round.
-	if err := s.checkAgentBudget(ctx, uid); err != nil {
+	if err := s.checkAgentBudget(ctx, tid); err != nil {
 		if errors.Is(err, errAgentBudget) {
 			writeJSONError(w, http.StatusForbidden, err.Error())
 			return
@@ -400,7 +400,7 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 
 	var th *agentThread
 	if req.ThreadID > 0 {
-		t, err := s.fetchThread(ctx, uid, req.ThreadID)
+		t, err := s.fetchThread(ctx, tid, req.ThreadID)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -423,8 +423,8 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 			kind, focusID = &req.Focus.Kind, &req.Focus.ID
 		}
 		t, err := scanThread(s.db.QueryRow(ctx,
-			`INSERT INTO agent_threads (user_id, title, focus_kind, focus_id) VALUES ($1, $2, $3, $4) RETURNING `+threadColumns,
-			uid, threadTitle(req.Message), kind, focusID))
+			`INSERT INTO agent_threads (team_id, user_id, title, focus_kind, focus_id) VALUES ($1, $2, $3, $4, $5) RETURNING `+threadColumns,
+			tid, uid, threadTitle(req.Message), kind, focusID))
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -452,7 +452,7 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	target := &threadTarget{s: s, userID: uid, threadID: th.ID, clientTZ: strings.TrimSpace(req.ClientTimezone), focusKind: th.FocusKind}
+	target := &threadTarget{s: s, teamID: tid, userID: uid, threadID: th.ID, clientTZ: strings.TrimSpace(req.ClientTimezone), focusKind: th.FocusKind}
 	if th.FocusID != nil {
 		target.focusID = *th.FocusID
 	}
@@ -462,7 +462,7 @@ func (s *Server) threadChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		msg := req.Message
-		transcript = append(transcript, ChatMessage{Role: "user", Content: &msg})
+		transcript = append(transcript, ChatMessage{Role: "user", Content: &msg, UserID: uid})
 	}
 	// The message is on record before anything runs, and the thread is
 	// marked running for every other client.

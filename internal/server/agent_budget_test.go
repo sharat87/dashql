@@ -14,7 +14,7 @@ import (
 func TestAgentBudget(t *testing.T) {
 	s, uid := newTestAgentServer(t)
 	ctx := context.Background()
-	tg := &threadTarget{s: s, userID: uid}
+	tg := &threadTarget{s: s, teamID: teamOf(uid), userID: uid}
 	t.Setenv("DEEPINFRA_API_KEY", "test")
 	t.Setenv("AGENT_MODEL", "test")
 	hello := "hi"
@@ -26,7 +26,7 @@ func TestAgentBudget(t *testing.T) {
 	if _, err := runAgentTurn(ctx, tg, start, nil, func(string) {}, func([]ChatMessage) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	spent, _, err := s.agentSpend(ctx, uid)
+	spent, _, err := s.agentSpend(ctx, teamOf(uid))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,8 +34,8 @@ func TestAgentBudget(t *testing.T) {
 		t.Fatalf("spent %v after one call, want 0.0021", spent)
 	}
 
-	if _, err := s.db.Exec(ctx, `INSERT INTO agent_usage (user_id, model, prompt_tokens, completion_tokens, cost_usd) VALUES ($1, 'test', 0, 0, $2)`,
-		uid, agentBudgetUSD); err != nil {
+	if _, err := s.db.Exec(ctx, `INSERT INTO agent_usage (team_id, model, prompt_tokens, completion_tokens, cost_usd) VALUES ($1, 'test', 0, 0, $2)`,
+		teamOf(uid), agentBudgetUSD); err != nil {
 		t.Fatal(err)
 	}
 	_, err = runAgentTurn(ctx, tg, start, nil, func(string) {}, func([]ChatMessage) error { return nil })
@@ -47,7 +47,7 @@ func TestAgentBudget(t *testing.T) {
 	}
 
 	// The paid plan has no budget.
-	if _, err := s.db.Exec(ctx, `UPDATE users SET plan = 'paid' WHERE id = $1`, uid); err != nil {
+	if _, err := s.db.Exec(ctx, `UPDATE teams SET plan = 'paid' WHERE id = $1`, teamOf(uid)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := runAgentTurn(ctx, tg, start, nil, func(string) {}, func([]ChatMessage) error { return nil }); err != nil {

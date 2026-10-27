@@ -71,7 +71,7 @@ func TestSavesAreAtomic(t *testing.T) {
 	}
 
 	title := "Atomic " + slug
-	if _, err := s.saveScript(ctx, uid, &Script{Title: title, Code: "function main() { return '" + marker + "' }"}); err == nil {
+	if _, err := s.saveScript(ctx, teamOf(uid), &Script{Title: title, Code: "function main() { return '" + marker + "' }"}); err == nil {
 		t.Fatal("saveScript should fail when its code version is refused")
 	}
 	if n := count("scripts", "title", title); n != 0 {
@@ -79,7 +79,7 @@ func TestSavesAreAtomic(t *testing.T) {
 	}
 
 	name := "atomic-" + slug
-	err := s.saveApi(ctx, uid, &Api{Name: name, Title: title, DatabaseID: dbID, SQL: "SELECT 1 AS a /* " + marker + " */"})
+	err := s.saveApi(ctx, teamOf(uid), &Api{Name: name, Title: title, DatabaseID: dbID, SQL: "SELECT 1 AS a /* " + marker + " */"})
 	if err == nil {
 		t.Fatal("saveApi should fail when its code version is refused")
 	}

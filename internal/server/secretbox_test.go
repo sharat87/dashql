@@ -68,15 +68,15 @@ func TestSealStoredSecrets(t *testing.T) {
 	const key = "sk-plain-0123456789"
 	var id int64
 	if err := s.db.QueryRow(ctx,
-		`INSERT INTO connections (user_id, title, kind, secret) VALUES ($1, 'Legacy', 'key', $2) RETURNING id`,
-		uid, key).Scan(&id); err != nil {
+		`INSERT INTO connections (team_id, title, kind, secret) VALUES ($1, 'Legacy', 'key', $2) RETURNING id`,
+		teamOf(uid), key).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (connectionProvider{s: s, userID: uid}).Token(ctx, "Legacy"); err == nil {
+	if _, err := (connectionProvider{s: s, teamID: teamOf(uid)}).Token(ctx, "Legacy"); err == nil {
 		t.Fatal("a plaintext secret was read")
 	}
 
-	if err := sealStoredSecrets(ctx, s.db, uid); err != nil {
+	if err := sealStoredSecrets(ctx, s.db, teamOf(uid)); err != nil {
 		t.Fatal(err)
 	}
 	var secret, access string
@@ -86,13 +86,13 @@ func TestSealStoredSecrets(t *testing.T) {
 	if !strings.HasPrefix(secret, sealedPrefix) || !strings.HasPrefix(access, sealedPrefix) || strings.Contains(secret, key) {
 		t.Fatalf("not sealed: secret %q, access_token %q", secret, access)
 	}
-	got, err := (connectionProvider{s: s, userID: uid}).Token(ctx, "Legacy")
+	got, err := (connectionProvider{s: s, teamID: teamOf(uid)}).Token(ctx, "Legacy")
 	if err != nil || got != key {
 		t.Fatalf("Token = %q, %v", got, err)
 	}
 
 	// A second pass finds nothing left to seal and changes nothing.
-	if err := sealStoredSecrets(ctx, s.db, uid); err != nil {
+	if err := sealStoredSecrets(ctx, s.db, teamOf(uid)); err != nil {
 		t.Fatal(err)
 	}
 	var again string
