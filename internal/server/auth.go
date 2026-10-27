@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -80,19 +81,75 @@ func withTeam(r *http.Request, teamID int64) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), teamCtxKey{}, teamID))
 }
 
-// resolveTeam picks the team a signed-in user's request acts for. Today
-// every user belongs to exactly one team, their personal one, so that is
-// the one; choosing among several (from a header or cookie, checked against
-// the memberships) belongs here. A user with no team is an error, never a
-// guess.
+const (
+	// teamCookieName holds the id of the team the browser last switched to
+	// (POST /api/teams/switch). It is a preference, re-checked against the
+	// memberships on every request.
+	teamCookieName = "dashql_team"
+	// teamHeader names the team for one request, overriding the cookie —
+	// for a client that acts in several teams at once.
+	teamHeader = "X-Dashql-Team"
+)
+
+// errNoSuchTeam is a team the request named that the user is not a member
+// of: a 404, like any other team's row.
+var errNoSuchTeam = errors.New("team not found")
+
+// resolveTeam picks the team a signed-in user's request acts for, always
+// one they are a member of. A team named by the X-Dashql-Team header must
+// be one of theirs, else errNoSuchTeam (a 404). Otherwise the team cookie
+// chooses; a cookie naming a team they have since left or that was deleted
+// is ignored rather than locking them out, and they land in their personal
+// team (else their oldest membership). A user with no team is an error,
+// never a guess.
 func (s *Server) resolveTeam(r *http.Request, userID int64) (int64, error) {
+	if h := r.Header.Get(teamHeader); h != "" {
+		id, err := strconv.ParseInt(h, 10, 64)
+		if err != nil {
+			return 0, errNoSuchTeam
+		}
+		var ok bool
+		if err := s.db.QueryRow(r.Context(),
+			`SELECT EXISTS (SELECT 1 FROM team_members WHERE team_id = $1 AND user_id = $2)`, id, userID).Scan(&ok); err != nil {
+			return 0, err
+		}
+		if !ok {
+			return 0, errNoSuchTeam
+		}
+		return id, nil
+	}
+	var chosen int64
+	if c, err := r.Cookie(teamCookieName); err == nil {
+		chosen, _ = strconv.ParseInt(c.Value, 10, 64)
+	}
 	var teamID int64
-	err := s.db.QueryRow(r.Context(),
-		`SELECT team_id FROM team_members WHERE user_id = $1 ORDER BY team_id LIMIT 1`, userID).Scan(&teamID)
+	err := s.db.QueryRow(r.Context(), `
+		SELECT m.team_id FROM team_members m JOIN teams t ON t.id = m.team_id
+		WHERE m.user_id = $1
+		ORDER BY m.team_id = $2 DESC, t.personal_user_id IS NOT DISTINCT FROM $1 DESC, m.team_id
+		LIMIT 1`, userID, chosen).Scan(&teamID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("user %d belongs to no team", userID)
 	}
 	return teamID, err
+}
+
+// setTeamCookie makes teamID the team this browser's later requests act
+// for. A teamID of 0 clears the choice.
+func setTeamCookie(w http.ResponseWriter, r *http.Request, teamID int64) {
+	c := &http.Cookie{
+		Name:     teamCookieName,
+		Value:    strconv.FormatInt(teamID, 10),
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   isHTTPS(r) || baseURLIsHTTPS(),
+		MaxAge:   int(sessionTTL.Seconds()),
+	}
+	if teamID == 0 {
+		c.Value, c.MaxAge = "", -1
+	}
+	http.SetCookie(w, c)
 }
 
 // loadSession resolves the session cookie to a user, renewing the session's
@@ -244,6 +301,11 @@ func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
+		// Invite is the token of the team invite the signup came from. A
+		// live one for this very address proves the inbox the way the
+		// verification link would, so the account is born verified and no
+		// verification mail is sent; the client accepts it next.
+		Invite string `json:"invite"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -263,6 +325,14 @@ func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
 	// The dev build's throwaway account can't receive mail, so it is born
 	// verified; everyone else has to follow the emailed link.
 	verified := isDevVerifiedEmail(email)
+	if req.Invite != "" && !verified {
+		ok, err := s.inviteIsFor(r.Context(), req.Invite, email)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		verified = ok
+	}
 	userID, err := s.createUser(r.Context(), email, hash, verified)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -384,9 +454,22 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 // me handles GET /api/auth/me. Like every non-public path it is only reached
-// with a session: signed out, ServeHTTP has already answered the 401.
+// with a session: signed out, ServeHTTP has already answered the 401. It
+// also names the team the session acts in and every team the user is in
+// (the sidebar's switcher).
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"user": currentUser(r)})
+	teams, err := s.userTeams(r.Context(), currentUser(r).ID, currentTeam(r))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var team *teamInfo
+	for i := range teams {
+		if teams[i].Current {
+			team = &teams[i]
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": currentUser(r), "team": team, "teams": teams})
 }
 
 // hashPassword bcrypt-hashes a new password, mapping an over-long input to a

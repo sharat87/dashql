@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState } from "preact/hooks"
-import type { User } from "../types"
 import { AuthShell } from "./AuthShell"
-import { login, signup } from "./lib/api"
+import { acceptInvite, login, signup } from "./lib/api"
+import { readQuery } from "./lib/urlState"
 import { usePageTitle } from "./lib/title"
 import { errorMessage } from "./lib/errors"
 
 interface LoginProps {
 	mode: "login" | "signup"
-	onAuthenticated: (user: User) => void
+	onAuthenticated: () => void
 }
 
+// The log in and sign up form. Reached from an invite page
+// (`?invite=TOKEN&email=…`), it starts with the invited address and, once
+// signed in, accepts the invite and loads the app in the invite's team; if
+// the accept is refused (another address was used), it lands back on the
+// invite page, which says why.
 export function Login({ mode, onAuthenticated }: LoginProps) {
 	usePageTitle(mode === "signup" ? "Sign up" : "Log in")
 	// Login/signup remount on every switch (keyed by mode in App), so focusing
@@ -19,7 +24,10 @@ export function Login({ mode, onAuthenticated }: LoginProps) {
 		emailRef.current?.focus()
 	}, [])
 
-	const [email, setEmail] = useState("")
+	// The invite rides in the URL so a reload, or switching between log in
+	// and sign up, keeps it.
+	const [invite] = useState(() => readQuery("invite") ?? "")
+	const [email, setEmail] = useState(() => readQuery("email") ?? "")
 	const [password, setPassword] = useState("")
 	const [error, setError] = useState("")
 	const [loading, setLoading] = useState(false)
@@ -29,24 +37,43 @@ export function Login({ mode, onAuthenticated }: LoginProps) {
 		setError("")
 		setLoading(true)
 		try {
-			const user =
-				mode === "login"
-					? await login(email, password)
-					: await signup(email, password)
-			onAuthenticated(user)
+			if (mode === "login") await login(email, password)
+			else await signup(email, password, invite || undefined)
 		} catch (err) {
 			setError(errorMessage(err, "Something went wrong"))
-		} finally {
 			setLoading(false)
+			return
+		}
+		if (!invite) {
+			setLoading(false)
+			onAuthenticated()
+			return
+		}
+		// Signed in now; the page reloads either way, so the app starts
+		// over in the team the session acts in.
+		try {
+			await acceptInvite(invite)
+			window.location.assign("/")
+		} catch {
+			window.location.assign(`/invite?token=${encodeURIComponent(invite)}`)
 		}
 	}
+
+	// The other auth page, carrying the invite along.
+	const inviteQuery = invite
+		? `?${new URLSearchParams({ invite, email }).toString()}`
+		: ""
 
 	return (
 		<AuthShell
 			subtitle={
-				mode === "login"
-					? "Log in to continue"
-					: "Create an account to continue"
+				invite
+					? mode === "login"
+						? "Log in to accept your invite"
+						: "Create an account to accept your invite"
+					: mode === "login"
+						? "Log in to continue"
+						: "Create an account to continue"
 			}
 		>
 			<form onSubmit={handleSubmit} class="vstack gap-3">
@@ -105,11 +132,14 @@ export function Login({ mode, onAuthenticated }: LoginProps) {
 				    rather than squeezing side by side. */}
 				<div class="d-flex flex-wrap gap-3">
 					{mode === "login" ? (
-						<a class="small text-decoration-none" href="/signup">
+						<a
+							class="small text-decoration-none"
+							href={`/signup${inviteQuery}`}
+						>
 							Need an account? Sign up
 						</a>
 					) : (
-						<a class="small text-decoration-none" href="/login">
+						<a class="small text-decoration-none" href={`/login${inviteQuery}`}>
 							Already have an account? Log in
 						</a>
 					)}

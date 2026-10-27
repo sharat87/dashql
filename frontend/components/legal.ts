@@ -18,6 +18,11 @@ get it removed.
 
 - **Your account:** your email address and a bcrypt hash of your password.
   Your password itself is never stored.
+- **Your teams:** the teams you belong to, their names and your role in
+  each, and pending invites: the invited email address, the role, who sent
+  it and when it expires (the link's token is stored only as a hash). The
+  other members of a team see your email address and role, and every
+  member sees the team's agent conversations and who wrote each message.
 - **What you build:** your database connections (host, port, database
   name, user and password), dashboards, scripts, APIs and their code, the
   last 20 saved versions of each, and each script's \`$storage\` values.
@@ -31,7 +36,8 @@ get it removed.
   each of your databases, and your conversations with the agent, including whatever the
   agent read while working.
 - **Sessions:** a cookie that keeps you signed in for 30 days. We store only
-  a hash of it. DashQL sets no other cookies and has no analytics or
+  a hash of it. A second cookie remembers which of your teams you last
+  switched to. DashQL sets no other cookies and has no analytics or
   tracking.
 
 We don't sell your data, and we don't use it for anything but running
@@ -51,8 +57,8 @@ the agent reads (below).
   your workspace catalog, table and column names, the code of what you're
   working on, and the results of any query or run the agent makes. Don't use
   the agent on data you can't send to a third-party AI provider.
-- **Resend** sends DashQL's email (verification, password reset, script
-  failure notices) and receives email sent to your scripts' addresses. Those
+- **Resend** sends DashQL's email (verification, password reset, team
+  invites to the address you invite, script failure notices) and receives email sent to your scripts' addresses. Those
   emails' bodies and attachments stay with Resend. DashQL fetches them when a
   script runs.
 - **Railway** hosts DashQL's servers and its database.
@@ -157,7 +163,8 @@ including where it falls short today.
   \`SameSite=Lax\` and \`Secure\`, and only a SHA-256 hash of each one is stored.
 - Every new account must verify its email address before it can do
   anything.
-- Login, signup, password-reset and verification emails are rate limited.
+- Login, signup, password-reset, verification and team-invite emails are
+  rate limited.
 
 ## Secrets the server has to use
 

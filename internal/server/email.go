@@ -12,9 +12,11 @@ import (
 	"time"
 )
 
-const (
-	resendURL = "https://api.resend.com/emails"
+// resendURL is Resend's send endpoint; a var so a test can point it at a
+// recorder.
+var resendURL = "https://api.resend.com/emails"
 
+const (
 	// sendEmailTimeout bounds one call to Resend. Sending is a small JSON
 	// POST; anything slower than this is a broken upstream, not a slow one.
 	sendEmailTimeout = 15 * time.Second

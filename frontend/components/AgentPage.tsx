@@ -6,6 +6,7 @@ import { entities } from "./lib/entities"
 import { starters } from "./lib/examples"
 import { useDatabases } from "./SchemaPane"
 import { navigate } from "./lib/router"
+import { memberLabel, useMe } from "./lib/session"
 import { relativeTime } from "./lib/time"
 import { usePageTitle } from "./lib/title"
 import { useThread } from "./lib/useThread"
@@ -18,6 +19,7 @@ import { errorMessage } from "./lib/errors"
 // creates it); /agent/{id} is an existing one. The conversation itself is
 // useThread; the edit pages' agent pane (EntityAgentPane) shares it.
 export function AgentPage({ threadId: routeId }: { threadId?: number }) {
+	const me = useMe()
 	const [threads, setThreads] = useState<AgentThread[]>([])
 	const [threadsLoaded, setThreadsLoaded] = useState(false)
 	const [listError, setListError] = useState("")
@@ -198,8 +200,9 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 										)}
 										{t.title || "Untitled"}
 									</div>
-									<div class="small text-body-tertiary">
+									<div class="small text-body-tertiary text-truncate">
 										{relativeTime(t.updatedAt)}
+										{t.startedBy && ` · by ${memberLabel(t.startedBy, me)}`}
 									</div>
 								</a>
 								<button
@@ -242,6 +245,7 @@ export function AgentPage({ threadId: routeId }: { threadId?: number }) {
 				) : (
 					<AgentChat
 						messages={chat.messages}
+						senders={chat.senders}
 						sending={chat.sending}
 						error={chat.error}
 						onSend={chat.send}

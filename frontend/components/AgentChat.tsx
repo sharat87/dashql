@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { AgentPendingQuery, ChatMessage } from "../types"
 import { ConnectCard } from "./ConnectCard"
+import { memberLabel, useMe } from "./lib/session"
 import { formatAndHighlightSql } from "./lib/sql"
 import { Markdown } from "./Markdown"
 
 interface AgentChatProps {
 	messages: ChatMessage[]
+	// Who sent each message, index for index with `messages` (useThread);
+	// shorter by the message just typed, until the server confirms it.
+	senders: (string | null)[]
 	sending: boolean
 	error: string
 	onSend: (text: string) => void
@@ -50,6 +54,7 @@ interface AgentChatProps {
 // approval list is the one interactive element beyond the composer.
 export function AgentChat({
 	messages,
+	senders,
 	sending,
 	error,
 	onSend,
@@ -65,6 +70,7 @@ export function AgentChat({
 	onStop,
 	focusInfo,
 }: AgentChatProps) {
+	const me = useMe()
 	const textareaRef = useRef<HTMLTextAreaElement>(null)
 	const threadRef = useRef<HTMLDivElement>(null)
 
@@ -153,7 +159,14 @@ export function AgentChat({
 					</>
 				) : (
 					messages.map((m, i) => (
-						<MessageBubble key={i} msg={m} labels={labels} results={results} />
+						<MessageBubble
+							key={i}
+							msg={m}
+							// Past the end of `senders` is the message just typed.
+							sender={i < senders.length ? memberLabel(senders[i], me) : "you"}
+							labels={labels}
+							results={results}
+						/>
 					))
 				)}
 				{sending && !pendingApproval && (
@@ -461,10 +474,14 @@ function connectRequest(
 
 function MessageBubble({
 	msg,
+	sender,
 	labels,
 	results,
 }: {
 	msg: ChatMessage
+	// Who sent a user message: "you", a teammate's email, or null when the
+	// server can't say (an account since deleted).
+	sender: string | null
 	labels: Record<string, string>
 	results: Record<string, string>
 }) {
@@ -475,7 +492,12 @@ function MessageBubble({
 
 	if (msg.role === "user") {
 		return (
-			<div class="d-flex justify-content-end">
+			<div class="d-flex flex-column align-items-end gap-1">
+				{sender && (
+					<span class="small text-body-tertiary text-break">
+						{sender === "you" ? "You" : sender}
+					</span>
+				)}
 				<div
 					class="bg-primary-subtle rounded px-3 py-2 text-break"
 					style={{ maxWidth: "85%" }}

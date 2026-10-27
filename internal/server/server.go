@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"regexp"
@@ -22,6 +23,7 @@ type Server struct {
 	forgotIPLimit    *rateLimiter // per client IP
 	forgotEmailLimit *rateLimiter // per requested email
 	resendLimit      *rateLimiter // per signed-in user
+	inviteLimit      *rateLimiter // per inviting user
 }
 
 func New(db *pgxpool.Pool) *Server {
@@ -32,6 +34,7 @@ func New(db *pgxpool.Pool) *Server {
 		forgotIPLimit:    newRateLimiter(30, time.Hour),
 		forgotEmailLimit: newRateLimiter(5, time.Hour),
 		resendLimit:      newRateLimiter(5, time.Hour),
+		inviteLimit:      newRateLimiter(20, time.Hour),
 	}
 }
 
@@ -54,6 +57,9 @@ func isPublicPath(r *http.Request) bool {
 		return true
 	case r.URL.Path == "/api/auth/reset" && r.Method == http.MethodPost:
 		return true
+	case r.URL.Path == "/api/invites/preview" && r.Method == http.MethodPost:
+		// What an invite link is for, shown before the invitee signs in.
+		return true
 	case strings.HasPrefix(r.URL.Path, "/api/q/"):
 		// API-key auth, handled inside servePublicApi. A missing or bad key
 		// returns 401 there; the session cookie is irrelevant.
@@ -73,10 +79,11 @@ func isPublicPath(r *http.Request) bool {
 // verified may reach r. Everything else under /api/ is gated with a 403 until
 // the user follows the verification link. The exemptions are exactly what
 // the verify-your-email screen needs: who am I (so the client can show that
-// screen at all), sign out, and ask for the email again.
+// screen at all), sign out, and ask for the email again — plus accepting a
+// team invite, whose link proves the inbox as well (acceptInvite).
 func isUnverifiedAllowedPath(r *http.Request) bool {
 	switch r.URL.Path {
-	case "/api/auth/me", "/api/auth/logout", "/api/auth/resend-verification":
+	case "/api/auth/me", "/api/auth/logout", "/api/auth/resend-verification", "/api/invites/accept":
 		return true
 	default:
 		return false
@@ -108,6 +115,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if u != nil {
 		teamID, err := s.resolveTeam(r, u.ID)
+		if errors.Is(err, errNoSuchTeam) {
+			writeJSONError(w, http.StatusNotFound, err.Error())
+			return
+		}
 		if err != nil {
 			log.Printf("team lookup: %v", err)
 			writeJSONError(w, http.StatusInternalServerError, "internal error")
@@ -147,6 +158,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case r.URL.Path == "/api/dashboards":
 		s.routeDashboards(w, r)
+
+	case r.URL.Path == "/api/team" || strings.HasPrefix(r.URL.Path, "/api/team/"):
+		s.routeTeam(w, r)
+
+	case r.URL.Path == "/api/teams" || strings.HasPrefix(r.URL.Path, "/api/teams/"):
+		s.routeTeams(w, r)
+
+	case strings.HasPrefix(r.URL.Path, "/api/invites/"):
+		s.routeInvites(w, r)
 
 	case r.URL.Path == "/api/agent/usage":
 		s.agentUsage(w, r)

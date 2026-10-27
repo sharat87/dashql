@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks"
 import type { AgentThread, ThreadFocus } from "../types"
 import { AgentChat } from "./AgentChat"
 import { listThreads } from "./lib/api"
+import { memberLabel, useMe } from "./lib/session"
 import { useThread } from "./lib/useThread"
 
 interface EntityAgentPaneProps {
@@ -33,6 +34,7 @@ export function EntityAgentPane({
 	prompt,
 	onPromptSent,
 }: EntityAgentPaneProps) {
+	const me = useMe()
 	const [threads, setThreads] = useState<AgentThread[]>([])
 	const [loaded, setLoaded] = useState(focus.id === 0)
 	const chat = useThread({
@@ -101,6 +103,7 @@ export function EntityAgentPane({
 						{threads.map((t) => (
 							<option key={t.id} value={t.id}>
 								{t.title || "Untitled"}
+								{t.startedBy && ` · by ${memberLabel(t.startedBy, me)}`}
 							</option>
 						))}
 					</select>
@@ -122,6 +125,7 @@ export function EntityAgentPane({
 			) : (
 				<AgentChat
 					messages={chat.messages}
+					senders={chat.senders}
 					sending={chat.sending}
 					error={chat.error}
 					onSend={chat.send}

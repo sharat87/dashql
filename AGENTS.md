@@ -118,7 +118,8 @@ work.
 - Rate limits (`internal/server/ratelimit.go`, in-memory fixed windows):
   login 20/min per IP, signup 30/hour per IP, forgot 30/hour per IP and
   5/hour per email,
-  resend-verification 5/hour per user. IP means the first
+  resend-verification 5/hour per user, team invites 20/hour per inviting
+  user. IP means the first
   `X-Forwarded-For` entry when it is an IP, else `RemoteAddr` (`clientIP`).
   Production sits behind Railway's edge, which drops a client's own
   `X-Forwarded-For` and writes the real address first. Without that
@@ -137,13 +138,35 @@ work.
   cascade, and the team takes everything it owns; their other memberships
   just go. Every request resolves its team once, beside the user, in
   `ServeHTTP` (`resolveTeam`, read with `currentTeam(r)`), and every query
-  scopes by that id — today a user's only team; choosing among several is
-  `resolveTeam`'s to grow. A cross-team id is a `404`, indistinguishable
+  scopes by that id. The team is the one the `X-Dashql-Team` header names
+  (a team the user isn't in is a `404`), else the one the `dashql_team`
+  cookie names (set by switching, creating or joining a team; a cookie
+  naming a team they aren't in is ignored, so leaving or a deleted team
+  can't lock anyone out), else their personal team. A cross-team id is a `404`, indistinguishable
   from a missing one (`ownership_test.go`). Paths with no session use the
   row's own team: the public API the api's, the scheduler and inbound mail
   the script's, an OAuth callback the team its consent was started for.
   Tests make users with `insertTestUser` and act as them with
   `withTestUser` (their personal team); `teamOf(uid)` is that team.
+- **Members and invites** (`teams.go`). Any editor invites by email as
+  editor or viewer, changes roles, removes members, revokes invites,
+  renames the team and deletes it (typing its name); anyone can leave. Every
+  management call checks `requireEditor` (a `403` for a viewer). The rules,
+  each in one place: a team always keeps an editor and a personal team keeps
+  its owner (`lastEditorErr` — demoting, removing or the leaving of either
+  is a `409`, decided with the team row locked so two demotions can't race);
+  a personal team is deleted only with its account (`409`). Deleting a team
+  takes everything it owns. An invite (`team_invites`, migration 048) stores
+  only the sha256 of its link's token, like `email_tokens`, lasts 7 days, and
+  is one per team and address (inviting again replaces the row and its
+  link). The link is `/invite?token=`; accepting needs a session as that
+  very address — signing in, or signing up (a signup carrying a live invite
+  for its address is born verified and sends no verification mail) — adds
+  the membership with the invite's role, deletes the invite, marks the
+  address verified (the link proved the inbox, so accept is open to an
+  unverified session) and switches the browser to the team. A send failure
+  is a `500` and leaves no invite. The sidebar's team switcher shows only
+  for a user in more than one team.
 - Email verification: a new signup gets a session immediately but is gated —
   while `users.email_verified_at` is NULL, every `/api/*` call except
   `me`/`logout`/`resend-verification` returns `403 {"error":"email not
@@ -161,7 +184,7 @@ work.
 - Both flows share `email_tokens` (sha256 of the token, a `purpose`, an
   expiry: verify 24h, reset 1h; one live token per user+purpose) in
   `internal/server/email_tokens.go`. All outbound mail — these two and a
-  script's failure notice (see *Scripts*) — goes out through Resend's HTTP
+  script's failure notice (see *Scripts*) and a team invite — goes out through Resend's HTTP
   API in `internal/server/email.go` — plain text, no SDK. For verify and
   reset a send failure is a 500, never swallowed. Link URLs are built from
   `BASE_URL`, never from the request's `Host` header — `/forgot` is public,
@@ -189,10 +212,28 @@ work.
   directory listings, no `.map` source maps.
 - `GET /api/auth/me` is safe signed-out (returns 401 → client treats as null).
 - Endpoints:
-  - `POST /api/auth/signup` `{email, password}`
+  - `POST /api/auth/signup` `{email, password, invite?}`
   - `POST /api/auth/login` `{email, password}`
   - `POST /api/auth/logout`
-  - `GET /api/auth/me` → `{user: {id, email, emailVerified}}`
+  - `GET /api/auth/me` → `{user: {id, email, emailVerified}, team, teams}`,
+    a team being `{id, name, role, personal, current}`: `team` the one the
+    request acts in, `teams` every one the user is in, personal first
+  - Teams (`teams.go`; see *Auth*): `POST /api/teams` `{name}` → `{team}`
+    (a new team, the caller its editor, switched to), `POST
+    /api/teams/switch` `{teamId}` → `{team}` (sets the `dashql_team`
+    cookie; a team the caller isn't in is a `404`), `GET /api/team` →
+    `{team, members: [{userId, email, role, joinedAt, owner}], invites:
+    [{id, email, role, invitedBy, expiresAt, createdAt}]}` (the current
+    team, any member), and for editors only (`403` otherwise): `PUT
+    /api/team` `{name}`, `DELETE /api/team` `{confirm}` (the name, exactly;
+    a personal team is a `409`), `POST /api/team/invites` `{email, role}` →
+    `{invite}` (a member already is a `409`, over the limit a `429`), `DELETE
+    /api/team/invites/{id}`, `PUT /api/team/members/{userId}` `{role}`,
+    `DELETE /api/team/members/{userId}`; and `POST /api/team/leave` for
+    anyone. Losing the last editor or a personal team's owner is a `409`.
+  - `POST /api/invites/preview` `{token}` (public) → `{team, email, role,
+    invitedBy}`, and `POST /api/invites/accept` `{token}` → `{team}`
+    (unverified allowed; another address is a `403`, a dead link a `400`)
   - `POST /api/auth/change-password` `{currentPassword, newPassword}`
   - `POST /api/auth/verify` `{token}` (public; no session created)
   - `POST /api/auth/resend-verification` (session, unverified allowed)
@@ -312,9 +353,11 @@ work.
     `threadId` creates the thread, titled from the message, about `focus`
     `{kind, id}` when given) and `approvals` (resumes a paused turn) — plus
     `POST /api/agent/threads/{id}/stop`. **A thread has ONE description,
-    `threadState` (`threads.go`)**: `{thread, messages, pendingQueries,
-    labels, progress}` — the row (`running`, and `lastError`: how the last
-    turn ended when it did not end well), the transcript, the consent-gated
+    `threadState` (`threads.go`)**: `{thread, messages, senders, pendingQueries,
+    labels, progress}` — the row (`running`, `lastError`: how the last
+    turn ended when it did not end well, and `startedBy`: the email of who
+    started it, null once that account is gone), the transcript, who sent
+    each message (`senders[i]` the email for a user message, else null), the consent-gated
     calls awaiting a verdict, a human label per tool call id, and the step
     a running turn is on. The GET answers it, and the chat's response — a
     stream of newline-delimited JSON — is made of it: a `state` event is
@@ -501,8 +544,8 @@ work.
   browser's zone sent each turn as `clientTimezone`. Reads return
   `nextRuns` (next 3 fire times), which the UI shows in local time.
 - Only the last 20 runs per script are kept.
-- A failed run nobody watched mails the script's team's editor (its first,
-  while a team has one) (`internal/server/script_failure_email.go`, called from `recordScriptRun`,
+- A failed run nobody watched mails every editor of the script's team, one
+  mail each, and no viewer (`failureRecipients`, `internal/server/script_failure_email.go`, called from `recordScriptRun`,
   which every trigger finishes through, for a run whose status is `error`).
   The rule, in `shouldEmailFailure`: trigger `schedule` or `email` (never `manual` — whoever ran
   it is looking), and only the first failure of a streak — the script's
@@ -666,6 +709,8 @@ work.
   who started one and each user message records who sent it
   (`llm_messages.user_id`, `ChatMessage.UserID`, never sent to the model);
   both go NULL when that account is deleted, and the thread stays. The
+  list shows who started each thread and the transcript who sent each
+  message; any editor can continue any thread of the team. The
   threads are listed on the Agents page
   (`frontend/components/AgentPage.tsx`) and, focused on an entity, in the
   Agent tab of the edit sidebar (`EntityAgentPane.tsx`, below). The
@@ -795,7 +840,7 @@ work.
 
 - Minimal env vars. `.env` holds `DB_URL`, `DEEPINFRA_API_KEY` + `AGENT_MODEL`
   (agent chat: the key and the model id every agent uses), `RESEND_API_KEY`
-  + `RESEND_FROM` (verification, reset and script-failure mail), `RESEND_WEBHOOK_SECRET`
+  + `RESEND_FROM` (verification, reset, team-invite and script-failure mail), `RESEND_WEBHOOK_SECRET`
   (the Svix secret for the inbound-email webhook — a different secret from
   the sending key, and that endpoint's only authorization), and `BASE_URL`
   (the public origin, used for emailed links), and `SECRETS_KEY` (32

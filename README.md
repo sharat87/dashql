@@ -175,7 +175,8 @@ async function main(event) {
   answer. Regenerating the address orphans the old one.
 - The last 20 runs per script are kept, with their logs and result, and the
   last 20 versions of the code, so a change can be undone.
-- **Failure mail**: when a scheduled or email-triggered run fails, you get an
+- **Failure mail**: when a scheduled or email-triggered run fails, every
+  editor of the script's team gets an
   email with the error, the end of the log, a link to the script, and a link
   that opens it with that run already handed to the agent to fix. Only the
   first failure of a streak mails — a schedule broken every minute sends one
@@ -333,7 +334,16 @@ is no rotation yet.
 
 Everything you make belongs to a team. Signup creates your personal team,
 with you as its only member; deleting an account deletes its personal team
-and everything in it. (Sharing a team with others is not built yet.)
+and everything in it. You can create more teams and invite people to them
+by email from the Team page, as an **editor** or a **viewer**: the invite
+link (valid 7 days) asks them to sign in or sign up with that address.
+Editors manage the members — change roles, remove someone, revoke an
+invite, rename the team or delete it (typing its name) — and anyone can
+leave. A team always keeps at least one editor, and a personal team can't
+be deleted or lose its owner. Someone in more than one team switches
+between them in the sidebar. The agent's chats belong to the team too:
+every member sees every thread, who started it and who said what, and any
+editor can carry one on.
 
 Signup is open to anyone. A new account can do nothing until it verifies its
 email: every API call except "who am I", sign out and resend is refused.
@@ -386,7 +396,7 @@ there are no defaults or fallbacks.
 | `BASE_URL` | The public origin. Emailed links are built from this, never from the request's `Host` header. Must be an absolute http(s) origin; https here also turns on HSTS and `Secure` cookies. |
 | `DEEPINFRA_API_KEY` | The agent's LLM provider key. |
 | `AGENT_MODEL` | Which model the agent talks to. No default — a silent fallback would mean a deploy running something nobody picked. |
-| `RESEND_API_KEY` | Sending verification, reset and script-failure mail, and fetching inbound email bodies and attachments (for a run, and for the agent's `get_email`). |
+| `RESEND_API_KEY` | Sending verification, reset, team-invite and script-failure mail, and fetching inbound email bodies and attachments (for a run, and for the agent's `get_email`). |
 | `RESEND_FROM` | Sender address; parsed at boot, so a malformed one fails here rather than on first signup. |
 | `RESEND_WEBHOOK_SECRET` | Svix secret for the inbound-email webhook — distinct from the sending key. It is the webhook's *only* authorization. |
 | `SECRETS_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`): the key database passwords and connection secrets are encrypted under. Checked at boot. Losing it loses every stored credential. |

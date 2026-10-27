@@ -1,14 +1,17 @@
 import type { ComponentChildren } from "preact"
-import type { AgentThread, ThreadFocus, User } from "../types"
-import { listApis, listDashboards, listScripts } from "./lib/api"
+import { useState } from "preact/hooks"
+import type { AgentThread, Me, ThreadFocus } from "../types"
+import { listApis, listDashboards, listScripts, switchTeam } from "./lib/api"
+import { errorMessage } from "./lib/errors"
 import { useLogout } from "./lib/useLogout"
 import { entities } from "./lib/entities"
 import { detailRoute } from "./lib/slug"
 import { useLoad } from "./lib/useLoad"
+import { NewTeamModal } from "./TeamPage"
 
 interface SidebarProps {
 	path: string
-	user: User
+	me: Me
 	onLoggedOut: () => void
 	// The agent's threads with a turn running (useAgentWatch).
 	agentRunning: AgentThread[]
@@ -19,10 +22,12 @@ interface SidebarProps {
 //
 // Structure (top to bottom):
 //   - Brand (logo + wordmark), linking home
+//   - Team switcher, only for a user in more than one team (TeamSwitcher)
 //   - Agent       → the agent's threads (one assistant for everything),
 //                   with a spinner while any turn is running
 //   - Databases   → Databases page (CRUD)
 //   - Connections → Connections page (named credentials for code)
+//   - Team        → the current team's members and invites
 //   - Dashboards  → each dashboard listed inline (SidebarSection), clickable
 //                   to view, plus a "New dashboard" action. An item the
 //                   agent is working on (a running turn's focus) spins,
@@ -40,12 +45,8 @@ interface SidebarProps {
 //
 // `path` is the current route pathname; the nav row whose href matches the
 // current section gets an active highlight.
-export function Sidebar({
-	path,
-	user,
-	onLoggedOut,
-	agentRunning,
-}: SidebarProps) {
+export function Sidebar({ path, me, onLoggedOut, agentRunning }: SidebarProps) {
+	const { user } = me
 	const dashboards = useList(listDashboards)
 	const scripts = useList(listScripts)
 	const apis = useList(listApis)
@@ -64,6 +65,7 @@ export function Sidebar({
 				<img src="/static/brand/logo.svg" alt="" width="30" height="30" />
 				<span class="fs-4 fw-bold">DashQL</span>
 			</a>
+			{me.teams.length > 1 && <TeamSwitcher me={me} />}
 
 			{/* Primary navigation — the only thing that scrolls in the sidebar */}
 			<div
@@ -99,6 +101,10 @@ export function Sidebar({
 					active={path.startsWith("/connections")}
 				>
 					Connections
+				</SidebarLink>
+
+				<SidebarLink href="/team" icon="bi-people" active={path === "/team"}>
+					Team
 				</SidebarLink>
 
 				{/* Dashboards, Scripts and APIs each get the same inline-list
@@ -198,6 +204,59 @@ export function Sidebar({
 				</button>
 			</div>
 		</nav>
+	)
+}
+
+// TeamSwitcher picks the team the app acts in. Switching sets the server's
+// team cookie and reloads at `/`: every page's data belongs to the team, so
+// nothing on screen survives the switch.
+function TeamSwitcher({ me }: { me: Me }) {
+	const [busy, setBusy] = useState(false)
+	const [error, setError] = useState("")
+	const [newTeam, setNewTeam] = useState(false)
+
+	async function pick(id: number) {
+		setBusy(true)
+		setError("")
+		try {
+			await switchTeam(id)
+			window.location.assign("/")
+		} catch (err) {
+			setError(errorMessage(err, "Switching failed"))
+			setBusy(false)
+		}
+	}
+
+	return (
+		<div class="vstack gap-1 px-3 pb-2 flex-shrink-0">
+			<div class="d-flex align-items-center gap-2">
+				<select
+					class="form-select flex-grow-1"
+					style={{ minWidth: 0 }}
+					aria-label="Team"
+					value={me.team.id}
+					disabled={busy}
+					onChange={(e) => pick(Number((e.target as HTMLSelectElement).value))}
+				>
+					{me.teams.map((t) => (
+						<option key={t.id} value={t.id}>
+							{t.personal ? "Personal" : t.name}
+						</option>
+					))}
+				</select>
+				<button
+					type="button"
+					class="btn btn-link small text-body-tertiary flex-shrink-0"
+					aria-label="New team"
+					title="New team"
+					onClick={() => setNewTeam(true)}
+				>
+					<i class="bi bi-plus-lg" />
+				</button>
+			</div>
+			{error && <div class="alert alert-danger py-1 mb-0 small">{error}</div>}
+			{newTeam && <NewTeamModal onClose={() => setNewTeam(false)} />}
+		</div>
 	)
 }
 

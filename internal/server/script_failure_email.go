@@ -12,7 +12,8 @@ import (
 // carries — the end, where the error usually is.
 const failureEmailLogMax = 2000
 
-// shouldEmailFailure decides whether a failed run mails the script's owner.
+// shouldEmailFailure decides whether a failed run mails the script's team's
+// editors.
 // Only a failure that nobody watched: trigger schedule or email, never
 // manual (whoever ran it by hand is looking at the result). And only the
 // first failure of a streak: prevStatus is the status of the script's
@@ -65,7 +66,7 @@ func failureEmail(title string, run *ScriptRun, errText, logText string) (subjec
 	return subject, b.String()
 }
 
-// notifyRunFailure mails the owner about a failed run (the caller's premise:
+// notifyRunFailure mails the team's editors about a failed run (the caller's premise:
 // recordScriptRun calls it only for status error) when
 // shouldEmailFailure says so. Called by recordScriptRun after the outcome
 // has landed, so nothing here can change the run's recorded status: the run
@@ -85,25 +86,51 @@ func (s *Server) notifyRunFailure(ctx context.Context, run *ScriptRun, errText, 
 	if !shouldEmailFailure(run.Trigger, prev) {
 		return
 	}
-	// The mail goes to the team's editor (its first, while a team has one).
-	var title, to string
-	if err := s.db.QueryRow(ctx, `
-		SELECT sc.title, u.email FROM scripts sc
-		JOIN team_members m ON m.team_id = sc.team_id AND m.role = 'editor'
-		JOIN users u ON u.id = m.user_id
-		WHERE sc.id = $1 ORDER BY m.user_id LIMIT 1
-	`, run.ScriptID).Scan(&title, &to); err != nil {
-		log.Printf("script %d run %d: FAILURE EMAIL NOT SENT: read script owner: %v", run.ScriptID, run.ID, err)
+	title, to, err := s.failureRecipients(ctx, run.ScriptID)
+	if err != nil {
+		log.Printf("script %d run %d: FAILURE EMAIL NOT SENT: read script's editors: %v", run.ScriptID, run.ID, err)
 		return
 	}
 	subject, body := failureEmail(title, run, errText, logText)
 	go func() {
 		// Its own context: the run's may already be cancelled (shutdown), and
-		// sendEmail's client timeout bounds the call anyway.
-		ctx, cancel := context.WithTimeout(context.Background(), sendEmailTimeout+5*time.Second)
-		defer cancel()
-		if err := sendEmail(ctx, to, subject, body); err != nil {
-			log.Printf("script %d run %d: FAILURE EMAIL NOT SENT to %s: %v", run.ScriptID, run.ID, to, err)
+		// sendEmail's client timeout bounds each call anyway.
+		for _, addr := range to {
+			ctx, cancel := context.WithTimeout(context.Background(), sendEmailTimeout+5*time.Second)
+			if err := sendEmail(ctx, addr, subject, body); err != nil {
+				log.Printf("script %d run %d: FAILURE EMAIL NOT SENT to %s: %v", run.ScriptID, run.ID, addr, err)
+			}
+			cancel()
 		}
 	}()
+}
+
+// failureRecipients is the script's title and the address of every editor
+// of its team, who each get the failure mail (one each, not one mail to
+// all, so no editor sees the others' addresses). Viewers aren't mailed:
+// they can't fix the script.
+func (s *Server) failureRecipients(ctx context.Context, scriptID int64) (title string, to []string, err error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT sc.title, u.email FROM scripts sc
+		JOIN team_members m ON m.team_id = sc.team_id AND m.role = 'editor'
+		JOIN users u ON u.id = m.user_id
+		WHERE sc.id = $1 ORDER BY m.user_id`, scriptID)
+	if err != nil {
+		return "", nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var addr string
+		if err := rows.Scan(&title, &addr); err != nil {
+			return "", nil, err
+		}
+		to = append(to, addr)
+	}
+	if err := rows.Err(); err != nil {
+		return "", nil, err
+	}
+	if len(to) == 0 {
+		return "", nil, fmt.Errorf("script %d has no editors to mail", scriptID)
+	}
+	return title, to, nil
 }
