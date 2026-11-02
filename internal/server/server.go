@@ -24,6 +24,7 @@ type Server struct {
 	forgotEmailLimit *rateLimiter // per requested email
 	resendLimit      *rateLimiter // per signed-in user
 	inviteLimit      *rateLimiter // per inviting user
+	passwordLimit    *rateLimiter // change-password, per signed-in user
 }
 
 func New(db *pgxpool.Pool) *Server {
@@ -35,6 +36,7 @@ func New(db *pgxpool.Pool) *Server {
 		forgotEmailLimit: newRateLimiter(5, time.Hour),
 		resendLimit:      newRateLimiter(5, time.Hour),
 		inviteLimit:      newRateLimiter(20, time.Hour),
+		passwordLimit:    newRateLimiter(10, time.Hour),
 	}
 }
 

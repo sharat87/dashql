@@ -498,6 +498,13 @@ func hashPassword(password string) (string, error) {
 // password's. The current session is left valid; the user stays logged in.
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
+	// The current password is checked here, so a stolen session cookie must
+	// not turn this into an unthrottled password oracle. Keyed per user: the
+	// session already names the account.
+	if !s.passwordLimit.allow(strconv.FormatInt(u.ID, 10)) {
+		writeRateLimited(w)
+		return
+	}
 	var req struct {
 		CurrentPassword string `json:"currentPassword"`
 		NewPassword     string `json:"newPassword"`
@@ -524,9 +531,33 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := s.db.Exec(r.Context(),
+	// A password change is what someone does when they think the account is
+	// exposed, so every other session ends with it; this browser stays signed
+	// in. Both writes in one transaction.
+	c, err := r.Cookie(sessionCookieName)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "session cookie missing")
+		return
+	}
+	tx, err := s.db.Begin(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	if _, err := tx.Exec(r.Context(),
 		`UPDATE users SET password_hash = $1 WHERE id = $2`, newHash, u.ID,
 	); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if _, err := tx.Exec(r.Context(),
+		`DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2`, u.ID, tokenHash(c.Value),
+	); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
 		writeErr(w, err)
 		return
 	}

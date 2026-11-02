@@ -5,7 +5,7 @@
 // AGENTS.md and README.md.
 
 // Bump when a page's substance changes.
-export const LEGAL_UPDATED = "27 October 2026"
+export const LEGAL_UPDATED = "2 November 2026"
 
 export const CONTACT = "admin@sharats.me"
 
@@ -163,8 +163,9 @@ including where it falls short today.
   \`SameSite=Lax\` and \`Secure\`, and only a SHA-256 hash of each one is stored.
 - Every new account must verify its email address before it can do
   anything.
-- Login, signup, password-reset, verification and team-invite emails are
-  rate limited.
+- Login, signup, password changes, password-reset, verification and
+  team-invite emails are rate limited.
+- Resetting or changing your password signs you out everywhere else.
 
 ## Secrets the server has to use
 

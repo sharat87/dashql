@@ -119,7 +119,9 @@ work.
   login 20/min per IP, signup 30/hour per IP, forgot 30/hour per IP and
   5/hour per email,
   resend-verification 5/hour per user, team invites 20/hour per inviting
-  user. IP means the first
+  user, change-password 10/hour per user
+  (it checks the current password, so a stolen cookie must not make it an
+  unthrottled oracle). IP means the first
   `X-Forwarded-For` entry when it is an IP, else `RemoteAddr` (`clientIP`).
   Production sits behind Railway's edge, which drops a client's own
   `X-Forwarded-For` and writes the real address first. Without that
@@ -207,7 +209,13 @@ work.
   clean workspace the marketing screenshots are taken in (`marketing/`).
 - Forgot-password: `/forgot` emails a one-shot link to `/reset?token=`.
   Consuming it sets the password, marks the email verified, and deletes
-  every other session for that user.
+  every other session for that user. Change-password does the same to
+  every session but the one that made the change.
+- The verification gate is read from `users` on every request
+  (`loadSession` joins it), never from the cookie or the client, so a
+  login from any browser is held at it, and verifying opens every session
+  at once. `TestUnverifiedAccountIsGatedEverywhere` (auth_gate_test.go)
+  drives that end to end with real cookies.
 - Both flows share `email_tokens` (sha256 of the token, a `purpose`, an
   expiry: verify 24h, reset 1h; one live token per user+purpose) in
   `internal/server/email_tokens.go`. All outbound mail — these two and a
@@ -266,6 +274,7 @@ work.
     invitedBy}`, and `POST /api/invites/accept` `{token}` → `{team}`
     (unverified allowed; another address is a `403`, a dead link a `400`)
   - `POST /api/auth/change-password` `{currentPassword, newPassword}`
+    (signs out every other session)
   - `POST /api/auth/verify` `{token}` (public; no session created)
   - `POST /api/auth/resend-verification` (session, unverified allowed)
   - `POST /api/auth/forgot` `{email}` (public; always `{ok:true}`)

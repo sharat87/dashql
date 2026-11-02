@@ -358,10 +358,13 @@ enforces it — a viewer's attempt is refused with a 403 — and the UI hides
 the controls.
 
 Signup is open to anyone. A new account can do nothing until it verifies its
-email: every API call except "who am I", sign out and resend is refused.
-Forgot-password
-mails a one-shot link that also verifies the address and drops every other
-session.
+email: every API call except "who am I", sign out and resend is refused. The
+check is made against the database on every request, so signing in from
+another browser gets no further. Forgot-password mails a one-shot link that
+also verifies the address and drops every other session; changing the
+password drops every session but the current one. Login, signup,
+forgot-password, resend-verification and change-password are rate limited
+(`internal/server/ratelimit.go`).
 
 Hardening that applies to every request lives in one file,
 `internal/server/hardening.go`: CSP, `frame-ancestors 'none'`, `nosniff`,

@@ -90,7 +90,7 @@ export function AccountPage({ user }: AccountPageProps) {
 			{saved && (
 				<div class="alert alert-success py-2 mb-0 small" role="status">
 					<i class="bi bi-check-circle" />
-					Password updated.
+					Password updated. Every other device has been signed out.
 				</div>
 			)}
 
