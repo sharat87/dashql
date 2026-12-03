@@ -434,12 +434,28 @@ each app.
 There is no dotenv library — the shell sources `.env` before startup. Adding a
 new environment variable needs explicit approval.
 
-## Docker
+## Self-hosting & Docker
+
+For a guided setup — generating a persistent `SECRETS_KEY`, writing `.env` and
+`compose.yaml` with Postgres, health checks, and backup/restore notes — see
+[`self-hosting-instructions.md`](self-hosting-instructions.md), or hand it to an
+interactive coding agent:
+
+```sh
+claude "Read self-hosting-instructions.md and help me set up DashQL"
+```
 
 A multi-stage `Dockerfile` builds the frontend bundle first, then compiles the
 Go server with the embedded `frontend/dist` assets.
 
+Generate `SECRETS_KEY` **once**, store it in a persistent `.env` file (and back
+it up — regenerating it makes stored database passwords and connection secrets
+unreadable), then pass it into the container:
+
 ```sh
+# Run once and save the output in your .env file (never regenerate it):
+openssl rand -base64 32
+
 docker build -t dashql .
 docker run --rm -p 7050:7050 \
   -e DB_URL=postgres://... \
@@ -449,7 +465,7 @@ docker run --rm -p 7050:7050 \
   -e RESEND_API_KEY=... \
   -e RESEND_FROM='DashQL <noreply@example.com>' \
   -e RESEND_WEBHOOK_SECRET=... \
-  -e SECRETS_KEY=$(openssl rand -base64 32) \
+  -e SECRETS_KEY=<your-saved-key> \
   dashql
 # optional, to offer Dropbox and Google on the Connections page:
 #   -e DROPBOX_CLIENT_ID=... -e DROPBOX_CLIENT_SECRET=... \
@@ -457,7 +473,7 @@ docker run --rm -p 7050:7050 \
 ```
 
 The container defaults to `PORT=7050`; set `-e PORT=...` if your platform
-injects a different port.
+injects a different port. `GET /api/health` returns `200 {"status":"ok"}`.
 
 ## Layout
 
@@ -487,3 +503,7 @@ people and the agent read these files to decide what to do.
 
 See `AGENTS.md`. Single, obvious, light. Fail fast, no hidden fallbacks. If it
 isn't providing value today, it shouldn't exist.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).
